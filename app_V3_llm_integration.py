@@ -450,7 +450,9 @@ def download_and_extract_pdf(url, doi=None, sci_hub_mirrors=None):
         sci_hub_mirrors = [
             "https://sci-hub.se",
             "https://sci-hub.st",
-            "https://sci-hub.ru"
+            "https://sci-hub.ru",
+            "https://sci-hub.red",
+            "https://sci-hub.box"
         ]
     
     headers = {
@@ -691,7 +693,9 @@ def run_literature_analysis(material_name, claude_api_key, brave_api_key=None):
         sci_hub_mirrors = [
             "https://sci-hub.se",
             "https://sci-hub.st",
-            "https://sci-hub.ru"
+            "https://sci-hub.ru",
+            "https://sci-hub.red",
+            "https://sci-hub.box"
         ]
         
         # Process each publication
@@ -812,13 +816,13 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks):
             bounds_low.append(0)
             bounds_high.append(np.inf)
             
-            # Position: within 10 cm-1 of initial guess
-            bounds_low.append(initial_params[i*4 + 1] - 10)
-            bounds_high.append(initial_params[i*4 + 1] + 10)
+            # Position: within 300 cm-1 of initial guess
+            bounds_low.append(initial_params[i*4 + 1] - 100)
+            bounds_high.append(initial_params[i*4 + 1] + 100)
             
-            # Width: between 0.1 and 50
+            # Width: between 0.1 and 100
             bounds_low.append(0.1)
-            bounds_high.append(50)
+            bounds_high.append(100)
             
             # Individual baseline: can be 0
             bounds_low.append(0)
