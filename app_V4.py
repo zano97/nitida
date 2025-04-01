@@ -16,6 +16,7 @@ import time
 from io import BytesIO
 import base64
 import urllib.parse
+from scipy.signal import argrelextrema
 
 # Add lmfit to imports - gracefully handle if not installed
 try:
@@ -77,14 +78,17 @@ def remove_cosmic_rays(raman_shift: np.ndarray, intensity: np.ndarray, threshold
     return raman_shift[mask], intensity[mask]
 
 def detect_peaks(raman_shift: np.ndarray, intensity: np.ndarray, 
-                prominence: float = 0.1, width: int = 3) -> List[Dict[str, float]]:
-    """Detect peaks in a Raman spectrum.
+                prominence: float = 0.1, width: int = 3,
+                adaptive: bool = True, snr_threshold: float = 3.0) -> List[Dict[str, float]]:
+    """Detect peaks in a Raman spectrum with improved sensitivity.
     
     Args:
         raman_shift: Raman shift values
         intensity: Intensity values
         prominence: Minimum peak prominence (0-1 scale)
         width: Minimum peak width in data points
+        adaptive: Whether to use adaptive prominence based on signal-to-noise ratio
+        snr_threshold: Signal-to-noise ratio threshold for adaptive mode
         
     Returns:
         List of peaks with position, height, and width
@@ -96,33 +100,61 @@ def detect_peaks(raman_shift: np.ndarray, intensity: np.ndarray,
     
     norm_intensity = (intensity - np.min(intensity)) / intensity_range
     
-    # Find peaks
-    peak_indices, properties = find_peaks(norm_intensity, prominence=prominence, width=width)
-    
-    # Get peak information
-    peaks = []
-    for i, idx in enumerate(peak_indices):
-        pos = raman_shift[idx]
-        height = intensity[idx]
+    # Calculate noise level for adaptive prominence
+    if adaptive:
+        # Estimate noise level using median absolute deviation
+        diff = np.diff(norm_intensity)
+        noise_level = np.median(np.abs(diff - np.median(diff))) * 1.4826  # Factor for normal distribution
         
-        # Estimate width (in cm-1)
-        width_val = 5.0  # Default width
-        try:
-            # Get width in indices
-            width_indices = peak_widths(norm_intensity, [idx], rel_height=0.5)[0][0]
-            # Convert to cm-1 (approximate)
-            points_per_cm = len(raman_shift) / (raman_shift[-1] - raman_shift[0])
-            width_val = width_indices / points_per_cm
-        except:
-            pass
+        # Adjust prominence based on noise level
+        adaptive_prominence = max(prominence, noise_level * snr_threshold)
         
-        peaks.append({
-            'position': pos,
-            'height': height,
-            'width': width_val
-        })
+        # Use lower prominence for low SNR spectra, higher for high SNR
+        if noise_level > 0.05:  # Noisy spectrum
+            width = max(2, width - 1)  # Reduce width requirement for noisy data
+            adaptive_prominence = min(adaptive_prominence, 0.05)  # Cap prominence at 0.05 for noisy data
+        else:  # Clean spectrum
+            adaptive_prominence = min(adaptive_prominence, prominence)  # Use standard prominence for clean data
+            
+        prominence = adaptive_prominence
     
-    return peaks
+    # Multi-scale peak detection approach
+    all_peaks = []
+    width_values = [width, max(2, width-1), width+1]  # Try different width values
+    prominence_values = [prominence, prominence*0.75, prominence*0.5]  # Try different prominence values
+    
+    for w, p in zip(width_values, prominence_values):
+        # Find peaks with current settings
+        peak_indices, properties = find_peaks(norm_intensity, prominence=p, width=w)
+        
+        # Add to the set of detected peaks
+        for i, idx in enumerate(peak_indices):
+            pos = raman_shift[idx]
+            height = intensity[idx]
+            
+            # Check if this is a new peak or a duplicate
+            if not any(abs(pos - existing_peak['position']) < 5.0 for existing_peak in all_peaks):
+                # Estimate width
+                width_val = 5.0  # Default width
+                try:
+                    # Get width in indices
+                    width_indices = peak_widths(norm_intensity, [idx], rel_height=0.5)[0][0]
+                    # Convert to cm-1 (approximate)
+                    points_per_cm = len(raman_shift) / (raman_shift[-1] - raman_shift[0])
+                    width_val = width_indices / points_per_cm
+                except:
+                    pass
+                
+                all_peaks.append({
+                    'position': pos,
+                    'height': height,
+                    'width': width_val
+                })
+    
+    # Sort peaks by height (most prominent first)
+    all_peaks = sorted(all_peaks, key=lambda x: x['height'], reverse=True)
+    
+    return all_peaks
 
 def match_literature_peaks(detected_peaks: List[Dict[str, float]], 
                           literature_peaks: List[Dict[str, Any]], 
@@ -223,9 +255,20 @@ def create_lmfit_model(num_peaks):
     return model, params
 
 def initialize_lmfit_params(params, raman_shift, intensity, literature_peaks=None, shift_range=None):
-    """Initialize lmfit Parameters object with better starting values."""
-    # First detect peaks in the actual spectrum
-    detected_peaks = detect_peaks(raman_shift, intensity, prominence=0.05)  # Lower prominence to detect more peaks
+    """Initialize lmfit Parameters object with better starting values and multiple attempts if needed.
+    
+    Args:
+        params: lmfit Parameters object
+        raman_shift: Raman shift values
+        intensity: Intensity values
+        literature_peaks: Optional list of peaks from literature
+        shift_range: Optional range of Raman shifts to consider
+        
+    Returns:
+        Initialized Parameters object
+    """
+    # First detect peaks in the actual spectrum with improved sensitivity
+    detected_peaks = detect_peaks(raman_shift, intensity, prominence=0.05, adaptive=True)
     
     # Determine the number of peaks from the parameters
     num_peaks = len([p for p in params.keys() if p.endswith('_amplitude')]) 
@@ -250,45 +293,120 @@ def initialize_lmfit_params(params, raman_shift, intensity, literature_peaks=Non
                 if min_shift <= peak['position'] <= max_shift
             ]
     
-    # Initialize parameters based on available information
+    # Baseline parameter adjustments
+    baseline = np.min(intensity)
+    max_intensity = np.max(intensity) - baseline
+    
+    # Create multiple initialization strategies
+    strategies = []
+    
+    # Strategy 1: Use detected peaks if enough are found
     if len(detected_peaks) >= num_peaks:
-        # If we have enough detected peaks, use them
+        strategy1 = params.copy()
         for i in range(1, num_peaks + 1):
             peak = detected_peaks[i-1]
-            params[f'p{i}_amplitude'].value = peak['height']
-            params[f'p{i}_center'].value = peak['position']
-            params[f'p{i}_sigma'].value = peak['width'] / 2
-            params[f'p{i}_baseline'].value = 0
-    elif filtered_lit_peaks and len(filtered_lit_peaks) >= num_peaks:
-        # Use literature peaks if available
-        baseline = np.min(intensity)
-        max_intensity = np.max(intensity) - baseline
-        
+            strategy1[f'p{i}_amplitude'].value = peak['height']
+            strategy1[f'p{i}_center'].value = peak['position']
+            strategy1[f'p{i}_sigma'].value = peak['width'] / 2
+            strategy1[f'p{i}_baseline'].value = 0
+        strategies.append(("detected_peaks", strategy1))
+    
+    # Strategy 2: Use literature peaks if available
+    if filtered_lit_peaks and len(filtered_lit_peaks) >= num_peaks:
+        strategy2 = params.copy()
         for i in range(1, num_peaks + 1):
             peak = filtered_lit_peaks[i-1]
-            
-            # Estimate amplitude
-            amplitude = max_intensity * 0.5
-            
-            params[f'p{i}_amplitude'].value = amplitude
-            params[f'p{i}_center'].value = peak['position']
-            params[f'p{i}_sigma'].value = 5.0
-            params[f'p{i}_baseline'].value = 0
-    else:
-        # Fallback: spaced peaks across the spectrum
-        min_shift, max_shift = np.min(raman_shift), np.max(raman_shift)
-        max_intensity = np.max(intensity) - np.min(intensity)
-        
-        for i in range(1, num_peaks + 1):
-            # Position evenly across spectrum
-            pos = min_shift + i * (max_shift - min_shift) / (num_peaks + 1)
-            
-            params[f'p{i}_amplitude'].value = max_intensity * 0.5
-            params[f'p{i}_center'].value = pos
-            params[f'p{i}_sigma'].value = (max_shift - min_shift) / (num_peaks * 5)
-            params[f'p{i}_baseline'].value = 0
+            # Estimate amplitude based on intensity descriptor or use default
+            intensity_factor = 0.5  # Default
+            if peak.get('intensity'):
+                intensity_factor = {
+                    'strong': 0.8, 'medium': 0.5, 'weak': 0.3,
+                    'intense': 1.0, 'sharp': 0.7, 'broad': 0.4
+                }.get(peak['intensity'].lower(), 0.5)
+                
+            amplitude = max_intensity * intensity_factor
+            strategy2[f'p{i}_amplitude'].value = amplitude
+            strategy2[f'p{i}_center'].value = peak['position']
+            strategy2[f'p{i}_sigma'].value = 5.0
+            strategy2[f'p{i}_baseline'].value = 0
+        strategies.append(("literature_peaks", strategy2))
     
-    return params
+    # Strategy 3: Hybrid approach - find detected peaks near literature positions
+    if filtered_lit_peaks and detected_peaks:
+        strategy3 = params.copy()
+        for i in range(1, num_peaks + 1):
+            if i-1 < len(filtered_lit_peaks):
+                lit_peak = filtered_lit_peaks[i-1]
+                # Find closest detected peak
+                closest_peak = None
+                min_distance = float('inf')
+                for dp in detected_peaks:
+                    distance = abs(dp['position'] - lit_peak['position'])
+                    if distance < min_distance and distance < 20:  # Within 20 cm^-1
+                        min_distance = distance
+                        closest_peak = dp
+                
+                if closest_peak:
+                    # Use detected peak with literature position as a guide
+                    strategy3[f'p{i}_amplitude'].value = closest_peak['height']
+                    strategy3[f'p{i}_center'].value = lit_peak['position']  # Use literature position
+                    strategy3[f'p{i}_sigma'].value = closest_peak['width'] / 2
+                    strategy3[f'p{i}_baseline'].value = 0
+                else:
+                    # Fall back to literature peak with estimated amplitude
+                    intensity_factor = 0.5
+                    if lit_peak.get('intensity'):
+                        intensity_factor = {
+                            'strong': 0.8, 'medium': 0.5, 'weak': 0.3,
+                            'intense': 1.0, 'sharp': 0.7, 'broad': 0.4
+                        }.get(lit_peak['intensity'].lower(), 0.5)
+                    
+                    strategy3[f'p{i}_amplitude'].value = max_intensity * intensity_factor
+                    strategy3[f'p{i}_center'].value = lit_peak['position']
+                    strategy3[f'p{i}_sigma'].value = 5.0
+                    strategy3[f'p{i}_baseline'].value = 0
+            elif i-1 < len(detected_peaks):
+                # Use remaining detected peaks if we have more than literature peaks
+                dp = detected_peaks[i-1]
+                strategy3[f'p{i}_amplitude'].value = dp['height']
+                strategy3[f'p{i}_center'].value = dp['position']
+                strategy3[f'p{i}_sigma'].value = dp['width'] / 2
+                strategy3[f'p{i}_baseline'].value = 0
+        strategies.append(("hybrid", strategy3))
+    
+    # Strategy 4: Fallback - evenly spaced peaks with scaled amplitudes
+    strategy4 = params.copy()
+    # Get spectrum range
+    min_shift, max_shift = np.min(raman_shift), np.max(raman_shift)
+    # Find local maxima in the spectrum
+    maxima_indices = argrelextrema(intensity, np.greater)[0]
+    
+    for i in range(1, num_peaks + 1):
+        # Position evenly across spectrum or at major maxima if available
+        if len(maxima_indices) >= num_peaks:
+            # Choose largest maxima
+            max_idx = sorted(maxima_indices, key=lambda idx: intensity[idx], reverse=True)[i-1]
+            pos = raman_shift[max_idx]
+            amp = intensity[max_idx] - baseline
+        else:
+            pos = min_shift + i * (max_shift - min_shift) / (num_peaks + 1)
+            amp = max_intensity * 0.5
+        
+        strategy4[f'p{i}_amplitude'].value = amp
+        strategy4[f'p{i}_center'].value = pos
+        strategy4[f'p{i}_sigma'].value = (max_shift - min_shift) / (num_peaks * 5)
+        strategy4[f'p{i}_baseline'].value = 0
+    strategies.append(("evenly_spaced", strategy4))
+    
+    # Return the most appropriate strategy based on available information
+    if detected_peaks and len(detected_peaks) >= num_peaks:
+        return strategies[0][1]  # Use detected peaks strategy
+    elif filtered_lit_peaks and detected_peaks:
+        return strategies[2][1]  # Use hybrid strategy
+    elif filtered_lit_peaks and len(filtered_lit_peaks) >= num_peaks:
+        return strategies[1][1]  # Use literature peaks strategy
+    else:
+        return strategies[3][1]  # Use fallback strategy
 
 def convert_lmfit_result_to_popt(result, num_peaks):
     """Convert lmfit result to popt array format for compatibility with existing code."""
@@ -339,8 +457,19 @@ def convert_popt_to_lmfit_params(popt, num_peaks):
     return params
 
 # lmfit-based version of fit_multi_peaks
-def fit_multi_peaks_lmfit(raman_shift, intensity, initial_params, num_peaks):
-    """Fit multiple Lorentzian peaks to a spectrum using lmfit with better error handling."""
+def fit_multi_peaks_lmfit(raman_shift, intensity, initial_params, num_peaks, max_attempts=3):
+    """Fit multiple Lorentzian peaks to a spectrum using lmfit with better error handling and multiple attempts.
+    
+    Args:
+        raman_shift: Raman shift values
+        intensity: Intensity values
+        initial_params: Initial parameters for fitting
+        num_peaks: Number of peaks to fit
+        max_attempts: Maximum number of fitting attempts with different strategies
+        
+    Returns:
+        Tuple of (optimized parameters array, fit information)
+    """
     try:
         # Calculate expected parameters
         expected_params = num_peaks * 4 + 1
@@ -364,62 +493,148 @@ def fit_multi_peaks_lmfit(raman_shift, intensity, initial_params, num_peaks):
         # Convert initial_params to lmfit Parameters and initialize
         user_params = convert_popt_to_lmfit_params(initial_params, num_peaks)
         
-        # Set parameter values based on the actual data range
-        min_shift, max_shift = np.min(raman_shift), np.max(raman_shift)
-        max_intensity = np.max(intensity) - np.min(intensity)
+        # Enhanced parameter initialization
+        user_params = initialize_lmfit_params(user_params, raman_shift, intensity)
         
-        for i in range(1, num_peaks + 1):
-            prefix = f'p{i}_'
-            
-            # Only update centers that are out of range
-            center = user_params[f'{prefix}center'].value
-            if center < min_shift or center > max_shift:
-                # Position evenly across spectrum
-                new_center = min_shift + i * (max_shift - min_shift) / (num_peaks + 1)
-                user_params[f'{prefix}center'].value = new_center
-            
-            # Update amplitude if too small
-            if user_params[f'{prefix}amplitude'].value < (max_intensity * 0.01):
-                user_params[f'{prefix}amplitude'].value = max_intensity * 0.5
-            
-            # Update width if too small
-            if user_params[f'{prefix}sigma'].value < 0.5:
-                user_params[f'{prefix}sigma'].value = 5.0
+        # Detect expected peaks to validate results later
+        expected_peaks = detect_peaks(raman_shift, intensity, prominence=0.05, adaptive=True)
         
-        # Ensure global baseline is reasonable
-        if 'global_baseline' in user_params:
-            if user_params['global_baseline'].value < 0:
-                user_params['global_baseline'].value = np.min(intensity)
+        # Sort expected peaks by position for easier comparison
+        expected_peaks.sort(key=lambda p: p['position'])
         
-        # Try different fitting methods in order of preference
-        methods = ['leastsq', 'least_squares', 'nelder']
-        result = None
+        # Try different fitting methods and strategies
+        methods = ['leastsq', 'least_squares', 'nelder', 'powell']
+        best_result = None
+        best_score = float('inf')
+        attempts = 0
         
+        # Main fitting loop - try different methods and initializations
         for method in methods:
+            if attempts >= max_attempts:
+                break
+                
             try:
+                # Attempt fit with current method
                 result = model.fit(intensity, user_params, x=raman_shift, method=method,
                                  max_nfev=2000, nan_policy='omit')
+                attempts += 1
+                
                 if result.success:
-                    break
+                    # Convert result to easily comparable format
+                    fitted_popt = convert_lmfit_result_to_popt(result, num_peaks)
+                    
+                    # Extract peak positions from result
+                    fitted_peaks = []
+                    for i in range(num_peaks):
+                        if 4*i+1 < len(fitted_popt):
+                            pos = fitted_popt[4*i+1]
+                            amp = fitted_popt[4*i]
+                            width = fitted_popt[4*i+2]
+                            
+                            # Only consider significant peaks
+                            if amp > np.max(intensity) * 0.05:
+                                fitted_peaks.append({
+                                    'position': pos,
+                                    'amplitude': amp,
+                                    'width': width
+                                })
+                    
+                    # Compare fitted peaks with expected peaks
+                    missing_peaks = 0
+                    for exp_peak in expected_peaks:
+                        if not any(abs(exp_peak['position'] - fit_peak['position']) < 10.0 
+                                  for fit_peak in fitted_peaks):
+                            missing_peaks += 1
+                    
+                    # Calculate a score (lower is better)
+                    score = result.redchi + missing_peaks * 10
+                    
+                    # Keep track of best result
+                    if score < best_score:
+                        best_score = score
+                        best_result = result
+                    
+                    # If we found all expected peaks (or most of them), we can stop
+                    if missing_peaks <= 1 and result.redchi < 2.0:
+                        break
+                        
+                # If this method failed, try with a different initialization
+                if attempts < max_attempts and (not result.success or result.redchi > 10):
+                    # Try increasing peak amplitudes if they're too small
+                    for i in range(1, num_peaks + 1):
+                        prefix = f'p{i}_'
+                        current_amp = user_params[f'{prefix}amplitude'].value
+                        if current_amp < np.max(intensity) * 0.1:
+                            user_params[f'{prefix}amplitude'].value = np.max(intensity) * 0.3
+                    
+                    # Also try widening peaks slightly for better detection
+                    for i in range(1, num_peaks + 1):
+                        prefix = f'p{i}_'
+                        current_sigma = user_params[f'{prefix}sigma'].value
+                        if current_sigma < 2.0:
+                            user_params[f'{prefix}sigma'].value = 5.0
+                            
             except Exception as method_error:
                 st.warning(f"Method {method} failed: {method_error}")
                 continue
         
-        if result is None or not result.success:
+        if best_result is None:
             st.error("All fitting methods failed")
             # Fall back to the initial parameters
             return initial_params, {'peaks': [], 'baseline': 0, 'stats': {'success': False}}
         
         # Convert result back to popt format
-        popt = convert_lmfit_result_to_popt(result, num_peaks)
+        popt = convert_lmfit_result_to_popt(best_result, num_peaks)
+        
+        # Check for "orphaned" peaks (no match in expected peaks)
+        fitted_peak_positions = []
+        for i in range(num_peaks):
+            fitted_pos = popt[i*4+1]
+            fitted_amp = popt[i*4]
+            
+            # Only consider significant peaks
+            if fitted_amp > np.max(intensity) * 0.05:
+                fitted_peak_positions.append(fitted_pos)
+        
+        # Check if we're missing any major expected peaks
+        recovered_peaks = False
+        for exp_peak in expected_peaks[:min(num_peaks, len(expected_peaks))]:
+            if not any(abs(exp_peak['position'] - fitted_pos) < 10.0 for fitted_pos in fitted_peak_positions):
+                # Found a missing expected peak - try to recover it
+                for i in range(num_peaks):
+                    fitted_amp = popt[i*4]
+                    fitted_pos = popt[i*4+1]
+                    
+                    # If this fitted peak is insignificant or duplicated, replace it
+                    if fitted_amp < np.max(intensity) * 0.05 or any(
+                        j != i and abs(fitted_pos - popt[j*4+1]) < 5.0 
+                        for j in range(num_peaks)
+                    ):
+                        popt[i*4] = exp_peak['height']
+                        popt[i*4+1] = exp_peak['position']
+                        popt[i*4+2] = exp_peak['width'] / 2
+                        recovered_peaks = True
+                        break
+        
+        # If we recovered any peaks, run one more quick fit to optimize
+        if recovered_peaks:
+            user_params = convert_popt_to_lmfit_params(popt, num_peaks)
+            try:
+                final_result = model.fit(intensity, user_params, x=raman_shift, method='leastsq',
+                                      max_nfev=1000, nan_policy='omit')
+                if final_result.success:
+                    popt = convert_lmfit_result_to_popt(final_result, num_peaks)
+                    best_result = final_result
+            except:
+                # If final fit fails, keep the recovered parameters
+                pass
         
         # Extract peak information
         peaks = []
         for i in range(num_peaks):
-            prefix = f'p{i+1}_'
-            amplitude = result.params[f'{prefix}amplitude'].value
-            position = result.params[f'{prefix}center'].value
-            width = result.params[f'{prefix}sigma'].value
+            amplitude = best_result.params[f'p{i+1}_amplitude'].value
+            position = best_result.params[f'p{i+1}_center'].value
+            width = best_result.params[f'p{i+1}_sigma'].value
             fwhm = 2 * abs(width)
             
             peaks.append({
@@ -430,16 +645,18 @@ def fit_multi_peaks_lmfit(raman_shift, intensity, initial_params, num_peaks):
             })
         
         # Get global baseline
-        baseline = result.params['global_baseline'].value if 'global_baseline' in result.params else 0.0
+        baseline = best_result.params['global_baseline'].value if 'global_baseline' in best_result.params else 0.0
         
         # Calculate fit statistics
         fit_stats = {
-            'nfev': result.nfev,
-            'chisqr': result.chisqr,
-            'redchi': result.redchi,
-            'aic': result.aic,
-            'bic': result.bic,
-            'success': result.success
+            'nfev': best_result.nfev,
+            'chisqr': best_result.chisqr,
+            'redchi': best_result.redchi,
+            'aic': best_result.aic,
+            'bic': best_result.bic,
+            'success': best_result.success,
+            'missing_peaks': len(expected_peaks) - len(fitted_peak_positions) 
+                             if len(expected_peaks) > len(fitted_peak_positions) else 0
         }
         
         return popt, {'peaks': peaks, 'baseline': baseline, 'stats': fit_stats}
@@ -475,8 +692,19 @@ def fit_multi_peaks_lmfit(raman_shift, intensity, initial_params, num_peaks):
 
 
 # Enhanced version of analyze_multi_peak_map using lmfit
-def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callback=None):
-    """Analyze a map using multi-peak fitting with lmfit."""
+def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callback=None, use_reference_point=True):
+    """Analyze a map using multi-peak fitting with lmfit and adaptive reference points.
+    
+    Args:
+        data: DataFrame with Raman map data
+        peak_params: Initial parameters for fitting
+        num_peaks: Number of peaks to fit
+        _progress_callback: Optional callback function for progress updates
+        use_reference_point: Whether to use reference point for subsequent fits
+        
+    Returns:
+        Dictionary of pivot tables with analysis results
+    """
     results_list = []
     total_points = len(data.groupby(['x', 'y']))
     
@@ -498,9 +726,27 @@ def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callbac
     # Convert the initial parameters to lmfit format
     initial_lmfit_params = convert_popt_to_lmfit_params(peak_params, num_peaks)
     
-    for i, ((x, y), group) in enumerate(data.groupby(['x', 'y'])):
+    # Get all (x,y) coordinates sorted by distance from center for better processing sequence
+    coordinates = []
+    all_coords = list(data.groupby(['x', 'y']).groups.keys())
+    
+    if all_coords:
+        # Find center of the map
+        mean_x = np.mean([x for x, y in all_coords])
+        mean_y = np.mean([y for x, y in all_coords])
+        
+        # Sort by distance from center (helps with reference point propagation)
+        coordinates = sorted(all_coords, key=lambda c: (c[0]-mean_x)**2 + (c[1]-mean_y)**2)
+    
+    # Reference point for parameter propagation
+    reference_params = None
+    reference_point = None
+    
+    # Process each point in the map
+    for i, (x, y) in enumerate(coordinates):
         try:
             # Get spectrum at this point
+            group = data[(data['x'] == x) & (data['y'] == y)]
             point_data = group.sort_values('Raman_shift')
             raman_shift = point_data['Raman_shift'].values
             intensity = point_data['Intensity'].values
@@ -508,8 +754,29 @@ def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callbac
             # Remove cosmic rays
             raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
             
-            # Create a copy of the parameters for this fit
-            params = initial_lmfit_params.copy()
+            # For the first point or if we're not using reference propagation
+            if reference_params is None or not use_reference_point:
+                # Create a copy of the parameters for this fit
+                params = initial_lmfit_params.copy()
+                
+                # Initialize with improved detection
+                params = initialize_lmfit_params(params, raman_shift, intensity)
+            else:
+                # Use parameters from nearby reference point
+                params = reference_params.copy()
+                
+                # Adjust positions by a small amount to account for potential shifts
+                # between spectra at different map positions
+                for j in range(1, num_peaks + 1):
+                    prefix = f'p{j}_'
+                    # Allow position to vary a bit from the reference
+                    params[f'{prefix}center'].vary = True
+                    # Adjust amplitude based on intensity differences between points
+                    ref_max = reference_max_intensity
+                    current_max = np.max(intensity) - np.min(intensity)
+                    if ref_max > 0 and current_max > 0:
+                        scale_factor = current_max / ref_max
+                        params[f'{prefix}amplitude'].value *= scale_factor
             
             # Ensure all parameters exist
             for name in model.param_names:
@@ -518,10 +785,31 @@ def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callbac
                               min=default_params[name].min, 
                               max=default_params[name].max)
             
-            # Fit the peaks using lmfit
+            # Fit the peaks using lmfit with multiple attempts
             try:
-                result = model.fit(intensity, params, x=raman_shift, method='leastsq',
-                                  nan_policy='omit', max_nfev=500)
+                # Try our improved fitting function
+                popt, fit_info = fit_multi_peaks_lmfit(raman_shift, intensity, 
+                                                     convert_lmfit_result_to_popt(params, num_peaks), 
+                                                     num_peaks, max_attempts=2)
+                
+                # If the fit was successful and looks good, use it as reference for nearby points
+                if fit_info.get('stats', {}).get('success', False) and \
+                   fit_info.get('stats', {}).get('redchi', float('inf')) < 5.0:
+                    reference_params = convert_popt_to_lmfit_params(popt, num_peaks)
+                    reference_point = (x, y)
+                    reference_max_intensity = np.max(intensity) - np.min(intensity)
+                
+                # Convert back to result format for compatibility
+                result = model.fit(intensity, params, x=raman_shift, method='leastsq')
+                for j in range(num_peaks):
+                    prefix = f'p{j+1}_'
+                    result.params[f'{prefix}amplitude'].value = popt[j*4]
+                    result.params[f'{prefix}center'].value = popt[j*4+1]
+                    result.params[f'{prefix}sigma'].value = popt[j*4+2]
+                    result.params[f'{prefix}baseline'].value = popt[j*4+3]
+                if 'global_baseline' in result.params:
+                    result.params['global_baseline'].value = popt[-1]
+                
             except Exception as fit_error:
                 st.warning(f"Fit error at point ({x}, {y}): {fit_error}")
                 # Use a simpler fit method as fallback
@@ -595,9 +883,102 @@ def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callbac
     
     return pivot_tables
 
+
+def create_scatter_data(map_results, x_param, y_param, color_param=None):
+    """
+    Create scatter plot data from map results with robust error handling.
+    
+    Args:
+        map_results: Dictionary of pivot tables with analysis results
+        x_param: Parameter name for x-axis
+        y_param: Parameter name for y-axis
+        color_param: Optional parameter name for color
+        
+    Returns:
+        DataFrame ready for scatter plotting
+    """
+    if not map_results or x_param not in map_results or y_param not in map_results:
+        st.error(f"Required parameters not found in map results: {x_param}, {y_param}")
+        return pd.DataFrame()  # Return empty DataFrame
+    
+    # Get the data for the selected parameters
+    x_data = map_results[x_param]
+    y_data = map_results[y_param]
+    
+    # Create DataFrame for scatter plot
+    scatter_data = []
+    
+    # Check if the data dimensions match
+    if x_data.shape != y_data.shape:
+        st.warning(f"Parameter dimensions don't match: {x_param} {x_data.shape}, {y_param} {y_data.shape}")
+        # Try to proceed with intersection if possible
+        common_index = x_data.index.intersection(y_data.index)
+        common_columns = x_data.columns.intersection(y_data.columns)
+        
+        if len(common_index) == 0 or len(common_columns) == 0:
+            st.error("Cannot create scatter plot: no common data points between parameters")
+            return pd.DataFrame()
+            
+        x_data = x_data.loc[common_index, common_columns]
+        y_data = y_data.loc[common_index, common_columns]
+    
+    # Extract color data if requested
+    color_data = None
+    if color_param and color_param != "None" and color_param in map_results:
+        color_data = map_results[color_param]
+        
+        # Check if color data dimensions match
+        if color_data.shape != x_data.shape:
+            st.warning(f"Color parameter dimensions don't match: {color_param} {color_data.shape}")
+            # Try to proceed without color if necessary
+            color_data = None
+    
+    # Iterate through each point
+    for i in range(x_data.shape[0]):
+        for j in range(x_data.shape[1]):
+            x_val = x_data.iloc[i, j]
+            y_val = y_data.iloc[i, j]
+            
+            # Only include non-NaN values
+            if pd.notna(x_val) and pd.notna(y_val):
+                point = {
+                    'x_value': x_val,  # Use distinct names to avoid confusion
+                    'y_value': y_val,
+                    'point_x': x_data.columns[j],  # x coordinate in the map
+                    'point_y': x_data.index[i]     # y coordinate in the map
+                }
+                
+                # Add color if selected and available
+                if color_data is not None:
+                    color_val = color_data.iloc[i, j]
+                    if pd.notna(color_val):
+                        point['color_value'] = color_val
+                    else:
+                        # Skip points where color value is NaN
+                        continue
+                
+                scatter_data.append(point)
+    
+    # Create DataFrame
+    scatter_df = pd.DataFrame(scatter_data)
+    
+    # Rename columns to match expected format for plotting
+    column_mapping = {
+        'x_value': 'x',
+        'y_value': 'y'
+    }
+    if 'color_value' in scatter_df.columns:
+        column_mapping['color_value'] = 'color'
+    
+    scatter_df = scatter_df.rename(columns=column_mapping)
+    
+    return scatter_df
+
+
+
 # Updated wrapper for peak map analysis
 def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=True):
-    """Wrapper function for map analysis that shows a progress bar."""
+    """Wrapper function for map analysis that shows a progress bar with improved error handling."""
     def update_progress(progress):
         if progress_bar:
             progress_bar.progress(progress)
@@ -606,15 +987,76 @@ def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=
         if progress_bar:
             progress_bar.progress(0)
         
-        if use_lmfit and LMFIT_AVAILABLE:
-            results = analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callback=update_progress)
-        else:
-            results = analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=update_progress)
-        
-        if progress_bar:
-            progress_bar.progress(1.0)
-        
-        return results
+        try:
+            if use_lmfit and LMFIT_AVAILABLE:
+                results = analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callback=update_progress)
+            else:
+                results = analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=update_progress)
+            
+            if progress_bar:
+                progress_bar.progress(1.0)
+            
+            # Validate results before returning
+            if not results:
+                st.error("Map analysis failed to produce any results")
+                return {}
+                
+            # Check that we have valid pivot tables with data
+            valid_results = {}
+            for key, pivot_table in results.items():
+                if not pivot_table.empty and not pivot_table.isnull().all().all():
+                    valid_results[key] = pivot_table
+            
+            if not valid_results:
+                st.warning("Map analysis produced only empty results. This may indicate fitting failures across the map.")
+                # Return empty results with correct structure to avoid errors
+                # Create empty pivot tables with the same structure
+                x_values = sorted(data['x'].unique())
+                y_values = sorted(data['y'].unique())
+                empty_pivot = pd.DataFrame(index=y_values, columns=x_values)
+                
+                # Create basic results with empty pivots
+                for i in range(num_peaks):
+                    valid_results[f'peak{i+1}_pos'] = empty_pivot.copy()
+                    valid_results[f'peak{i+1}_amp'] = empty_pivot.copy()
+                    valid_results[f'peak{i+1}_fwhm'] = empty_pivot.copy()
+                
+                # Add ratio columns if multiple peaks
+                if num_peaks > 1:
+                    for i in range(num_peaks):
+                        for j in range(i+1, num_peaks):
+                            valid_results[f'ratio_p{i+1}_p{j+1}'] = empty_pivot.copy()
+                
+                valid_results['fit_redchi'] = empty_pivot.copy()
+            
+            return valid_results
+            
+        except Exception as e:
+            if progress_bar:
+                progress_bar.progress(1.0)
+            st.error(f"Error during map analysis: {str(e)}")
+            st.exception(e)
+            
+            # Return empty results with correct structure to avoid downstream errors
+            x_values = sorted(data['x'].unique())
+            y_values = sorted(data['y'].unique())
+            empty_pivot = pd.DataFrame(index=y_values, columns=x_values)
+            
+            # Create basic results with empty pivots
+            results = {}
+            for i in range(num_peaks):
+                results[f'peak{i+1}_pos'] = empty_pivot.copy()
+                results[f'peak{i+1}_amp'] = empty_pivot.copy()
+                results[f'peak{i+1}_fwhm'] = empty_pivot.copy()
+            
+            # Add ratio columns if multiple peaks
+            if num_peaks > 1:
+                for i in range(num_peaks):
+                    for j in range(i+1, num_peaks):
+                        results[f'ratio_p{i+1}_p{j+1}'] = empty_pivot.copy()
+            
+            results['fit_redchi'] = empty_pivot.copy()
+            return results
 
 # Method comparison function
 def compare_fitting_methods(raman_shift, intensity, initial_params, num_peaks):
@@ -1671,6 +2113,10 @@ def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None
     
     return pivot_tables
 
+
+
+
+
 # -------------------- Main Application --------------------
 
 def main():
@@ -2656,7 +3102,8 @@ def main():
                                     scatter_data.append(point)
                         
                         # Create DataFrame
-                        scatter_df = pd.DataFrame(scatter_data)
+                        scatter_df = create_scatter_data(st.session_state.map_results, x_param, y_param, 
+                                color_param if color_param != "None" else None)
                         
                         # Add colorbar controls for the scatter plot
                         if color_param != "None":
