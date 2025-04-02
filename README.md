@@ -1,0 +1,1 @@
+La versione 7 è quella che funziona le altre no
