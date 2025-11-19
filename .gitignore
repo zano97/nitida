@@ -1,0 +1,89 @@
+# API Keys and Sensitive Data
+chiavi.txt
+*.key
+*.pem
+*.env
+.env.local
+
+# API Keys files
+*api_key*
+*API_KEY*
+*secret*
+*SECRET*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+ENV/
+env/
+.venv
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Streamlit
+.streamlit/secrets.toml
+.streamlit/config.toml
+
+# Data files (optional - uncomment if you don't want to commit data)
+# *.csv
+# *.txt
+# *.dat
+
+# Large files
+*.zip
+*.tar.gz
+*.rar
+
+# Temporary files
+*.log
+*.tmp
+temp/
+tmp/
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Backup files
+*.bak
+*.backup
+*~
+*.old
