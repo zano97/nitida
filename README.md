@@ -6,7 +6,7 @@
 
 A powerful, AI-enhanced web application for analyzing Raman spectroscopy data with intelligent peak fitting, mapping capabilities, and literature integration.
 
-<img src="Loading_page_loop.gif" alt="Raman Analysis Demo" style="width:200px;">
+<img src="Loading_page_loop.gif" alt="Raman Analysis Demo" style="width:800px;">
 
 ## ✨ Features
 
