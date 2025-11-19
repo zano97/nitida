@@ -119,7 +119,7 @@ To use AI-powered peak identification:
 
 1. Get API keys:
    - **Claude API**: [console.anthropic.com](https://console.anthropic.com/)
-   - **Brave Search** (optional): [brave.com/search/api]([[https://brave.com/search/api/](https://api-dashboard.search.brave.com/app/plans?tab=ai)](https://api-dashboard.search.brave.com/app/plans?tab=ai))
+   - **Brave Search** (optional): [https://api-dashboard.search.brave.com/app/plans?tab=ai](https://api-dashboard.search.brave.com/app/plans?tab=ai)
 
 2. Enter API keys in the sidebar under "🤖 AI Literature Search"
 
