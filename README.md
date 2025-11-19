@@ -219,7 +219,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## 📧 Contact
 
-For questions, issues, or suggestions, please open an issue on GitHub.
+For questions, issues, or suggestions, please contact me at michele.zanotti@kuleuven.be.
 
 ## 🔖 Citation
 
