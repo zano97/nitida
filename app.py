@@ -5314,9 +5314,14 @@ def main():
                                         c_pos_min, c_pos_max = max(float(min_shift), pos - 10.0), min(float(max_shift), pos + 10.0)
                                         c_width_min, c_width_max = max(0.1, width * 0.5), min(100.0, width * 2.0)
                                         
-                                        # Check if we have preset constraints (keys are strings in JSON)
-                                        if str(i) in preset_constraints:
+                                        # Check if we have preset constraints (handle both int and str keys)
+                                        pc = None
+                                        if i in preset_constraints:
+                                            pc = preset_constraints[i]
+                                        elif str(i) in preset_constraints:
                                             pc = preset_constraints[str(i)]
+                                            
+                                        if pc:
                                             if 'amplitude' in pc: c_amp_min, c_amp_max = pc['amplitude']
                                             if 'position' in pc: c_pos_min, c_pos_max = pc['position']
                                             if 'width' in pc: c_width_min, c_width_max = pc['width']
