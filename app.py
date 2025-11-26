@@ -783,6 +783,12 @@ def detect_peaks(raman_shift: np.ndarray, intensity: np.ndarray,
             
         prominence = adaptive_prominence
     
+    # Check for session state overrides (user controls)
+    if 'peak_sensitivity' in st.session_state:
+        prominence = st.session_state.peak_sensitivity
+    if 'min_peak_width' in st.session_state:
+        width = st.session_state.min_peak_width
+    
     # Multi-scale peak detection approach
     all_peaks = []
     width_values = [width, max(2, width-1), width+1]  # Try different width values
@@ -863,6 +869,31 @@ def match_literature_peaks(detected_peaks: List[Dict[str, float]],
 
 def get_spectrum_from_point(data: pd.DataFrame, x: int, y: int) -> pd.DataFrame:
     """Get spectrum data for a specific point in the map."""
+    if data is None or data.empty:
+        return pd.DataFrame()
+        
+    # Check if required columns exist
+    required_cols = ['x', 'y', 'Raman_shift']
+    if not all(col in data.columns for col in required_cols):
+        # Try case-insensitive match
+        data_cols_lower = {str(col).lower(): col for col in data.columns}
+        if all(req.lower() in data_cols_lower for req in required_cols):
+            # Map to correct column names
+            actual_x = data_cols_lower['x']
+            actual_y = data_cols_lower['y']
+            actual_shift = data_cols_lower['raman_shift']
+            point_data = data[(data[actual_x] == x) & (data[actual_y] == y)].sort_values(actual_shift)
+            return point_data
+            
+        # Fallback for integer columns (0=x, 1=y, 2=shift, 3=intensity)
+        if len(data.columns) >= 3 and all(isinstance(c, int) for c in data.columns[:3]):
+             point_data = data[(data[0] == x) & (data[1] == y)].sort_values(2)
+             # Rename for consistency
+             point_data = point_data.rename(columns={0: 'x', 1: 'y', 2: 'Raman_shift', 3: 'Intensity'})
+             return point_data
+             
+        return pd.DataFrame()
+
     point_data = data[(data['x'] == x) & (data['y'] == y)].sort_values('Raman_shift')
     return point_data
 
@@ -1007,7 +1038,9 @@ def initialize_lmfit_params(params, raman_shift, intensity, literature_peaks=Non
         Initialized Parameters object
     """
     # First detect peaks in the actual spectrum with improved sensitivity
-    detected_peaks = detect_peaks(raman_shift, intensity, prominence=0.05, adaptive=True)
+    # Use session state sensitivity if available, otherwise default to 0.05
+    sensitivity = st.session_state.get('peak_sensitivity', 0.05)
+    detected_peaks = detect_peaks(raman_shift, intensity, prominence=sensitivity, adaptive=True)
     
     # Determine the number of peaks from the parameters
     num_peaks = len([p for p in params.keys() if p.endswith('_amplitude')]) 
@@ -1040,7 +1073,10 @@ def initialize_lmfit_params(params, raman_shift, intensity, literature_peaks=Non
     strategies = []
     
     # Strategy 1: Use detected peaks if enough are found
-    if len(detected_peaks) >= num_peaks:
+    # BUT ONLY if we don't already have valid manual parameters
+    has_manual_params = any(params[f'p{i}_center'].value != 1000 + (i-1)*100 for i in range(1, num_peaks + 1))
+    
+    if not has_manual_params and len(detected_peaks) >= num_peaks:
         strategy1 = params.copy()
         for i in range(1, num_peaks + 1):
             peak = detected_peaks[i-1]
@@ -1049,6 +1085,9 @@ def initialize_lmfit_params(params, raman_shift, intensity, literature_peaks=Non
             strategy1[f'p{i}_sigma'].value = peak['width'] / 2
             strategy1[f'p{i}_baseline'].value = 0
         strategies.append(("detected_peaks", strategy1))
+    elif has_manual_params:
+         # If we have manual parameters, use them as the primary strategy
+         strategies.append(("manual_params", params.copy()))
     
     # Strategy 2: Use literature peaks if available
     if filtered_lit_peaks and len(filtered_lit_peaks) >= num_peaks:
@@ -1289,50 +1328,90 @@ def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num
                 detected_peaks = detect_peaks(raman_shift, intensity, adaptive=True, prominence=0.03)
                 num_peaks = min(len(detected_peaks), 5) if detected_peaks else 1
 
-                if num_peaks == 0:
-                    num_peaks = 1
+        if num_peaks == 0:
+            num_peaks = 1
 
-            # Create initial parameters based on detected peaks
-            model, params = create_lmfit_model(num_peaks)
-            params = initialize_lmfit_params(params, raman_shift, intensity)
+        # Create model and parameters
+        model, params = create_lmfit_model(num_peaks)
+        
+        # Initialize parameters
+        initial_lmfit_params = params.copy()
+        
+        # If we have initial_params (e.g. from manual input), use them
+        if initial_params is not None and len(initial_params) > 0:
+            # Convert popt array to lmfit parameters
+            if isinstance(initial_params, (list, np.ndarray)):
+                 manual_params = convert_popt_to_lmfit_params(initial_params, num_peaks)
+                 # Update our params with these manual values
+                 for name, param in manual_params.items():
+                     if name in params:
+                         params[name].value = param.value
+                         # Set tighter bounds for manual parameters to prevent drifting too far
+                         if 'center' in name:
+                             params[name].min = param.value - 20
+                             params[name].max = param.value + 20
+            elif hasattr(initial_params, 'valuesdict'):
+                 # It's already a Parameters object
+                 params = initial_params.copy()
         else:
-            # Use provided initial parameters
-            if num_peaks is None:
-                # Determine number of peaks from parameter length
-                num_peaks = (len(initial_params) - 1) // 4
-
-            # Create model and convert parameters
-            model, default_params = create_lmfit_model(num_peaks)
-            params = convert_popt_to_lmfit_params(initial_params, num_peaks)
+             # Only use smart initialization if we don't have manual parameters
+             params = initialize_lmfit_params(params, raman_shift, intensity)
 
         # Enhanced parameter constraints for stability
+        # Check if rigid constraints are enabled
+        use_rigid = st.session_state.get('use_rigid_constraints', False)
+        rigid_constraints = st.session_state.get('peak_constraints', {})
+        
         for i in range(1, num_peaks + 1):
             prefix = f'p{i}_'
+            peak_idx = i - 1  # 0-indexed for constraints dict
 
-            # Amplitude constraints: must be positive and reasonable
+            # Amplitude constraints
             if f'{prefix}amplitude' in params:
-                params[f'{prefix}amplitude'].min = intensity_range * 0.001
-                params[f'{prefix}amplitude'].max = intensity_range * 5
+                if use_rigid and peak_idx in rigid_constraints:
+                    # Apply rigid constraints
+                    amp_min, amp_max = rigid_constraints[peak_idx]['amplitude']
+                    params[f'{prefix}amplitude'].min = amp_min
+                    params[f'{prefix}amplitude'].max = amp_max
+                else:
+                    # Default constraints: must be positive and reasonable
+                    params[f'{prefix}amplitude'].min = intensity_range * 0.001
+                    params[f'{prefix}amplitude'].max = intensity_range * 5
+                
                 # Ensure initial value is within bounds
                 current_val = params[f'{prefix}amplitude'].value
                 params[f'{prefix}amplitude'].value = np.clip(current_val,
                                                                params[f'{prefix}amplitude'].min,
                                                                params[f'{prefix}amplitude'].max)
 
-            # Position constraints: within spectrum range with margin
+            # Position constraints
             if f'{prefix}center' in params:
-                margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.05
-                params[f'{prefix}center'].min = np.min(raman_shift) - margin
-                params[f'{prefix}center'].max = np.max(raman_shift) + margin
+                if use_rigid and peak_idx in rigid_constraints:
+                    # Apply rigid constraints
+                    pos_min, pos_max = rigid_constraints[peak_idx]['position']
+                    params[f'{prefix}center'].min = pos_min
+                    params[f'{prefix}center'].max = pos_max
+                else:
+                    margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.05
+                    params[f'{prefix}center'].min = np.min(raman_shift) - margin
+                    params[f'{prefix}center'].max = np.max(raman_shift) + margin
 
             # Width constraints: physically reasonable
             if f'{prefix}sigma' in params:
-                params[f'{prefix}sigma'].min = 0.2
-                params[f'{prefix}sigma'].max = min(50, (np.max(raman_shift) - np.min(raman_shift)) / 3)
+                if use_rigid and peak_idx in rigid_constraints:
+                    # Apply rigid constraints
+                    width_min, width_max = rigid_constraints[peak_idx]['width']
+                    params[f'{prefix}sigma'].min = width_min
+                    params[f'{prefix}sigma'].max = width_max
+                else:
+                    params[f'{prefix}sigma'].min = 0.2
+                    params[f'{prefix}sigma'].max = min(50, (np.max(raman_shift) - np.min(raman_shift)) / 3)
+                
                 # Ensure initial width is reasonable
                 current_width = params[f'{prefix}sigma'].value
-                if current_width < 0.5 or current_width > 30:
-                    params[f'{prefix}sigma'].value = 3.0
+                params[f'{prefix}sigma'].value = np.clip(current_width,
+                                                          params[f'{prefix}sigma'].min,
+                                                          params[f'{prefix}sigma'].max)
 
             # Baseline constraints
             if f'{prefix}baseline' in params:
@@ -1632,7 +1711,8 @@ def analyze_multi_peak_map_lmfit(data, peak_params, num_peaks, _progress_callbac
                 # Initialize with improved peak detection
                 try:
                     # First try to detect peaks in this spectrum
-                    detected_peaks = detect_peaks(raman_shift, intensity, adaptive=True, prominence=0.05)
+                    sensitivity = st.session_state.get('peak_sensitivity', 0.05)
+                    detected_peaks = detect_peaks(raman_shift, intensity, adaptive=True, prominence=sensitivity)
                     if detected_peaks:
                         # Found some peaks - use them for better initialization
                         params = initialize_lmfit_params(params, raman_shift, intensity)
@@ -2000,7 +2080,7 @@ def create_scatter_data(map_results, x_param, y_param, color_param=None):
 
 
 # Updated wrapper for peak map analysis
-def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=True, background_params=None, excluded_regions=None):
+def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=True, background_params=None, excluded_regions=None, crop_params=None):
     """Wrapper function for map analysis that shows a progress bar with improved error handling."""
     def update_progress(progress):
         if progress_bar:
@@ -2024,7 +2104,8 @@ def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=
                                            _progress_callback=update_progress,
                                            background_params=actual_bg_params,
                                            excluded_regions=excluded_regions,
-                                           use_lmfit=use_lmfit)
+                                           use_lmfit=use_lmfit,
+                                           crop_params=crop_params)
             
             if progress_bar:
                 progress_bar.progress(1.0)
@@ -2302,6 +2383,7 @@ def search_google_scholar(query, num_results=5):
 
         # Try FreeProxies first (recommended by scholarly documentation)
         try:
+            st.toast("Setting up Google Scholar proxies... this may take a moment", icon="🛡️")
             success = pg.FreeProxies()
             if success:
                 scholarly.use_proxy(pg)
@@ -2430,7 +2512,7 @@ def download_from_scihub(doi, sci_hub_mirrors):
 
             # Send GET request with redirect following
             session = requests.Session()
-            response = session.get(request_url, headers=headers, allow_redirects=True, timeout=30)
+            response = session.get(request_url, headers=headers, allow_redirects=True, timeout=10)
             
             # If we get an error status, try next mirror
             if response.status_code != 200:
@@ -2466,7 +2548,7 @@ def download_from_scihub(doi, sci_hub_mirrors):
                         pdf_url = f"https:{pdf_url}" if pdf_url.startswith("//") else f"{sci_hub_url}{pdf_url.lstrip('/')}"
                     
                     # Download the PDF
-                    pdf_response = session.get(pdf_url, headers=headers, timeout=30)
+                    pdf_response = session.get(pdf_url, headers=headers, timeout=15)
                     
                     if pdf_response.status_code == 200:
                         # Check if it's actually a PDF
@@ -2722,26 +2804,71 @@ def run_literature_analysis(material_name, claude_api_key, brave_api_key=None):
     
     publications = []
     
-    with custom_spinner("Searching for scientific literature..."):
+    # Use st.status for better visibility of the process
+    with st.status("🕵️‍♂️ Performing Literature Research...", expanded=True) as status:
+        
+        # Add animated GIF for visual feedback
+        gif_placeholder = st.empty()
+        with gif_placeholder:
+            # Try to load local GIF
+            local_gif_path = Path("Loading_page_loop.gif")
+            gif_html = ""
+            
+            if local_gif_path.exists():
+                try:
+                    file_ = open(local_gif_path, "rb")
+                    contents = file_.read()
+                    data_url = base64.b64encode(contents).decode("utf-8")
+                    file_.close()
+                    
+                    gif_html = f"""
+                        <div style="text-align: center; padding: 20px;">
+                            <img src="data:image/gif;base64,{data_url}" width="300" alt="Searching...">
+                            <p style="font-size: 16px; color: #666;">🔬 Searching scientific literature...</p>
+                        </div>
+                    """
+                except Exception as e:
+                    # Fallback if read fails
+                    pass
+            
+            # Fallback to online GIF if local fails
+            if not gif_html:
+                gif_html = """
+                    <div style="text-align: center; padding: 20px;">
+                        <img src="https://media.giphy.com/media/3oEjI6SIIHBdRxXI40/giphy.gif" width="300" alt="Searching...">
+                        <p style="font-size: 16px; color: #666;">🔬 Searching scientific literature...</p>
+                    </div>
+                """
+                
+            st.markdown(gif_html, unsafe_allow_html=True)
+        
+        # 1. SEARCH PHASE
+        st.write("🔍 Searching for scientific publications...")
+        
         # Try Google Scholar first
         try:
+            st.write("   • Querying Google Scholar...")
             scholar_results = search_google_scholar(search_query)
             if scholar_results:
                 publications.extend(scholar_results)
+                st.write(f"   ✓ Found {len(scholar_results)} papers on Google Scholar")
         except Exception as e:
-            pass  # Silently continue with alternative search methods
+            st.write(f"   ⚠️ Google Scholar search failed: {str(e)}")
         
         # Always try Brave Search as backup/supplement
         if brave_api_key:
             try:
+                st.write("   • Querying Brave Search...")
                 brave_results = search_brave_search(search_query, brave_api_key, count=10)
                 if brave_results:
                     publications.extend(brave_results)
+                    st.write(f"   ✓ Found {len(brave_results)} papers via Brave")
             except Exception as e:
-                pass  # Silently fail
+                st.write(f"   ⚠️ Brave search failed: {str(e)}")
         
         # If we have no publications at all, offer manual input
         if not publications:
+            status.update(label="❌ Search failed", state="error", expanded=True)
             st.error("Could not find publications automatically.")
             st.info("""
             **Options to continue:**
@@ -2751,7 +2878,7 @@ def run_literature_analysis(material_name, claude_api_key, brave_api_key=None):
             """)
             
             # Option for manual peak input
-            with st.expander("Manual Peak Input"):
+            with st.expander("Manual Peak Input", expanded=True):
                 st.write("Enter Raman peaks manually (one per line):")
                 st.write("Format: position(cm⁻¹), assignment, intensity")
                 st.write("Example: 1350, D band, strong")
@@ -2782,22 +2909,26 @@ def run_literature_analysis(material_name, claude_api_key, brave_api_key=None):
             
             return None, [], []
     
-    # Continue with analysis if we have publications
-    if publications:
-        with custom_spinner("Downloading and analyzing papers..."):
+        # 2. DOWNLOAD PHASE
+        if publications:
+            st.write(f"📥 Downloading and extracting text from {len(publications)} papers...")
             extracted_texts = []
             successful_publications = []
             
             sci_hub_mirrors = [
-            "https://sci-hub.se",
-            "https://sci-hub.st",
-            "https://sci-hub.ru",
-            "https://sci-hub.red",
-            "https://sci-hub.box"
-        ]
+                "https://sci-hub.se",
+                "https://sci-hub.st",
+                "https://sci-hub.ru",
+                "https://sci-hub.red",
+                "https://sci-hub.box"
+            ]
             
             progress_bar = st.progress(0)
             for i, pub in enumerate(publications):
+                # Update status
+                title = pub.get('title', 'Unknown paper')[:50] + "..."
+                st.write(f"   • Processing: {title}")
+                
                 try:
                     if pub.get('doi'):
                         text = download_and_extract_pdf(pub.get('url', ''), pub.get('doi'), sci_hub_mirrors)
@@ -2815,13 +2946,16 @@ def run_literature_analysis(material_name, claude_api_key, brave_api_key=None):
                 progress_bar.progress((i + 1) / len(publications))
             
             if not extracted_texts:
+                status.update(label="⚠️ Text extraction failed", state="error")
                 st.warning("Could not extract text from any publications.")
                 st.info("Analysis will proceed with automatic peak detection only.")
                 return None, [], []
         
-        with custom_spinner("Analyzing with Claude API..."):
+            # 3. ANALYSIS PHASE
+            st.write("🧠 Analyzing extracted text with Claude...")
             try:
                 if not claude_api_key or len(claude_api_key.strip()) < 10:
+                    status.update(label="❌ Invalid API Key", state="error")
                     st.error("Invalid Claude API key. Please check your API key.")
                     return None, [], successful_publications
                 
@@ -2833,74 +2967,15 @@ def run_literature_analysis(material_name, claude_api_key, brave_api_key=None):
                 )
                 
                 if not analysis or not peaks:
+                    status.update(label="⚠️ Analysis inconclusive", state="warning")
                     st.warning("Analysis did not produce peak information.")
                     return f"No specific Raman peaks identified for {material_name}", [], successful_publications
                 
+                status.update(label="✅ Literature Analysis Completed!", state="complete", expanded=False)
                 return analysis, peaks, successful_publications
                 
             except Exception as e:
-                st.error(f"Claude API error: {str(e)}")
-                return f"Analysis error: {str(e)}", [], successful_publications
-    
-    return None, [], []
-    
-    # Continue with analysis if we have publications
-    if publications:
-        with custom_spinner("Downloading and analyzing papers..."):
-            extracted_texts = []
-            successful_publications = []
-            
-            sci_hub_mirrors = [
-            "https://sci-hub.se",
-            "https://sci-hub.st",
-            "https://sci-hub.ru",
-            "https://sci-hub.red",
-            "https://sci-hub.box"
-        ]
-            
-            progress_bar = st.progress(0)
-            for i, pub in enumerate(publications):
-                try:
-                    if pub.get('doi'):
-                        text = download_and_extract_pdf(pub.get('url', ''), pub.get('doi'), sci_hub_mirrors)
-                    elif pub.get('url'):
-                        text = download_and_extract_pdf(pub.get('url', ''))
-                    else:
-                        text = ""
-                    
-                    if text:
-                        extracted_texts.append(text)
-                        successful_publications.append(pub)
-                except Exception as e:
-                    pass  # Silently skip failed downloads
-                
-                progress_bar.progress((i + 1) / len(publications))
-            
-            if not extracted_texts:
-                st.warning("Could not extract text from any publications.")
-                st.info("Analysis will proceed with automatic peak detection only.")
-                return None, [], []
-        
-        with custom_spinner("Analyzing with Claude API..."):
-            try:
-                if not claude_api_key or len(claude_api_key.strip()) < 10:
-                    st.error("Invalid Claude API key. Please check your API key.")
-                    return None, [], successful_publications
-                
-                analysis, peaks = analyze_text_with_claude(
-                    material_name, 
-                    extracted_texts, 
-                    successful_publications, 
-                    claude_api_key
-                )
-                
-                if not analysis or not peaks:
-                    st.warning("Analysis did not produce peak information.")
-                    return f"No specific Raman peaks identified for {material_name}", [], successful_publications
-                
-                return analysis, peaks, successful_publications
-                
-            except Exception as e:
+                status.update(label="❌ Analysis Error", state="error")
                 st.error(f"Claude API error: {str(e)}")
                 return f"Analysis error: {str(e)}", [], successful_publications
     
@@ -3643,7 +3718,7 @@ def show_fit_plot(point_data, popt, num_peaks, peak_assignments=None, fit_info=N
 
 def _process_single_spectrum(args):
     """Helper function to process a single spectrum - designed for parallel processing."""
-    x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit = args
+    x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit, crop_params = args
 
     try:
         # Remove cosmic rays
@@ -3654,6 +3729,29 @@ def _process_single_spectrum(args):
             bg_method = background_params.get('method')
             bg_params = {k: v for k, v in background_params.items() if k != 'method'}
             _, intensity = subtract_background(raman_shift, intensity, bg_method, exclude_regions=excluded_regions, **bg_params)
+
+        # Apply cropping if parameters are provided
+        # IMPORTANT: Cropping should happen AFTER background subtraction
+        if crop_params:
+            min_shift, max_shift = crop_params
+            mask = (raman_shift >= min_shift) & (raman_shift <= max_shift)
+            raman_shift = raman_shift[mask]
+            intensity = intensity[mask]
+            
+            # Check if we have enough data points left
+            if len(raman_shift) < 10:
+                # Return zeros for failed fit (not enough data)
+                peak_info = {}
+                for j in range(num_peaks):
+                    peak_info[f'peak{j+1}_pos'] = 0.0
+                    peak_info[f'peak{j+1}_amp'] = 0.0
+                    peak_info[f'peak{j+1}_fwhm'] = 0.0
+                result = {'x': x, 'y': y, **peak_info, 'r_squared': 0.0}
+                if num_peaks > 1:
+                    for j in range(num_peaks):
+                        for k in range(j+1, num_peaks):
+                            result[f'ratio_p{j+1}_p{k+1}'] = 0.0
+                return result
 
         # Fit the peaks using the selected method
         if use_lmfit and LMFIT_AVAILABLE:
@@ -3748,7 +3846,7 @@ def _process_single_spectrum(args):
         return result
 
 
-def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None, background_params=None, excluded_regions=None, use_parallel=True, use_lmfit=False):
+def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None, background_params=None, excluded_regions=None, use_parallel=True, use_lmfit=False, crop_params=None):
     """Analyze a map using multi-peak fitting with optional parallel processing.
 
     Args:
@@ -3772,7 +3870,7 @@ def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None
         point_data = group.sort_values('Raman_shift')
         raman_shift = point_data['Raman_shift'].values
         intensity = point_data['Intensity'].values
-        tasks.append((x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit))
+        tasks.append((x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit, crop_params))
 
     # Process in parallel if enabled and we have enough data
     if use_parallel and total_points > 10:
@@ -3932,13 +4030,17 @@ def export_settings_to_json():
     settings = {
         "metadata": {
             "export_date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "version": "1.0",
+            "version": "1.1",  # Updated version to support manual peaks
             "app_name": "Raman Spectra Analysis"
         },
         "background_subtraction": {
             "enabled": st.session_state.get('background_subtracted', False),
             "params": st.session_state.get('background_params', {}),
             "excluded_regions": st.session_state.get('excluded_regions', [])
+        },
+        "spectrum_cropping": {
+            "enabled": st.session_state.get('is_cropped', False),
+            "params": st.session_state.get('crop_params', {})
         },
         "fitting": {
             "method": st.session_state.get('fit_method', 'curve_fit'),
@@ -3948,6 +4050,12 @@ def export_settings_to_json():
             "literature_peaks": st.session_state.get('literature_peaks', []),
             "filtered_peaks": st.session_state.get('filtered_peaks', []),
             "peak_source": st.session_state.get('peak_source', 'automatic')
+        },
+        "manual_peaks": {
+            "enabled": st.session_state.get('manual_peak_mode', False),
+            "peak_data": st.session_state.get('peak_data_preset', []),
+            "use_rigid_constraints": st.session_state.get('use_rigid_constraints', False),
+            "constraints": st.session_state.get('peak_constraints', {})
         }
     }
 
@@ -3964,7 +4072,7 @@ def import_settings_from_json(settings_dict):
         tuple: (success: bool, message: str)
     """
     try:
-        # Validate structure
+        # Validate structure (flexible for backward compatibility)
         required_keys = ["metadata", "background_subtraction", "fitting", "peaks"]
         for key in required_keys:
             if key not in settings_dict:
@@ -3995,6 +4103,11 @@ def apply_pending_settings():
             st.session_state.background_params = settings['background_subtraction'].get('params', {})
             st.session_state.excluded_regions = settings['background_subtraction'].get('excluded_regions', [])
 
+        # Apply spectrum cropping settings (if present)
+        if 'spectrum_cropping' in settings:
+            st.session_state.is_cropped = settings['spectrum_cropping'].get('enabled', False)
+            st.session_state.crop_params = settings['spectrum_cropping'].get('params', {})
+
         # Apply fitting settings
         if 'fitting' in settings:
             st.session_state.fit_method = settings['fitting'].get('method', 'curve_fit')
@@ -4005,6 +4118,24 @@ def apply_pending_settings():
             st.session_state.literature_peaks = settings['peaks'].get('literature_peaks', [])
             st.session_state.filtered_peaks = settings['peaks'].get('filtered_peaks', [])
             st.session_state.peak_source = settings['peaks'].get('peak_source', 'automatic')
+
+        # Apply manual peaks settings (if present - v1.1+)
+        if 'manual_peaks' in settings:
+            manual_data = settings['manual_peaks']
+            st.session_state.manual_peak_mode = manual_data.get('enabled', False)
+            st.session_state.peak_data_preset = manual_data.get('peak_data', [])
+            st.session_state.use_rigid_preset = manual_data.get('use_rigid_constraints', False)
+            
+            # Convert constraints dict keys back to integers if needed
+            constraints_raw = manual_data.get('constraints', {})
+            if constraints_raw:
+                st.session_state.constraints_preset = {int(k): v for k, v in constraints_raw.items()}
+            else:
+                st.session_state.constraints_preset = {}
+            
+            # Also set num_peaks_preset for the number input
+            if st.session_state.peak_data_preset:
+                st.session_state.num_peaks_preset = len(st.session_state.peak_data_preset)
 
         # Clear pending settings
         del st.session_state.pending_settings
@@ -4169,7 +4300,7 @@ def main():
         st.markdown("---")
         with st.expander("💾 Save/Load Settings", expanded=False):
             st.markdown("**Save your analysis configuration as a preset**")
-            st.caption("Includes: background subtraction, peak selection, fitting method")
+            st.caption("Includes: background subtraction, spectrum cropping, peak selection, manual peaks, rigid constraints, and fitting method")
 
             # Export settings
             st.markdown("##### 📤 Export Current Settings")
@@ -4965,6 +5096,110 @@ def main():
                                 )
                                 st.plotly_chart(fig, use_container_width=True)
 
+                    # Spectrum Cropping Section
+                    with st.expander("✂️ Spectrum Cropping / ROI Selection", expanded=True):
+                        st.info("Select a specific region of the spectrum to analyze. This crop will be applied to the entire map.")
+                        
+                        # Initialize crop params in session state if not present
+                        if 'crop_params' not in st.session_state:
+                            st.session_state.crop_params = None
+                        if 'is_cropped' not in st.session_state:
+                            st.session_state.is_cropped = False
+                            
+                        # Get current range from the FULL data (not the potentially already cropped sample_spectrum)
+                        # We use min_shift and max_shift which were calculated from the full dataset earlier
+                        
+                        # Sliders for crop range
+                        col_crop1, col_crop2 = st.columns(2)
+                        with col_crop1:
+                            crop_min = st.number_input(
+                                "Min Raman Shift (cm⁻¹)",
+                                min_value=float(min_shift),
+                                max_value=float(max_shift),
+                                value=float(st.session_state.crop_params[0]) if st.session_state.crop_params else float(min_shift),
+                                step=1.0,
+                                key="crop_min_input"
+                            )
+                        with col_crop2:
+                            crop_max = st.number_input(
+                                "Max Raman Shift (cm⁻¹)",
+                                min_value=float(min_shift),
+                                max_value=float(max_shift),
+                                value=float(st.session_state.crop_params[1]) if st.session_state.crop_params else float(max_shift),
+                                step=1.0,
+                                key="crop_max_input"
+                            )
+                            
+                        # Apply and Reset buttons
+                        col_btn_crop1, col_btn_crop2 = st.columns(2)
+                        with col_btn_crop1:
+                            if st.button("Apply Crop", type="primary"):
+                                if crop_min < crop_max:
+                                    st.session_state.crop_params = (crop_min, crop_max)
+                                    st.session_state.is_cropped = True
+                                    st.success(f"✓ Crop applied: {crop_min:.1f} - {crop_max:.1f} cm⁻¹")
+                                    st.rerun()
+                                else:
+                                    st.error("Min must be less than Max!")
+                                    
+                        with col_btn_crop2:
+                            if st.session_state.is_cropped and st.button("Reset to Full Range"):
+                                st.session_state.crop_params = None
+                                st.session_state.is_cropped = False
+                                st.success("✓ Reset to full range")
+                                st.rerun()
+                                
+                        # Apply crop to sample_spectrum if active
+                        if st.session_state.is_cropped and st.session_state.crop_params:
+                            c_min, c_max = st.session_state.crop_params
+                            mask = (sample_spectrum['Raman_shift'] >= c_min) & (sample_spectrum['Raman_shift'] <= c_max)
+                            sample_spectrum = sample_spectrum[mask].copy()
+                            
+                            # Show preview of cropped spectrum
+                            st.markdown("**Preview of Cropped Spectrum:**")
+                            fig_crop = go.Figure()
+                            fig_crop.add_trace(go.Scatter(
+                                x=sample_spectrum['Raman_shift'],
+                                y=sample_spectrum['Intensity'],
+                                mode='lines',
+                                name='Cropped Spectrum',
+                                line=dict(color='#e74c3c', width=2)
+                            ))
+                            fig_crop.update_layout(
+                                xaxis_title="Raman Shift (cm⁻¹)",
+                                yaxis_title="Intensity",
+                                height=300,
+                                margin=dict(l=10, r=10, t=30, b=10)
+                            )
+                            st.plotly_chart(fig_crop, use_container_width=True)
+                        elif not st.session_state.is_cropped:
+                             # Show preview of selection on full spectrum
+                             st.markdown("**Preview of Selection:**")
+                             fig_preview = go.Figure()
+                             fig_preview.add_trace(go.Scatter(
+                                 x=sample_spectrum['Raman_shift'],
+                                 y=sample_spectrum['Intensity'],
+                                 mode='lines',
+                                 name='Full Spectrum',
+                                 line=dict(color='gray', width=1)
+                             ))
+                             # Add shaded region for selection
+                             fig_preview.add_vrect(
+                                 x0=crop_min,
+                                 x1=crop_max,
+                                 fillcolor="green",
+                                 opacity=0.1,
+                                 layer="below",
+                                 line_width=0,
+                             )
+                             fig_preview.update_layout(
+                                xaxis_title="Raman Shift (cm⁻¹)",
+                                yaxis_title="Intensity",
+                                height=300,
+                                margin=dict(l=10, r=10, t=30, b=10)
+                            )
+                             st.plotly_chart(fig_preview, use_container_width=True)
+
                     # Create placeholder containers for proper ordering
                     # Container 1 will show the graph (but we fill it later)
                     graph_container = st.container()
@@ -5000,15 +5235,148 @@ def main():
 
                         if manual_mode:
                             # Manual peak selection
-                            num_peaks = st.number_input("Number of Peaks", min_value=1, max_value=10, value=2)
+                            st.markdown("### Peak Configuration")
+                            
+                            # Note about Save/Load Settings
+                            st.info("💡 **Tip:** Use the '💾 Save/Load Settings' section at the top of the page to save and load your manual peak configurations including all parameters and constraints!")
+
+                            # Determine initial values (from preset or default)
+                            default_num_peaks = st.session_state.get('num_peaks_preset', 2)
+                            
+                            num_peaks = st.number_input("Number of Peaks", min_value=1, max_value=10, value=default_num_peaks, key="num_peaks_input")
+                            st.session_state.num_peaks = num_peaks # Update session state
+                            
+                            # Add Rigid Constraint option
+                            default_rigid = st.session_state.get('use_rigid_preset', False)
+                            use_rigid_constraints = st.checkbox(
+                                "🔒 Use Rigid Constraints",
+                                value=default_rigid,
+                                help="Enforce strict bounds on peak parameters during fitting. Useful for forcing peaks to stay within specific ranges."
+                            )
                             
                             # Initialize parameters for each peak
                             peak_params = []
+                            peak_constraints = {}  # Store constraints for each peak
+                            
+                            # Get preset peak data if available
+                            preset_peaks = st.session_state.get('peak_data_preset', [])
+                            preset_constraints = st.session_state.get('constraints_preset', {})
+                            
                             for i in range(num_peaks):
-                                st.write(f"Peak {i+1}")
-                                amp = st.number_input(f"Amplitude {i+1}", value=float(np.max(sample_spectrum['Intensity']) * 0.8), key=f"amp_{i}")
-                                pos = st.number_input(f"Position {i+1}", value=float(min_shift + (max_shift-min_shift)/(num_peaks+1)*(i+1)), key=f"pos_{i}")
-                                width = st.number_input(f"Width {i+1}", value=5.0, key=f"width_{i}")
+                                st.markdown(f"**Peak {i+1}**")
+                                
+                                # Determine default values for this peak
+                                # If we have a preset for this peak index, use it
+                                p_amp = float(np.max(sample_spectrum['Intensity']) * 0.8)
+                                p_pos = float(min_shift + (max_shift-min_shift)/(num_peaks+1)*(i+1))
+                                p_width = 5.0
+                                
+                                if i < len(preset_peaks):
+                                    p_data = preset_peaks[i]
+                                    p_amp = p_data.get('amplitude', p_amp)
+                                    p_pos = p_data.get('position', p_pos)
+                                    p_width = p_data.get('width', p_width)
+
+                                col_p1, col_p2, col_p3 = st.columns(3)
+                                with col_p1:
+                                    amp = st.number_input(
+                                        f"Amplitude", 
+                                        value=float(p_amp), 
+                                        key=f"amp_{i}",
+                                        min_value=0.0
+                                    )
+                                with col_p2:
+                                    pos = st.number_input(
+                                        f"Position", 
+                                        value=float(p_pos), 
+                                        key=f"pos_{i}",
+                                        min_value=float(min_shift),
+                                        max_value=float(max_shift)
+                                    )
+                                    # Clamp pos to ensure it's within current bounds (fixes stale state issues after cropping)
+                                    pos = max(float(min_shift), min(float(max_shift), pos))
+                                with col_p3:
+                                    width = st.number_input(
+                                        f"Width", 
+                                        value=float(p_width), 
+                                        key=f"width_{i}",
+                                        min_value=0.1,
+                                        max_value=100.0
+                                    )
+                                
+                                # If rigid constraints are enabled, show range inputs
+                                if use_rigid_constraints:
+                                    with st.expander(f"⚙️ Constraints for Peak {i+1}", expanded=False):
+                                        col_c1, col_c2 = st.columns(2)
+                                        
+                                        # Get preset constraints for this peak if available
+                                        c_amp_min, c_amp_max = 0.0, amp * 1.5
+                                        c_pos_min, c_pos_max = max(float(min_shift), pos - 10.0), min(float(max_shift), pos + 10.0)
+                                        c_width_min, c_width_max = max(0.1, width * 0.5), min(100.0, width * 2.0)
+                                        
+                                        # Check if we have preset constraints (keys are strings in JSON)
+                                        if str(i) in preset_constraints:
+                                            pc = preset_constraints[str(i)]
+                                            if 'amplitude' in pc: c_amp_min, c_amp_max = pc['amplitude']
+                                            if 'position' in pc: c_pos_min, c_pos_max = pc['position']
+                                            if 'width' in pc: c_width_min, c_width_max = pc['width']
+                                        
+                                        with col_c1:
+                                            st.markdown("**Amplitude Range**")
+                                            amp_min = st.number_input(
+                                                "Min",
+                                                value=float(c_amp_min),
+                                                key=f"amp_min_{i}",
+                                                min_value=0.0
+                                            )
+                                            amp_max = st.number_input(
+                                                "Max",
+                                                value=max(float(c_amp_max), amp_min),
+                                                key=f"amp_max_{i}",
+                                                min_value=amp_min
+                                            )
+                                        
+                                        with col_c2:
+                                            st.markdown("**Position Range (cm⁻¹)**")
+                                            pos_min = st.number_input(
+                                                "Min",
+                                                value=float(c_pos_min),
+                                                key=f"pos_min_{i}",
+                                                min_value=float(min_shift),
+                                                max_value=float(max_shift)
+                                            )
+                                            pos_max = st.number_input(
+                                                "Max",
+                                                value=max(float(c_pos_max), pos_min),
+                                                key=f"pos_max_{i}",
+                                                min_value=pos_min,
+                                                max_value=float(max_shift)
+                                            )
+                                        
+                                        st.markdown("**Width Range (cm⁻¹)**")
+                                        col_w1, col_w2 = st.columns(2)
+                                        with col_w1:
+                                            width_min = st.number_input(
+                                                "Min",
+                                                value=float(c_width_min),
+                                                key=f"width_min_{i}",
+                                                min_value=0.1
+                                            )
+                                        with col_w2:
+                                            width_max = st.number_input(
+                                                "Max",
+                                                value=max(float(c_width_max), width_min),
+                                                key=f"width_max_{i}",
+                                                min_value=width_min,
+                                                max_value=100.0
+                                            )
+                                        
+                                        # Store constraints
+                                        peak_constraints[i] = {
+                                            'amplitude': (amp_min, amp_max),
+                                            'position': (pos_min, pos_max),
+                                            'width': (width_min, width_max)
+                                        }
                                 
                                 # Add parameters for this peak
                                 peak_params.extend([amp, pos, width, 0])
@@ -5017,7 +5385,60 @@ def main():
                             baseline = st.number_input("Baseline", value=float(np.min(sample_spectrum['Intensity'])))
                             peak_params.append(baseline)
                             
+                            # Store constraints in session state for use in fitting
+                            if use_rigid_constraints:
+                                st.session_state.peak_constraints = peak_constraints
+                                st.session_state.use_rigid_constraints = True
+                            else:
+                                st.session_state.peak_constraints = None
+                                st.session_state.use_rigid_constraints = False
+                                
+                            
+                            # Store manual peak data in session state for later export via Save/Load Settings
+                            # Reconstruct structured peak data
+                            current_peaks_data = []
+                            for i in range(num_peaks):
+                                # Extract from flat peak_params list: [amp, pos, width, 0, ...]
+                                idx = i * 4
+                                current_peaks_data.append({
+                                    "amplitude": peak_params[idx],
+                                    "position": peak_params[idx+1],
+                                    "width": peak_params[idx+2]
+                                })
+                            
+                            # Store in session state
+                            st.session_state.manual_peak_mode = True
+                            st.session_state.peak_data_preset = current_peaks_data
+                            # peak_constraints and use_rigid_constraints are already set above
+                            
+                            
                         else:
+                            # Automatic peak detection options
+                            st.markdown("### Peak Detection Settings")
+                            
+                            col_sens1, col_sens2 = st.columns(2)
+                            with col_sens1:
+                                sensitivity = st.slider(
+                                    "Detection Sensitivity", 
+                                    min_value=0.01, 
+                                    max_value=1.0, 
+                                    value=0.05, 
+                                    step=0.01,
+                                    help="Lower values detect smaller peaks (more sensitive). Higher values detect only prominent peaks."
+                                )
+                            with col_sens2:
+                                min_peak_width = st.number_input(
+                                    "Min Peak Width (cm⁻¹)",
+                                    min_value=1.0,
+                                    max_value=50.0,
+                                    value=5.0,
+                                    help="Minimum width for a peak to be detected."
+                                )
+                            
+                            # Store sensitivity in session state for use in detection functions
+                            st.session_state.peak_sensitivity = sensitivity
+                            st.session_state.min_peak_width = min_peak_width
+
                             # Automatic peak detection based on literature with improved validation
                             if 'literature_peaks' in st.session_state and st.session_state.literature_peaks:
                                 try:
@@ -5612,6 +6033,39 @@ def main():
                                         step=1,
                                         key="pub_fig_legend_fs"
                                     )
+                                
+                                st.markdown("**Legend Names:**")
+                                st.info("💡 Customize the names shown in the legend")
+                                
+                                col_leg1, col_leg2 = st.columns(2)
+                                with col_leg1:
+                                    legend_data = st.text_input(
+                                        "Experimental Data",
+                                        value="Experimental Data",
+                                        key="legend_data"
+                                    )
+                                    legend_fit = st.text_input(
+                                        "Total Fit",
+                                        value="Total Fit",
+                                        key="legend_fit"
+                                    )
+                                    if st.session_state.background_subtracted:
+                                        legend_bg = st.text_input(
+                                            "Background",
+                                            value="Polynomial Background",
+                                            key="legend_bg"
+                                        )
+                                
+                                with col_leg2:
+                                    # Peak legend names
+                                    legend_peaks = {}
+                                    for i in range(min(st.session_state.num_peaks, 5)):  # Limit to 5 for UI space
+                                        peak_legend = st.text_input(
+                                            f"Peak {i+1}",
+                                            value=f"Peak {i+1}",
+                                            key=f"legend_peak_{i}"
+                                        )
+                                        legend_peaks[i] = peak_legend
 
                             try:
                                 # Get spectrum data
@@ -5620,16 +6074,34 @@ def main():
                                 # Check if we have original data with background
                                 if 'original_spectrum' in st.session_state and st.session_state.background_subtracted:
                                     # Use ORIGINAL data (with background)
-                                    y_data_original = st.session_state.original_spectrum['Intensity'].values
-                                    has_background_subtraction = True
-
-                                    # Get the background spectrum
-                                    if 'background_spectrum' in st.session_state:
-                                        background_y = st.session_state.background_spectrum['Intensity'].values
+                                    orig_df = st.session_state.original_spectrum
+                                    
+                                    # Handle cropping for original data
+                                    if st.session_state.get('is_cropped', False) and st.session_state.get('crop_params'):
+                                        c_min, c_max = st.session_state.crop_params
+                                        mask = (orig_df['Raman_shift'] >= c_min) & (orig_df['Raman_shift'] <= c_max)
+                                        y_data_original = orig_df.loc[mask, 'Intensity'].values
+                                        
+                                        # Also filter background
+                                        if 'background_spectrum' in st.session_state:
+                                            bg_df = st.session_state.background_spectrum
+                                            # Ensure we filter background using its own Raman shift column to be safe
+                                            bg_mask = (bg_df['Raman_shift'] >= c_min) & (bg_df['Raman_shift'] <= c_max)
+                                            background_y = bg_df.loc[bg_mask, 'Intensity'].values
+                                        else:
+                                            background_y = np.zeros_like(x_data)
                                     else:
-                                        background_y = np.zeros_like(x_data)
+                                        # No cropping
+                                        y_data_original = orig_df['Intensity'].values
+                                        
+                                        if 'background_spectrum' in st.session_state:
+                                            background_y = st.session_state.background_spectrum['Intensity'].values
+                                        else:
+                                            background_y = np.zeros_like(x_data)
+                                            
+                                    has_background_subtraction = True
                                 else:
-                                    # No background subtraction was applied, use current data
+                                    # No background subtraction was applied, use current data (which is already cropped if needed)
                                     y_data_original = sample_spectrum['Intensity'].values
                                     has_background_subtraction = False
                                     background_y = np.zeros_like(x_data)
@@ -5644,13 +6116,14 @@ def main():
 
                                 # 1. Add POLYNOMIAL BACKGROUND as filled area (more visible)
                                 if has_background_subtraction:
+                                    bg_name = legend_bg if 'legend_bg' in locals() else 'Polynomial Background'
                                     pub_fig.add_trace(go.Scatter(
                                         x=x_data,
                                         y=background_y,
                                         fill='tozeroy',
                                         fillcolor='rgba(220, 220, 220, 0.5)',  # Lighter gray, more opaque
-                                        line=dict(color='rgba(150, 150, 150, 0.8)', width=2.5, dash='dot'),
-                                        name='Polynomial Background',
+                                        line=dict(color='rgba(100, 100, 100, 1.0)', width=2.5, dash='dot'),  # Darker for visibility
+                                        name=bg_name,
                                         showlegend=True,
                                         hovertemplate='<b>Background:</b> %{y:.1f}<extra></extra>'
                                     ))
@@ -5699,6 +6172,7 @@ def main():
                                         ))
 
                                         # Add peak with fill to previous trace (the invisible baseline)
+                                        peak_name = legend_peaks.get(i, f'Peak {i+1} ({peak_component["position"]:.1f} cm⁻¹)') if 'legend_peaks' in locals() else f'Peak {i+1} ({peak_component["position"]:.1f} cm⁻¹)'
                                         pub_fig.add_trace(go.Scatter(
                                             x=x_data,
                                             y=y_peak_from_base,
@@ -5706,21 +6180,22 @@ def main():
                                             fillcolor=peak_colors[color_idx],
                                             mode='lines',
                                             line=dict(color=edge_color, width=2.5, dash='dash'),
-                                            name=f'Peak {i+1} ({peak_component["position"]:.1f} cm⁻¹)',
+                                            name=peak_name,
                                             showlegend=True,
-                                            hovertemplate=f'<b>Peak {i+1}:</b> %{{y:.1f}}<br><b>Position:</b> {peak_component["position"]:.1f} cm⁻¹<extra></extra>'
+                                            hovertemplate=f'<b>{peak_name}:</b> %{{y:.1f}}<br><b>Position:</b> {peak_component["position"]:.1f} cm⁻¹<extra></extra>'
                                         ))
 
                                 # 3. Add ORIGINAL DATA as scatter points (on top)
+                                data_name = legend_data if 'legend_data' in locals() else 'Experimental Data'
                                 pub_fig.add_trace(go.Scatter(
                                     x=x_data,
                                     y=y_data_original,
                                     mode='markers',
-                                    name='Experimental Data',
+                                    name=data_name,
                                     marker=dict(
                                         size=4,
                                         color='black',
-                                        opacity=0.5,
+                                        opacity=0.6,  # Slightly more opaque for visibility
                                         symbol='circle'
                                     ),
                                     showlegend=True,
@@ -5729,12 +6204,13 @@ def main():
 
                                 # 4. Add TOTAL FIT as thick solid line (on top of everything)
                                 # Total fit = background + fitted peaks
+                                fit_name = legend_fit if 'legend_fit' in locals() else 'Total Fit'
                                 y_fit_total = background_y + y_fit if has_background_subtraction else y_fit
                                 pub_fig.add_trace(go.Scatter(
                                     x=x_data,
                                     y=y_fit_total,
                                     mode='lines',
-                                    name='Total Fit',
+                                    name=fit_name,
                                     line=dict(color='rgb(213, 94, 0)', width=3.5),  # Vermillion (colorblind-safe)
                                     showlegend=True,
                                     hovertemplate='<b>Fit:</b> %{y:.1f}<extra></extra>'
@@ -5751,20 +6227,24 @@ def main():
                                 # Override with custom font sizes and labels (with LaTeX support)
                                 layout_config['title'] = dict(
                                     text=format_latex_for_plotly(pub_title),
-                                    font=dict(size=pub_title_fs, family='Arial, sans-serif'),
+                                    font=dict(size=pub_title_fs, family='Arial, sans-serif', color='#000000'),  # Black text
                                     x=0.5,
                                     xanchor='center'
                                 )
                                 layout_config['xaxis']['title'] = dict(
                                     text=format_latex_for_plotly(pub_xlabel),
-                                    font=dict(size=pub_axes_fs, family='Arial, sans-serif')
+                                    font=dict(size=pub_axes_fs, family='Arial, sans-serif', color='#000000')  # Black text
                                 )
                                 layout_config['yaxis']['title'] = dict(
                                     text=format_latex_for_plotly(pub_ylabel),
-                                    font=dict(size=pub_axes_fs, family='Arial, sans-serif')
+                                    font=dict(size=pub_axes_fs, family='Arial, sans-serif', color='#000000')  # Black text
                                 )
-                                layout_config['xaxis']['tickfont'] = dict(size=pub_tick_fs, family='Arial, sans-serif')
-                                layout_config['yaxis']['tickfont'] = dict(size=pub_tick_fs, family='Arial, sans-serif')
+                                layout_config['xaxis']['tickfont'] = dict(size=pub_tick_fs, family='Arial, sans-serif', color='#000000')  # Black ticks
+                                layout_config['yaxis']['tickfont'] = dict(size=pub_tick_fs, family='Arial, sans-serif', color='#000000')  # Black ticks
+                                
+                                # Ensure grid lines are visible but subtle
+                                layout_config['xaxis']['gridcolor'] = '#E0E0E0'
+                                layout_config['yaxis']['gridcolor'] = '#E0E0E0'
 
                                 # Override legend position to be outside (right side)
                                 layout_config['legend'] = dict(
@@ -5772,10 +6252,10 @@ def main():
                                     y=1,
                                     xanchor='left',
                                     yanchor='top',
-                                    bgcolor='rgba(255, 255, 255, 0.9)',
-                                    bordercolor='#34495e',
-                                    borderwidth=1,
-                                    font=dict(size=pub_legend_fs, family='Arial, sans-serif')
+                                    bgcolor='rgba(255, 255, 255, 0.95)',  # More opaque background
+                                    bordercolor='#000000',  # Black border
+                                    borderwidth=1.5,
+                                    font=dict(size=pub_legend_fs, family='Arial, sans-serif', color='#000000')  # Black text
                                 )
                                 layout_config['hovermode'] = 'x unified'
 
@@ -6108,6 +6588,12 @@ def main():
                                             bg_info += f" with {len(excluded_regions)} excluded region(s)"
                                         st.info(bg_info)
                                     
+                                    # Get crop params if active
+                                    crop_params = st.session_state.crop_params if st.session_state.get('is_cropped', False) else None
+                                    
+                                    if crop_params:
+                                        st.info(f"✂️ Applying crop: {crop_params[0]:.1f} - {crop_params[1]:.1f} cm⁻¹")
+
                                     # Analyze the map
                                     results = analyze_peak_map(
                                         st.session_state.data,
@@ -6116,7 +6602,8 @@ def main():
                                         progress_bar,
                                         use_lmfit=use_lmfit,
                                         background_params=bg_params,
-                                        excluded_regions=excluded_regions
+                                        excluded_regions=excluded_regions,
+                                        crop_params=crop_params
                                     )
                                     
                                     # Check if we got valid results
