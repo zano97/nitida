@@ -1285,7 +1285,7 @@ def evaluate_fit_quality(fit_result, raman_shift, intensity, expected_peaks, num
     
     return score
 
-def robust_multi_peak_fit(raman_shift, intensity, initial_params=None, num_peaks=None, max_iterations=5):
+def robust_multi_peak_fit(raman_shift, intensity, initial_params=None, num_peaks=None, max_iterations=5, use_rigid_constraints=False, rigid_constraints=None):
     """
     Perform a robust multi-peak fit using multiple optimization strategies.
     
@@ -1301,18 +1301,20 @@ def robust_multi_peak_fit(raman_shift, intensity, initial_params=None, num_peaks
         initial_params: Initial parameters (optional)
         num_peaks: Number of peaks to fit (derived from initial_params if not provided)
         max_iterations: Maximum number of optimization attempts
+        use_rigid_constraints: Whether to apply rigid constraints
+        rigid_constraints: Dictionary of constraints
         
     Returns:
         Tuple of (optimized parameters, fit information)
     """
     if LMFIT_AVAILABLE:
         # Use lmfit if available - it's more robust
-        return robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params, num_peaks, max_iterations)
+        return robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params, num_peaks, max_iterations, use_rigid_constraints, rigid_constraints)
     else:
         # Fall back to scipy curve_fit
-        return fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks)
+        return fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid_constraints, rigid_constraints)
 
-def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num_peaks=None, max_iterations=5):
+def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num_peaks=None, max_iterations=5, use_rigid_constraints=False, rigid_constraints=None):
     """Robust multi-peak fitting using lmfit with advanced multiple optimization strategies and adaptive parameter adjustment."""
     try:
         # Calculate intensity statistics for better parameter estimation
@@ -1358,9 +1360,19 @@ def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num
              params = initialize_lmfit_params(params, raman_shift, intensity)
 
         # Enhanced parameter constraints for stability
-        # Check if rigid constraints are enabled
-        use_rigid = st.session_state.get('use_rigid_constraints', False)
-        rigid_constraints = st.session_state.get('peak_constraints', {})
+        # Use passed arguments if provided, otherwise fallback to session state (for backward compatibility/direct calls)
+        if rigid_constraints is None:
+             # Fallback to session state only if not explicitly passed (e.g. single spectrum fit)
+             # But for map analysis, we expect them to be passed
+             try:
+                 use_rigid = st.session_state.get('use_rigid_constraints', False)
+                 rigid_cons = st.session_state.get('peak_constraints', {})
+             except:
+                 use_rigid = False
+                 rigid_cons = {}
+        else:
+             use_rigid = use_rigid_constraints
+             rigid_cons = rigid_constraints
         
         for i in range(1, num_peaks + 1):
             prefix = f'p{i}_'
@@ -1368,9 +1380,9 @@ def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num
 
             # Amplitude constraints
             if f'{prefix}amplitude' in params:
-                if use_rigid and peak_idx in rigid_constraints:
+                if use_rigid and peak_idx in rigid_cons:
                     # Apply rigid constraints
-                    amp_min, amp_max = rigid_constraints[peak_idx]['amplitude']
+                    amp_min, amp_max = rigid_cons[peak_idx]['amplitude']
                     params[f'{prefix}amplitude'].min = amp_min
                     params[f'{prefix}amplitude'].max = amp_max
                 else:
@@ -2080,7 +2092,7 @@ def create_scatter_data(map_results, x_param, y_param, color_param=None):
 
 
 # Updated wrapper for peak map analysis
-def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=True, background_params=None, excluded_regions=None, crop_params=None):
+def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=True, background_params=None, excluded_regions=None, crop_params=None, use_rigid_constraints=False, rigid_constraints=None):
     """Wrapper function for map analysis that shows a progress bar with improved error handling."""
     def update_progress(progress):
         if progress_bar:
@@ -2105,7 +2117,9 @@ def analyze_peak_map(data, peak_params, num_peaks, progress_bar=None, use_lmfit=
                                            background_params=actual_bg_params,
                                            excluded_regions=excluded_regions,
                                            use_lmfit=use_lmfit,
-                                           crop_params=crop_params)
+                                           crop_params=crop_params,
+                                           use_rigid_constraints=use_rigid_constraints,
+                                           rigid_constraints=rigid_constraints)
             
             if progress_bar:
                 progress_bar.progress(1.0)
@@ -3055,7 +3069,7 @@ def guess_initial_parameters(raman_shift, intensity, literature_peaks, shift_ran
     
     return params, len(filtered_lit_peaks)
 
-def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks):
+def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid_constraints=False, rigid_constraints=None):
     """Fit multiple Lorentzian peaks to a spectrum with advanced robust parameter handling and multi-strategy optimization."""
     # Calculate expected parameters (4 per peak + 1 global baseline)
     expected_params = num_peaks * 4 + 1
@@ -3151,35 +3165,77 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks):
     # Check if we have good detected peaks to constrain the fit
     has_good_peaks = detected_peaks_for_spectrum and len(detected_peaks_for_spectrum) >= num_peaks
 
+    # Use passed arguments if provided, otherwise fallback to session state (for backward compatibility)
+    if rigid_constraints is None:
+         try:
+             use_rigid = st.session_state.get('use_rigid_constraints', False)
+             rigid_cons = st.session_state.get('peak_constraints', {})
+         except:
+             use_rigid = False
+             rigid_cons = {}
+    else:
+         use_rigid = use_rigid_constraints
+         rigid_cons = rigid_constraints
+
     for i in range(num_peaks):
-        # Amplitude: must be positive, but allow very wide range
-        bounds_low.append(0)  # Allow down to zero
-        bounds_high.append(max(intensity_range * 10, intensity_max * 3))  # Very permissive upper bound
-
-        # Position bounds - MUCH TIGHTER if we detected peaks, to force fitting all peaks
-        if has_good_peaks and i < len(detected_peaks_for_spectrum):
-            # We detected this peak - constrain position tightly around detected position
-            detected_pos = detected_peaks_for_spectrum[i]['position']
-            # Allow only ±50 cm⁻¹ deviation from detected position
-            position_tolerance = 50.0
-            bounds_low.append(detected_pos - position_tolerance)
-            bounds_high.append(detected_pos + position_tolerance)
+        # Check if rigid constraints apply for this peak
+        peak_idx = i  # 0-indexed
+        
+        # Amplitude
+        if use_rigid and peak_idx in rigid_cons and 'amplitude' in rigid_cons[peak_idx]:
+             amp_min, amp_max = rigid_cons[peak_idx]['amplitude']
+             bounds_low.append(amp_min)
+             bounds_high.append(amp_max)
         else:
-            # No detected peak for this index - allow wide exploration
-            margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.1  # 10% margin
-            bounds_low.append(np.min(raman_shift) - margin)
-            bounds_high.append(np.max(raman_shift) + margin)
+             # Amplitude: must be positive, but allow very wide range
+             bounds_low.append(0)  # Allow down to zero
+             bounds_high.append(max(intensity_range * 10, intensity_max * 3))  # Very permissive upper bound
 
-        # Width: reasonable range based on typical Raman peaks
-        if has_good_peaks and i < len(detected_peaks_for_spectrum):
-            # Constrain width around detected width
-            detected_width = detected_peaks_for_spectrum[i].get('width', 10.0) / 2
-            bounds_low.append(max(0.1, detected_width * 0.2))  # 20% of detected width
-            bounds_high.append(min(100, detected_width * 5))  # 5x detected width
+        # Position
+        if use_rigid and peak_idx in rigid_cons and 'position' in rigid_cons[peak_idx]:
+             pos_min, pos_max = rigid_cons[peak_idx]['position']
+             bounds_low.append(pos_min)
+             bounds_high.append(pos_max)
         else:
-            # Wide range
-            bounds_low.append(0.05)
-            bounds_high.append(min(200, (np.max(raman_shift) - np.min(raman_shift))))
+             # Position bounds - MUCH TIGHTER if we detected peaks, to force fitting all peaks
+             if has_good_peaks and i < len(detected_peaks_for_spectrum):
+                 # We detected this peak - constrain position tightly around detected position
+                 detected_pos = detected_peaks_for_spectrum[i]['position']
+                 # Allow only ±50 cm⁻¹ deviation from detected position
+                 position_tolerance = 50.0
+                 bounds_low.append(detected_pos - position_tolerance)
+                 bounds_high.append(detected_pos + position_tolerance)
+             else:
+                 # No detected peak for this index - allow wide exploration
+                 margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.1  # 10% margin
+                 bounds_low.append(np.min(raman_shift) - margin)
+                 bounds_high.append(np.max(raman_shift) + margin)
+
+        # Width
+        if use_rigid and peak_idx in rigid_cons and 'width' in rigid_cons[peak_idx]:
+             width_min, width_max = rigid_cons[peak_idx]['width']
+             # Note: fit_multi_peaks uses width/2 (HWHM) internally for Lorentzian, but constraints are likely FWHM?
+             # Let's check: fit_multi_peaks uses lorentzian(x, amp, cent, wid) where wid is HWHM.
+             # Constraints from UI are FWHM?
+             # UI says "Width Range (cm⁻¹)". Usually FWHM.
+             # Let's check how lmfit uses it. lmfit uses sigma (HWHM) or fwhm.
+             # In create_lmfit_model, we use LorentzianModel which has sigma. FWHM = 2*sigma.
+             # In robust_multi_peak_fit_lmfit, we set params[f'{prefix}sigma'].min = width_min / 2
+             # So constraints are FWHM.
+             # fit_multi_peaks uses `lorentzian` function. Let's check its definition.
+             bounds_low.append(width_min / 2.0)
+             bounds_high.append(width_max / 2.0)
+        else:
+             # Width: reasonable range based on typical Raman peaks
+             if has_good_peaks and i < len(detected_peaks_for_spectrum):
+                 # Constrain width around detected width
+                 detected_width = detected_peaks_for_spectrum[i].get('width', 10.0) / 2
+                 bounds_low.append(max(0.1, detected_width * 0.2))  # 20% of detected width
+                 bounds_high.append(min(100, detected_width * 5))  # 5x detected width
+             else:
+                 # Wide range
+                 bounds_low.append(0.05)
+                 bounds_high.append(min(200, (np.max(raman_shift) - np.min(raman_shift))))
 
         # Individual baseline: allow negative (for baseline-corrected data)
         bounds_low.append(-intensity_mean)
@@ -3718,7 +3774,7 @@ def show_fit_plot(point_data, popt, num_peaks, peak_assignments=None, fit_info=N
 
 def _process_single_spectrum(args):
     """Helper function to process a single spectrum - designed for parallel processing."""
-    x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit, crop_params = args
+    x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit, crop_params, use_rigid_constraints, rigid_constraints = args
 
     try:
         # Remove cosmic rays
@@ -3761,7 +3817,9 @@ def _process_single_spectrum(args):
                 intensity,
                 peak_params,
                 num_peaks,
-                max_iterations=5
+                max_iterations=5,
+                use_rigid_constraints=use_rigid_constraints,
+                rigid_constraints=rigid_constraints
             )
         else:
             # Use standard scipy method with 3 optimization strategies
@@ -3846,7 +3904,7 @@ def _process_single_spectrum(args):
         return result
 
 
-def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None, background_params=None, excluded_regions=None, use_parallel=True, use_lmfit=False, crop_params=None):
+def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None, background_params=None, excluded_regions=None, use_parallel=True, use_lmfit=False, crop_params=None, use_rigid_constraints=False, rigid_constraints=None):
     """Analyze a map using multi-peak fitting with optional parallel processing.
 
     Args:
@@ -3870,7 +3928,7 @@ def analyze_multi_peak_map(data, peak_params, num_peaks, _progress_callback=None
         point_data = group.sort_values('Raman_shift')
         raman_shift = point_data['Raman_shift'].values
         intensity = point_data['Intensity'].values
-        tasks.append((x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit, crop_params))
+        tasks.append((x, y, raman_shift, intensity, peak_params, num_peaks, background_params, excluded_regions, use_lmfit, crop_params, use_rigid_constraints, rigid_constraints))
 
     # Process in parallel if enabled and we have enough data
     if use_parallel and total_points > 10:
@@ -6599,6 +6657,13 @@ def main():
                                     if crop_params:
                                         st.info(f"✂️ Applying crop: {crop_params[0]:.1f} - {crop_params[1]:.1f} cm⁻¹")
 
+                                    # Get rigid constraints if enabled
+                                    use_rigid = st.session_state.get('use_rigid_constraints', False)
+                                    rigid_cons = st.session_state.get('peak_constraints', {})
+                                    
+                                    if use_rigid:
+                                        st.info("🔒 Applying rigid parameter constraints to all spectra")
+
                                     # Analyze the map
                                     results = analyze_peak_map(
                                         st.session_state.data,
@@ -6608,7 +6673,9 @@ def main():
                                         use_lmfit=use_lmfit,
                                         background_params=bg_params,
                                         excluded_regions=excluded_regions,
-                                        crop_params=crop_params
+                                        crop_params=crop_params,
+                                        use_rigid_constraints=use_rigid,
+                                        rigid_constraints=rigid_cons
                                     )
                                     
                                     # Check if we got valid results
@@ -7096,6 +7163,14 @@ def main():
                         spectrum_container = st.container()
 
                         with spectrum_container:
+                            # Check if coordinates changed and clear stale state
+                            if st.session_state.get('last_viewed_coords') != (x_coord, y_coord):
+                                # Clear stale state to ensure we load fresh data for the new point
+                                keys_to_clear = ['point_fit_params', 'point_fit_result', 'point_background_params', 'point_excluded_regions']
+                                for key in keys_to_clear:
+                                    if key in st.session_state:
+                                        del st.session_state[key]
+                            
                             if view_spectrum or st.session_state.get('last_viewed_coords') == (x_coord, y_coord):
                                 # Store last viewed coordinates in session state
                                 st.session_state['last_viewed_coords'] = (x_coord, y_coord)
