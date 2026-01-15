@@ -338,6 +338,9 @@ def polynomial_background(x: np.ndarray, y: np.ndarray, degree: int = 3,
     Returns:
         Background values with same shape as input x
     """
+    # Always use the full x range for normalization to ensure consistency
+    x_min, x_max = x.min(), x.max()
+    
     # Create a mask for excluded regions
     if exclude_regions:
         mask = np.ones_like(x, dtype=bool)
@@ -358,13 +361,13 @@ def polynomial_background(x: np.ndarray, y: np.ndarray, degree: int = 3,
         y_fit = y
     
     # Normalize x to [0, 1] for better numerical stability
-    x_min, x_max = x_fit.min(), x_fit.max()
+    # IMPORTANT: Use the ORIGINAL x range, not x_fit range, for consistent normalization
     x_fit_norm = (x_fit - x_min) / (x_max - x_min)
     
     # Fit polynomial
     coeffs = np.polyfit(x_fit_norm, y_fit, degree)
     
-    # Evaluate polynomial for all x
+    # Evaluate polynomial for all x using the same normalization
     x_all_norm = (x - x_min) / (x_max - x_min)
     background = np.polyval(coeffs, x_all_norm)
     
@@ -874,33 +877,47 @@ def get_spectrum_from_point(data: pd.DataFrame, x, y) -> pd.DataFrame:
     """
     if data is None or data.empty:
         return pd.DataFrame()
+    
+    # Use a generous tolerance for coordinate matching
+    COORD_TOLERANCE = 0.5
         
     # Check if required columns exist
     required_cols = ['x', 'y', 'Raman_shift']
-    if not all(col in data.columns for col in required_cols):
-        # Try case-insensitive match
-        data_cols_lower = {str(col).lower(): col for col in data.columns}
-        if all(req.lower() in data_cols_lower for req in required_cols):
-            # Map to correct column names
-            actual_x = data_cols_lower['x']
-            actual_y = data_cols_lower['y']
-            actual_shift = data_cols_lower['raman_shift']
-            # Use approximate matching
-            point_data = data[np.isclose(data[actual_x], x, atol=0.01) & np.isclose(data[actual_y], y, atol=0.01)].sort_values(actual_shift)
-            return point_data
-            
-        # Fallback for integer columns (0=x, 1=y, 2=shift, 3=intensity)
-        if len(data.columns) >= 3 and all(isinstance(c, int) for c in data.columns[:3]):
-             point_data = data[np.isclose(data[0], x, atol=0.01) & np.isclose(data[1], y, atol=0.01)].sort_values(2)
-             # Rename for consistency
-             point_data = point_data.rename(columns={0: 'x', 1: 'y', 2: 'Raman_shift', 3: 'Intensity'})
-             return point_data
-             
-        return pd.DataFrame()
-
-    # Use approximate matching with small tolerance
-    point_data = data[np.isclose(data['x'], x, atol=0.01) & np.isclose(data['y'], y, atol=0.01)].sort_values('Raman_shift')
-    return point_data
+    if all(col in data.columns for col in required_cols):
+        # Standard case: columns are named correctly
+        point_data = data[np.isclose(data['x'], x, atol=COORD_TOLERANCE) & np.isclose(data['y'], y, atol=COORD_TOLERANCE)].sort_values('Raman_shift')
+        return point_data
+    
+    # Try case-insensitive match
+    data_cols_lower = {str(col).lower(): col for col in data.columns}
+    if all(req.lower() in data_cols_lower for req in required_cols):
+        # Map to correct column names
+        actual_x = data_cols_lower['x']
+        actual_y = data_cols_lower['y']
+        actual_shift = data_cols_lower['raman_shift']
+        # Use approximate matching
+        point_data = data[np.isclose(data[actual_x], x, atol=COORD_TOLERANCE) & np.isclose(data[actual_y], y, atol=COORD_TOLERANCE)].sort_values(actual_shift)
+        return point_data
+        
+    # Fallback for integer-indexed columns (0=x, 1=y, 2=shift, 3=intensity)
+    # Only try this if columns are actually integers
+    cols = list(data.columns)
+    if len(cols) >= 3:
+        try:
+            # Check if first 3 columns are integers
+            first_three = cols[:3]
+            if all(isinstance(c, int) for c in first_three) and 0 in cols and 1 in cols and 2 in cols:
+                point_data = data[np.isclose(data[0], x, atol=COORD_TOLERANCE) & np.isclose(data[1], y, atol=COORD_TOLERANCE)].sort_values(2)
+                # Rename for consistency
+                rename_dict = {0: 'x', 1: 'y', 2: 'Raman_shift'}
+                if 3 in cols:
+                    rename_dict[3] = 'Intensity'
+                point_data = point_data.rename(columns=rename_dict)
+                return point_data
+        except (KeyError, TypeError):
+            pass
+         
+    return pd.DataFrame()
 
 def get_spectrum_range(data: pd.DataFrame) -> Tuple[float, float]:
     """Get the range of Raman shifts in the data."""
@@ -1409,9 +1426,12 @@ def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num
                     params[f'{prefix}center'].min = pos_min
                     params[f'{prefix}center'].max = pos_max
                 else:
-                    margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.05
-                    params[f'{prefix}center'].min = np.min(raman_shift) - margin
-                    params[f'{prefix}center'].max = np.max(raman_shift) + margin
+                    # Use initial position from sample spectrum to keep peaks near original positions
+                    # This prevents peak swapping during optimization
+                    current_center = params[f'{prefix}center'].value
+                    position_tolerance = 50.0  # ±50 cm⁻¹
+                    params[f'{prefix}center'].min = current_center - position_tolerance
+                    params[f'{prefix}center'].max = current_center + position_tolerance
 
             # Width constraints: physically reasonable
             if f'{prefix}sigma' in params:
@@ -3221,16 +3241,23 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid
              bounds_low.append(pos_min)
              bounds_high.append(pos_max)
         else:
-             # Position bounds - MUCH TIGHTER if we detected peaks, to force fitting all peaks
-             if has_good_peaks and i < len(detected_peaks_for_spectrum):
-                 # We detected this peak - constrain position tightly around detected position
+             # Position bounds - Use INITIAL PARAMS from sample spectrum to keep peaks near original positions
+             # This prevents peak swapping during optimization
+             if initial_params is not None and len(initial_params) > i*4+1:
+                 # Get the initial position for this peak from sample spectrum fit
+                 initial_pos = initial_params[i*4+1]
+                 # Allow only ±50 cm⁻¹ deviation from initial sample position
+                 position_tolerance = 50.0
+                 bounds_low.append(initial_pos - position_tolerance)
+                 bounds_high.append(initial_pos + position_tolerance)
+             elif has_good_peaks and i < len(detected_peaks_for_spectrum):
+                 # Fallback: use detected peaks if no initial params
                  detected_pos = detected_peaks_for_spectrum[i]['position']
-                 # Allow only ±50 cm⁻¹ deviation from detected position
                  position_tolerance = 50.0
                  bounds_low.append(detected_pos - position_tolerance)
                  bounds_high.append(detected_pos + position_tolerance)
              else:
-                 # No detected peak for this index - allow wide exploration
+                 # No guidance - allow wide exploration
                  margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.1  # 10% margin
                  bounds_low.append(np.min(raman_shift) - margin)
                  bounds_high.append(np.max(raman_shift) + margin)
@@ -3463,11 +3490,20 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid
                     'fwhm': 2 * abs(width)
                 })
             fallback_params.append(intensity_min)
+            
+            # Calculate actual R² for the fallback parameters
+            try:
+                fallback_fit = multi_lorentzian(raman_shift, *fallback_params)
+                ss_tot_fb = np.sum((intensity - np.mean(intensity))**2)
+                ss_res_fb = np.sum((intensity - fallback_fit)**2)
+                fallback_r_squared = 1 - (ss_res_fb / ss_tot_fb) if ss_tot_fb > 0 else 0
+            except Exception:
+                fallback_r_squared = 0.0
 
             return np.array(fallback_params), {
                 'success': False,
                 'error': 'Using detected peaks (optimization failed)',
-                'r_squared': -0.5,  # Slightly better than pure initial params
+                'r_squared': fallback_r_squared,
                 'peaks': peaks,
                 'baseline': intensity_min,
                 'residual': float('inf')
@@ -3483,10 +3519,19 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid
                     'fwhm': 2 * abs(initial_params[i*4+2]) if i*4+2 < len(initial_params) else 2
                 })
 
+            # Calculate actual R² for the initial parameters
+            try:
+                init_fit = multi_lorentzian(raman_shift, *initial_params)
+                ss_tot_init = np.sum((intensity - np.mean(intensity))**2)
+                ss_res_init = np.sum((intensity - init_fit)**2)
+                init_r_squared = 1 - (ss_res_init / ss_tot_init) if ss_tot_init > 0 else 0
+            except Exception:
+                init_r_squared = 0.0
+
             return initial_params, {
                 'success': False,
                 'error': 'Using initial parameters (optimization failed)',
-                'r_squared': -1.0,  # Negative R² indicates no optimization
+                'r_squared': init_r_squared,
                 'peaks': peaks,
                 'baseline': initial_params[-1] if len(initial_params) > 0 else 0,
                 'residual': float('inf')
@@ -3851,7 +3896,9 @@ def _process_single_spectrum(args):
                 raman_shift,
                 intensity,
                 peak_params,
-                num_peaks
+                num_peaks,
+                use_rigid_constraints=use_rigid_constraints,
+                rigid_constraints=rigid_constraints
             )
 
         # Check if fit produced usable results
@@ -3875,8 +3922,8 @@ def _process_single_spectrum(args):
 
             return result
 
-        # Extract peak information
-        peak_info = {}
+        # Extract peak information and sort by position for consistent ordering
+        peak_data_list = []
         for j in range(num_peaks):
             if 'peaks' in fit_info and j < len(fit_info['peaks']):
                 peak_data = fit_info['peaks'][j]
@@ -3888,10 +3935,22 @@ def _process_single_spectrum(args):
                 position = popt[j*4+1]
                 width = popt[j*4+2]
                 fwhm = 2 * abs(width)
-
-            peak_info[f'peak{j+1}_pos'] = position
-            peak_info[f'peak{j+1}_amp'] = amplitude
-            peak_info[f'peak{j+1}_fwhm'] = fwhm
+            
+            peak_data_list.append({
+                'amplitude': amplitude,
+                'position': position,
+                'fwhm': fwhm
+            })
+        
+        # Sort peaks by position to ensure consistent ordering
+        peak_data_list.sort(key=lambda p: p['position'])
+        
+        # Now assign to peak_info in sorted order
+        peak_info = {}
+        for j, peak_data in enumerate(peak_data_list):
+            peak_info[f'peak{j+1}_pos'] = peak_data['position']
+            peak_info[f'peak{j+1}_amp'] = peak_data['amplitude']
+            peak_info[f'peak{j+1}_fwhm'] = peak_data['fwhm']
 
         result = {'x': x, 'y': y, **peak_info}
 
@@ -6711,8 +6770,10 @@ def main():
                             if bg_params and bg_params.get('method') != 'None':
                                 bg_info = f"Applying {bg_params.get('method')} background subtraction to the entire map"
                                 if excluded_regions:
-                                    bg_info += f" with {len(excluded_regions)} excluded region(s)"
+                                    bg_info += f" with {len(excluded_regions)} excluded region(s): {excluded_regions}"
                                 st.info(bg_info)
+                            elif excluded_regions:
+                                st.warning(f"⚠️ Excluded regions defined ({excluded_regions}) but no background subtraction method selected!")
                             
                             # Get crop params if active
                             crop_params = st.session_state.crop_params if st.session_state.get('is_cropped', False) else None
@@ -7323,10 +7384,13 @@ def main():
                 # Create columns for coordinate inputs
                 coord_col1, coord_col2, coord_col3 = st.columns([2, 2, 1])
 
+                # Use the original data from session state, not any transformed version
+                raw_data = st.session_state.data
+
                 with coord_col1:
                     # Get valid X coordinates from the data
-                    if 'data' in st.session_state and st.session_state.data is not None and 'x' in st.session_state.data.columns:
-                        valid_x = sorted(list(st.session_state.data['x'].unique()))
+                    if raw_data is not None and 'x' in raw_data.columns:
+                        valid_x = sorted(list(raw_data['x'].unique()))
                         if valid_x:
                             x_coord = st.selectbox("X Coordinate", valid_x, index=len(valid_x)//2, key="viewer_x")
                         else:
@@ -7336,8 +7400,8 @@ def main():
 
                 with coord_col2:
                     # Get valid Y coordinates from the data
-                    if 'data' in st.session_state and st.session_state.data is not None and 'y' in st.session_state.data.columns:
-                        valid_y = sorted(list(st.session_state.data['y'].unique()))
+                    if raw_data is not None and 'y' in raw_data.columns:
+                        valid_y = sorted(list(raw_data['y'].unique()))
                         if valid_y:
                             y_coord = st.selectbox("Y Coordinate", valid_y, index=len(valid_y)//2, key="viewer_y")
                         else:
@@ -7365,8 +7429,8 @@ def main():
                         # Store last viewed coordinates in session state
                         st.session_state['last_viewed_coords'] = (x_coord, y_coord)
                         
-                        # Get spectrum data at these coordinates
-                        point_data = get_spectrum_from_point(data, x_coord, y_coord)
+                        # Get spectrum data at these coordinates using raw_data
+                        point_data = get_spectrum_from_point(raw_data, x_coord, y_coord)
                         
                         if not point_data.empty:
                             # Always apply background subtraction if it's set in background_params
@@ -7397,7 +7461,7 @@ def main():
                             spectrum_tabs = st.tabs(["Original Spectrum", "Processed Spectrum", "Fitted Spectrum"])
                             
                             # Get the original point data without any processing
-                            original_point_data = get_spectrum_from_point(data, x_coord, y_coord)
+                            original_point_data = get_spectrum_from_point(raw_data, x_coord, y_coord)
                             
                             # Tab 1: Original spectrum without background subtraction
                             with spectrum_tabs[0]:
