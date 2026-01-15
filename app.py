@@ -7056,6 +7056,133 @@ def main():
                             help="Download interactive HTML (no kaleido needed)"
                         )
 
+                # PROFILE CUT SECTION
+                st.markdown("---")
+                st.markdown("### 📏 Profile Cut / Line Scan")
+                st.info("Extract horizontal or vertical profiles from the map to analyze parameter variation along one axis")
+                
+                # Get the actual coordinates from map_data
+                x_coords = list(map_data.columns)
+                y_coords = list(map_data.index)
+                
+                col_profile1, col_profile2 = st.columns(2)
+                
+                with col_profile1:
+                    cut_type = st.radio(
+                        "Cut Direction",
+                        ["Vertical (fixed X)", "Horizontal (fixed Y)"],
+                        key=f"cut_type_{selected_param}",
+                        help="Vertical: shows parameter vs Y at fixed X. Horizontal: shows parameter vs X at fixed Y."
+                    )
+                
+                with col_profile2:
+                    if cut_type == "Vertical (fixed X)":
+                        st.caption(f"Available X values: {min(x_coords)} to {max(x_coords)}")
+                        # Use selectbox if there aren't too many values, otherwise number input
+                        if len(x_coords) <= 50:
+                            cut_value = st.selectbox(
+                                "Select X coordinate",
+                                options=x_coords,
+                                index=len(x_coords) // 2,
+                                key=f"cut_x_{selected_param}"
+                            )
+                        else:
+                            cut_value = st.number_input(
+                                "X coordinate",
+                                min_value=float(min(x_coords)),
+                                max_value=float(max(x_coords)),
+                                value=float(x_coords[len(x_coords) // 2]),
+                                step=0.1,
+                                key=f"cut_x_{selected_param}"
+                            )
+                    else:  # Horizontal (fixed Y)
+                        st.caption(f"Available Y values: {min(y_coords)} to {max(y_coords)}")
+                        if len(y_coords) <= 50:
+                            cut_value = st.selectbox(
+                                "Select Y coordinate",
+                                options=y_coords,
+                                index=len(y_coords) // 2,
+                                key=f"cut_y_{selected_param}"
+                            )
+                        else:
+                            cut_value = st.number_input(
+                                "Y coordinate",
+                                min_value=float(min(y_coords)),
+                                max_value=float(max(y_coords)),
+                                value=float(y_coords[len(y_coords) // 2]),
+                                step=0.1,
+                                key=f"cut_y_{selected_param}"
+                            )
+                
+                # Extract and plot the profile
+                if st.button("📈 Generate Profile", key=f"gen_profile_{selected_param}"):
+                    try:
+                        if cut_type == "Vertical (fixed X)":
+                            # Find the closest X value in the data
+                            closest_x = min(x_coords, key=lambda x: abs(x - cut_value))
+                            profile_data = map_data[closest_x]
+                            profile_x_axis = y_coords
+                            profile_label = f"{selected_param} at X={closest_x}"
+                            x_axis_label = "Y Position"
+                        else:  # Horizontal (fixed Y)
+                            # Find the closest Y value in the data
+                            closest_y = min(y_coords, key=lambda y: abs(y - cut_value))
+                            profile_data = map_data.loc[closest_y]
+                            profile_x_axis = x_coords
+                            profile_label = f"{selected_param} at Y={closest_y}"
+                            x_axis_label = "X Position"
+                        
+                        # Create the profile plot
+                        fig_profile = go.Figure()
+                        fig_profile.add_trace(go.Scatter(
+                            x=profile_x_axis,
+                            y=profile_data.values,
+                            mode='lines+markers',
+                            name=profile_label,
+                            line=dict(color='#1f77b4', width=2),
+                            marker=dict(size=6)
+                        ))
+                        
+                        fig_profile.update_layout(
+                            title=f"📏 {profile_label}",
+                            xaxis_title=x_axis_label,
+                            yaxis_title=selected_param,
+                            height=400,
+                            template="plotly_white",
+                            hovermode='x unified'
+                        )
+                        
+                        st.plotly_chart(fig_profile, use_container_width=True)
+                        
+                        # Show statistics for the profile
+                        valid_values = profile_data.dropna()
+                        if len(valid_values) > 0:
+                            col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(4)
+                            with col_stat1:
+                                st.metric("Mean", f"{valid_values.mean():.3f}")
+                            with col_stat2:
+                                st.metric("Std Dev", f"{valid_values.std():.3f}")
+                            with col_stat3:
+                                st.metric("Min", f"{valid_values.min():.3f}")
+                            with col_stat4:
+                                st.metric("Max", f"{valid_values.max():.3f}")
+                        
+                        # Download profile data
+                        profile_df = pd.DataFrame({
+                            x_axis_label: profile_x_axis,
+                            selected_param: profile_data.values
+                        })
+                        csv_profile = profile_df.to_csv(index=False)
+                        st.download_button(
+                            label="📥 Download Profile Data (CSV)",
+                            data=csv_profile,
+                            file_name=f"profile_{selected_param}_{cut_type.split()[0].lower()}_{cut_value}.csv",
+                            mime="text/csv"
+                        )
+                        
+                    except Exception as e:
+                        st.error(f"Error generating profile: {str(e)}")
+
                 # INTELLIGENT PARAMETER CALCULATOR
                 st.markdown("---")
                 st.markdown("### 🧮 Advanced Parameter Calculator")
