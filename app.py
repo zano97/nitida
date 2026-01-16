@@ -7053,7 +7053,7 @@ def main():
 
                 # Advanced options
                 with st.expander("⚙️ Advanced Options"):
-                    col_a1, col_a2, col_a3 = st.columns(3)
+                    col_a1, col_a2, col_a3, col_a4 = st.columns(4)
                     with col_a1:
                         show_grid = st.checkbox("Show Grid Overlay", value=True)
                     with col_a2:
@@ -7061,6 +7061,9 @@ def main():
                     with col_a3:
                         high_res_export = st.checkbox("High-Res Export Mode", value=False,
                                                      help="Increases resolution for publication-quality figures")
+                    with col_a4:
+                        free_zoom = st.checkbox("Free Zoom", value=False,
+                                               help="Allow free zoom without locked aspect ratio")
 
                 # Apply interpolation if selected
                 plot_data = map_data.copy()
@@ -7080,7 +7083,7 @@ def main():
                 # Create the enhanced heatmap
                 fig = px.imshow(
                     plot_data,
-                    aspect='equal',
+                    aspect='auto' if free_zoom else 'equal',  # Use checkbox to toggle
                     color_continuous_scale=colorscale_options[colorscale],
                     range_color=[min_val, max_val],
                     labels={'color': selected_param}
