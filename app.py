@@ -7843,6 +7843,202 @@ def main():
                                                 st.session_state.point_excluded_regions = None
                                                 st.session_state.processed_point_data = processed_point_data
                                                 st.info("No background subtraction applied")
+                                        
+                                        # ====== RE-FIT SECTION ======
+                                        st.markdown("---")
+                                        with st.expander("🔧 Re-fit Single Spectrum", expanded=False):
+                                            st.write("Modify peak parameters and re-fit this spectrum to correct errors in the automatic map fit.")
+                                            
+                                            # Check if we have stored fit parameters from the map
+                                            if 'map_results' in st.session_state and st.session_state.map_results:
+                                                # Get stored parameters for this point
+                                                stored_params = {}
+                                                num_peaks = st.session_state.get('num_peaks', 2)
+                                                
+                                                for i in range(num_peaks):
+                                                    pos_key = f"peak{i+1}_pos"
+                                                    amp_key = f"peak{i+1}_amp"
+                                                    fwhm_key = f"peak{i+1}_fwhm"
+                                                    
+                                                    if pos_key in st.session_state.map_results:
+                                                        stored_params[f'peak{i+1}_pos'] = st.session_state.map_results[pos_key].loc[y_coord, x_coord]
+                                                    if amp_key in st.session_state.map_results:
+                                                        stored_params[f'peak{i+1}_amp'] = st.session_state.map_results[amp_key].loc[y_coord, x_coord]
+                                                    if fwhm_key in st.session_state.map_results:
+                                                        stored_params[f'peak{i+1}_fwhm'] = st.session_state.map_results[fwhm_key].loc[y_coord, x_coord]
+                                                
+                                                # Use processed data if available, otherwise original
+                                                if 'processed_point_data' in st.session_state:
+                                                    fit_data = st.session_state.processed_point_data
+                                                else:
+                                                    fit_data = original_point_data
+                                                
+                                                raman_shift = fit_data['Raman_shift'].values
+                                                intensity = fit_data['Intensity'].values
+                                                
+                                                # Get bounds for parameters
+                                                shift_min = float(np.min(raman_shift))
+                                                shift_max = float(np.max(raman_shift))
+                                                intensity_max = float(np.max(intensity))
+                                                
+                                                st.write(f"**Edit parameters for {num_peaks} peak(s):**")
+                                                
+                                                # Create editable parameters
+                                                edited_params = []
+                                                cols = st.columns(num_peaks)
+                                                
+                                                for i in range(num_peaks):
+                                                    with cols[i]:
+                                                        st.write(f"**Peak {i+1}**")
+                                                        
+                                                        # Get stored values or defaults
+                                                        default_pos = stored_params.get(f'peak{i+1}_pos', shift_min + (i+1) * (shift_max - shift_min) / (num_peaks + 1))
+                                                        default_amp = stored_params.get(f'peak{i+1}_amp', intensity_max * 0.5)
+                                                        default_fwhm = stored_params.get(f'peak{i+1}_fwhm', 10.0)
+                                                        
+                                                        # Editable inputs
+                                                        new_pos = st.number_input(
+                                                            f"Position (cm⁻¹)",
+                                                            min_value=shift_min,
+                                                            max_value=shift_max,
+                                                            value=float(default_pos),
+                                                            key=f"refit_pos_{i}"
+                                                        )
+                                                        new_amp = st.number_input(
+                                                            f"Amplitude",
+                                                            min_value=0.0,
+                                                            max_value=float(intensity_max * 3),
+                                                            value=float(default_amp),
+                                                            key=f"refit_amp_{i}"
+                                                        )
+                                                        new_width = st.number_input(
+                                                            f"Width (FWHM/2)",
+                                                            min_value=0.1,
+                                                            max_value=100.0,
+                                                            value=float(default_fwhm / 2) if default_fwhm else 5.0,
+                                                            key=f"refit_width_{i}"
+                                                        )
+                                                        
+                                                        # Store parameters: [amplitude, position, width, baseline]
+                                                        edited_params.extend([new_amp, new_pos, new_width, 0])
+                                                
+                                                # Add global baseline
+                                                baseline = st.number_input(
+                                                    "Global Baseline",
+                                                    min_value=0.0,
+                                                    max_value=float(intensity_max),
+                                                    value=float(np.min(intensity)),
+                                                    key="refit_baseline"
+                                                )
+                                                edited_params.append(baseline)
+                                                
+                                                # Re-fit buttons
+                                                col1, col2 = st.columns(2)
+                                                with col1:
+                                                    do_refit = st.button("🔄 Run Re-fit", key="refit_btn", type="primary")
+                                                with col2:
+                                                    use_manual = st.checkbox("Use parameters directly (no optimization)", value=False, key="refit_manual")
+                                                
+                                                if do_refit:
+                                                    with st.spinner("Re-fitting spectrum..."):
+                                                        try:
+                                                            if use_manual:
+                                                                # Use parameters directly without optimization
+                                                                popt = edited_params
+                                                                y_fit = multi_lorentzian(raman_shift, *popt)
+                                                                ss_tot = np.sum((intensity - np.mean(intensity))**2)
+                                                                ss_res = np.sum((intensity - y_fit)**2)
+                                                                r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
+                                                                fit_info = {'success': True, 'r_squared': r_squared}
+                                                            else:
+                                                                # Run optimization with edited params as initial guess
+                                                                peak_params = []
+                                                                for i in range(num_peaks):
+                                                                    peak_params.append({
+                                                                        'amplitude': edited_params[i*4],
+                                                                        'position': edited_params[i*4 + 1],
+                                                                        'width': edited_params[i*4 + 2]
+                                                                    })
+                                                                
+                                                                popt, fit_info = robust_multi_peak_fit(
+                                                                    raman_shift, intensity, peak_params, num_peaks, max_iterations=5
+                                                                )
+                                                            
+                                                            if popt is not None:
+                                                                # Extract parameters from fit
+                                                                new_peak_info = {}
+                                                                for i in range(num_peaks):
+                                                                    new_peak_info[f"peak{i+1}_pos"] = popt[i*4 + 1]
+                                                                    new_peak_info[f"peak{i+1}_amp"] = popt[i*4]
+                                                                    new_peak_info[f"peak{i+1}_fwhm"] = 2 * abs(popt[i*4 + 2])
+                                                                
+                                                                new_peak_info["r_squared"] = fit_info.get('r_squared', 0.0)
+                                                                
+                                                                # Calculate ratios
+                                                                if num_peaks > 1:
+                                                                    for j in range(num_peaks):
+                                                                        for k in range(j+1, num_peaks):
+                                                                            j_amp = new_peak_info[f"peak{j+1}_amp"]
+                                                                            k_amp = new_peak_info[f"peak{k+1}_amp"]
+                                                                            if k_amp != 0:
+                                                                                new_peak_info[f"ratio_p{j+1}_p{k+1}"] = j_amp / k_amp
+                                                                
+                                                                # Store re-fit result
+                                                                st.session_state.refit_result = {
+                                                                    'popt': popt,
+                                                                    'peak_info': new_peak_info,
+                                                                    'fit_info': fit_info,
+                                                                    'x_coord': x_coord,
+                                                                    'y_coord': y_coord,
+                                                                    'raman_shift': raman_shift,
+                                                                    'intensity': intensity
+                                                                }
+                                                                st.rerun()  # Force rerun to show the update section
+                                                            else:
+                                                                st.error("Re-fit failed. Try adjusting initial parameters.")
+                                                        except Exception as e:
+                                                            st.error(f"Re-fit error: {str(e)}")
+                                                
+                                                # Show stored re-fit results and update button (OUTSIDE do_refit block)
+                                                if 'refit_result' in st.session_state and st.session_state.refit_result:
+                                                    refit = st.session_state.refit_result
+                                                    # Check if the stored result is for this coordinate
+                                                    if refit.get('x_coord') == x_coord and refit.get('y_coord') == y_coord:
+                                                        st.markdown("---")
+                                                        st.success(f"✅ Re-fit complete! R² = {refit['fit_info'].get('r_squared', 0):.4f}")
+                                                        
+                                                        # Display new parameters
+                                                        new_peak_info = refit['peak_info']
+                                                        result_cols = st.columns(num_peaks)
+                                                        for i in range(num_peaks):
+                                                            with result_cols[i]:
+                                                                st.metric(f"Peak {i+1} Position", f"{new_peak_info.get(f'peak{i+1}_pos', 0):.1f} cm⁻¹")
+                                                                st.metric(f"Peak {i+1} Amplitude", f"{new_peak_info.get(f'peak{i+1}_amp', 0):.1f}")
+                                                        
+                                                        # Show fit plot
+                                                        fig = go.Figure()
+                                                        fig.add_trace(go.Scatter(x=refit['raman_shift'], y=refit['intensity'], mode='lines', name='Data'))
+                                                        y_fit = multi_lorentzian(refit['raman_shift'], *refit['popt'])
+                                                        fig.add_trace(go.Scatter(x=refit['raman_shift'], y=y_fit, mode='lines', name='Re-fit', line=dict(color='red')))
+                                                        fig.update_layout(title="Re-fit Result", xaxis_title="Raman Shift (cm⁻¹)", yaxis_title="Intensity", height=350)
+                                                        st.plotly_chart(fig, use_container_width=True)
+                                                        
+                                                        # Update map button - NOW PERSISTENT
+                                                        if st.button("✅ Update Map Results with Re-fit", key="update_map_refit", type="primary"):
+                                                            updated = []
+                                                            for param, value in new_peak_info.items():
+                                                                if param in st.session_state.map_results:
+                                                                    old_val = st.session_state.map_results[param].loc[y_coord, x_coord]
+                                                                    st.session_state.map_results[param].loc[y_coord, x_coord] = value
+                                                                    updated.append(f"{param}: {old_val:.2f} → {value:.2f}")
+                                                            
+                                                            st.success(f"🎉 Map updated! Changes: {', '.join(updated[:3])}...")
+                                                            st.session_state.refresh_heatmap = True
+                                                            # Clear the refit result after successful update
+                                                            st.session_state.refit_result = None
+                                                            st.rerun()
+                                            else:
+                                                st.info("Run map analysis first to enable re-fitting.")
                                 else:
                                     st.warning(f"No data found at coordinates (x={x_coord}, y={y_coord})")
                             
