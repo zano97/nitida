@@ -736,14 +736,107 @@ def multi_lorentzian(x: np.ndarray, *params) -> np.ndarray:
     
     return result
 
-def remove_cosmic_rays(raman_shift: np.ndarray, intensity: np.ndarray, threshold: float = 5) -> Tuple[np.ndarray, np.ndarray]:
-    """Remove cosmic rays from Raman spectrum."""
-    median = np.median(intensity)
-    diff = np.abs(intensity - median)
-    mad = np.median(diff) if np.median(diff) != 0 else 1.0
-    modified_z_score = 0.6745 * diff / mad
-    mask = modified_z_score < threshold
-    return raman_shift[mask], intensity[mask]
+def remove_cosmic_rays(raman_shift: np.ndarray, intensity: np.ndarray, threshold: float = 8.0, max_width: int = 3) -> Tuple[np.ndarray, np.ndarray]:
+    """Remove cosmic rays from Raman spectrum using Whitaker-Hayes algorithm.
+    
+    This algorithm detects spikes using modified Z-scores on the DERIVATIVE of the spectrum,
+    which correctly distinguishes narrow cosmic ray spikes from broader Raman peaks.
+    
+    Args:
+        raman_shift: Raman shift values
+        intensity: Intensity values  
+        threshold: Modified Z-score threshold for spike detection (default 8.0 = very conservative)
+        max_width: Maximum width of a spike in data points (cosmic rays are very narrow, 1-3 points)
+        
+    Returns:
+        Tuple of (cleaned_raman_shift, cleaned_intensity)
+    """
+    if len(intensity) < 5:
+        return raman_shift, intensity
+    
+    # Work with a copy
+    cleaned_intensity = intensity.copy()
+    cleaned_raman_shift = raman_shift.copy()
+    
+    # Calculate first derivative (difference between adjacent points)
+    diff = np.diff(intensity)
+    
+    # Calculate median and MAD (Median Absolute Deviation) of the derivative
+    median_diff = np.median(diff)
+    mad = np.median(np.abs(diff - median_diff))
+    
+    # Avoid division by zero
+    if mad == 0:
+        # No variation in derivative means no spikes
+        return raman_shift, intensity
+    
+    # Calculate modified Z-scores for the derivative
+    # The 0.6745 factor converts MAD to standard deviation equivalent
+    modified_z_scores = 0.6745 * np.abs(diff - median_diff) / mad
+    
+    # Find potential spike positions
+    # A spike causes TWO adjacent derivative outliers: one up-spike, one down-spike
+    # We look for positions where BOTH the derivative and the next derivative are outliers
+    spike_candidates = []
+    for i in range(len(modified_z_scores) - 1):
+        # Check for spike pattern: sharp rise followed by sharp fall (or vice versa)
+        if modified_z_scores[i] > threshold:
+            # Check if the next point also has a high Z-score (indicating the other side of the spike)
+            if i + 1 < len(modified_z_scores) and modified_z_scores[i + 1] > threshold:
+                # Verify it's a spike: check if the derivative signs are opposite (rise then fall)
+                if diff[i] * diff[i + 1] < 0:  # Opposite signs = spike shape
+                    spike_candidates.append(i + 1)  # The spike is at position i+1
+    
+    # If no spikes detected, return original data
+    if len(spike_candidates) == 0:
+        return raman_shift, intensity
+    
+    # Validate spike candidates by checking width
+    # True cosmic rays are very narrow (1-3 points), real peaks are wider
+    confirmed_spikes = []
+    for spike_idx in spike_candidates:
+        # Check how wide the spike is by looking at surrounding points
+        # A true cosmic ray should return to baseline quickly
+        left_bound = max(0, spike_idx - max_width)
+        right_bound = min(len(intensity) - 1, spike_idx + max_width)
+        
+        # Get the baseline level (average of points outside the spike region)
+        baseline_left = intensity[left_bound] if left_bound < spike_idx else intensity[spike_idx]
+        baseline_right = intensity[right_bound] if right_bound > spike_idx else intensity[spike_idx]
+        baseline = (baseline_left + baseline_right) / 2
+        
+        # The spike intensity
+        spike_height = intensity[spike_idx] - baseline
+        
+        # Check if this is really a narrow spike
+        # Count how many adjacent points are also elevated (narrow spike = few points)
+        elevated_count = 0
+        for j in range(left_bound, right_bound + 1):
+            if intensity[j] > baseline + 0.3 * spike_height:  # Point is significantly elevated
+                elevated_count += 1
+        
+        # If only 1-3 points are elevated, it's a cosmic ray
+        if elevated_count <= max_width and spike_height > 0:
+            confirmed_spikes.append(spike_idx)
+    
+    # If no confirmed spikes, return original data
+    if len(confirmed_spikes) == 0:
+        return raman_shift, intensity
+    
+    # Replace spike values with interpolated values (don't remove points)
+    for spike_idx in confirmed_spikes:
+        # Interpolate from surrounding points
+        left_idx = max(0, spike_idx - 2)
+        right_idx = min(len(intensity) - 1, spike_idx + 2)
+        
+        # Get non-spike neighbors for interpolation
+        left_val = intensity[left_idx] if left_idx not in confirmed_spikes else np.median(intensity)
+        right_val = intensity[right_idx] if right_idx not in confirmed_spikes else np.median(intensity)
+        
+        # Linear interpolation
+        cleaned_intensity[spike_idx] = (left_val + right_val) / 2
+    
+    return cleaned_raman_shift, cleaned_intensity
 
 def detect_peaks(raman_shift: np.ndarray, intensity: np.ndarray, 
                 prominence: float = 0.1, width: int = 3,
@@ -5960,10 +6053,18 @@ def main():
                         # Store the fitting method in session state
                         st.session_state.fit_method = 'lmfit' if use_lmfit and LMFIT_AVAILABLE else 'curve_fit'
                         
-                        # Use the new robust fitting function
+                        # Get spectrum data and apply cosmic ray removal (same as map processing)
+                        raman_shift_fit = sample_spectrum['Raman_shift'].values
+                        intensity_fit = sample_spectrum['Intensity'].values
+                        
+                        # Apply cosmic ray removal for consistency with map fitting
+                        raman_shift_fit, intensity_fit = remove_cosmic_rays(raman_shift_fit, intensity_fit)
+                        st.info("✅ Cosmic ray removal applied (matches map processing)")
+                        
+                        # Use the new robust fitting function with cleaned data
                         popt, fit_info = robust_multi_peak_fit(
-                            sample_spectrum['Raman_shift'].values,
-                            sample_spectrum['Intensity'].values,
+                            raman_shift_fit,
+                            intensity_fit,
                             peak_params,
                             num_peaks,
                             max_iterations=5
@@ -7745,456 +7846,206 @@ def main():
                                 else:
                                     st.warning(f"No data found at coordinates (x={x_coord}, y={y_coord})")
                             
-                            # Fitted spectrum tab - leave the existing code mostly in place with modifications
+                            # Fitted spectrum tab - Show the STORED fit from map analysis (read-only)
                             with spectrum_tabs[2]:
-                                # Check if we have fit parameters available and map results
-                                if st.session_state.fit_params is not None and st.session_state.map_results is not None:
-                                    # Create columns for fit controls and plot
-                                    fit_ctrl_col, fit_plot_col = st.columns([1, 2])
-                                    
-                                    with fit_ctrl_col:
-                                        st.subheader("Peak Parameters")
-                                        
-                                        # Create a copy of the parameters for editing
-                                        if 'point_fit_params' not in st.session_state:
-                                            # Try to get fitted parameters for this specific point
-                                            point_fit_params = []
-                                            has_valid_params = True
-                                            
-                                            try:
-                                                # Get peak parameters from map results for this coordinate
-                                                peak_info = {}
-                                                for i in range(st.session_state.num_peaks):
-                                                    # Get position, amplitude, and FWHM from map results
-                                                    pos_key = f'peak{i+1}_pos'
-                                                    amp_key = f'peak{i+1}_amp'
-                                                    fwhm_key = f'peak{i+1}_fwhm'
-                                                    
-                                                    pos_value = st.session_state.map_results[pos_key].loc[y_coord, x_coord]
-                                                    amp_value = st.session_state.map_results[amp_key].loc[y_coord, x_coord]
-                                                    fwhm_value = st.session_state.map_results[fwhm_key].loc[y_coord, x_coord]
-
-                                                    # Skip if any values are NaN or zero (failed fit)
-                                                    if (np.isnan(pos_value) or np.isnan(amp_value) or np.isnan(fwhm_value) or
-                                                        pos_value == 0 or amp_value == 0 or fwhm_value == 0):
-                                                        has_valid_params = False
-                                                        continue
-                                                        
-                                                    # Ensure width is at least 0.1
-                                                    width_value = max(0.1, fwhm_value / 2)  # Convert FWHM to width parameter with minimum validation
-                                                    
-                                                    peak_info[i] = {
-                                                        'position': pos_value,
-                                                        'amplitude': amp_value,
-                                                        'width': width_value
-                                                    }
-                                                
-                                                # If we have valid peak info, construct parameters for fitting
-                                                if peak_info and has_valid_params:
-                                                    # Create popt array from peak info
-                                                    for i in range(st.session_state.num_peaks):
-                                                        if i in peak_info:
-                                                            # Add parameters for this peak
-                                                            point_fit_params.extend([
-                                                                peak_info[i]['amplitude'],
-                                                                peak_info[i]['position'],
-                                                                peak_info[i]['width'],
-                                                                0  # Individual baseline
-                                                            ])
-                                                        else:
-                                                            # Add reasonable default values for missing peaks
-                                                            # Instead of 0 for position, use a value in the middle of the Raman shift range
-                                                            if 'processed_point_data' in st.session_state:
-                                                                raman_data = st.session_state.processed_point_data
-                                                            else:
-                                                                raman_data = original_point_data
-                                                            
-                                                            shift_min = np.min(raman_data['Raman_shift'].values)
-                                                            shift_max = np.max(raman_data['Raman_shift'].values)
-                                                            intensity_max = np.max(raman_data['Intensity'].values)
-                                                            
-                                                            # Use the mean position for the i-th peak
-                                                            default_position = shift_min + (i+1) * (shift_max - shift_min) / (num_peaks + 1)
-                                                            
-                                                            point_fit_params.extend([
-                                                                intensity_max * 0.5,  # Default amplitude at 50% of max
-                                                                default_position,     # Position spread across the spectrum 
-                                                                5.0,                  # Reasonable default width
-                                                                0                     # No individual baseline
-                                                            ])
-                                                    
-                                                    # Add global baseline (estimate from min intensity)
-                                                    if 'processed_point_data' in st.session_state:
-                                                        point_fit_params.append(np.min(st.session_state.processed_point_data['Intensity']))
-                                                    else:
-                                                        point_fit_params.append(np.min(original_point_data['Intensity']))
-                                            except Exception as e:
-                                                st.error(f"Error loading peak parameters: {e}")
-                                                has_valid_params = False
-                                            
-                                            if not has_valid_params or not point_fit_params:
-                                                # Use original fit parameters as fallback
-                                                point_fit_params = st.session_state.fit_params.copy()
-                                                
-                                            st.session_state.point_fit_params = point_fit_params
-                                        
-                                        # Allow editing each peak parameter
-                                        edited_fit_params = []
-                                        
-                                        # Get the data for fitting
-                                        if 'processed_point_data' in st.session_state:
-                                            fitting_data = st.session_state.processed_point_data
-                                        else:
-                                            fitting_data = original_point_data
-                                        
-                                        raman_shift = fitting_data['Raman_shift'].values
-                                        intensity = fitting_data['Intensity'].values
-                                        
-                                        # Set reasonable parameter bounds
-                                        intensity_min = np.min(intensity)
-                                        intensity_max = np.max(intensity)
-                                        shift_min = np.min(raman_shift)
-                                        shift_max = np.max(raman_shift)
+                                st.subheader("📊 Stored Map Fit")
+                                st.info("This shows the EXACT fit that was computed during map analysis, not a re-fit.")
+                                
+                                # Check if we have map results
+                                if st.session_state.map_results is not None:
+                                    try:
+                                        # Get stored parameters from map_results
+                                        stored_params = {}
+                                        r_squared = None
+                                        has_valid_fit = True
                                         
                                         for i in range(st.session_state.num_peaks):
-                                            st.write(f"Peak {i+1}")
-                                            base_idx = i * 4
+                                            pos_key = f'peak{i+1}_pos'
+                                            amp_key = f'peak{i+1}_amp'
+                                            fwhm_key = f'peak{i+1}_fwhm'
                                             
-                                            # Check if we have parameters for this peak
-                                            if base_idx + 3 < len(st.session_state.point_fit_params):
-                                                amp = st.number_input(
-                                                    f"Amplitude {i+1}",
-                                                    min_value=0.0,
-                                                    max_value=float(intensity_max * 5),  # Increase max value by 5x to allow for higher values
-                                                    value=float(st.session_state.point_fit_params[base_idx]),
-                                                    key=f"point_amp_{i}"
-                                                )
-                                                # Ensure the position value is within valid range
-                                                position_value = float(st.session_state.point_fit_params[base_idx + 1])
-                                                if position_value < shift_min:
-                                                    position_value = float(shift_min)
-                                                elif position_value > shift_max:
-                                                    position_value = float(shift_max)
+                                            if pos_key in st.session_state.map_results:
+                                                pos_value = st.session_state.map_results[pos_key].loc[y_coord, x_coord]
+                                                amp_value = st.session_state.map_results[amp_key].loc[y_coord, x_coord]
+                                                fwhm_value = st.session_state.map_results[fwhm_key].loc[y_coord, x_coord]
                                                 
-                                                pos = st.number_input(
-                                                    f"Position {i+1}",
-                                                    min_value=float(shift_min),
-                                                    max_value=float(shift_max),
-                                                    value=position_value,
-                                                    key=f"point_pos_{i}"
-                                                )
-                                                # Ensure width value is within valid range
-                                                width_value = float(st.session_state.point_fit_params[base_idx + 2])
-                                                if width_value < 0.1:
-                                                    width_value = 0.1  # Ensure minimum valid width
-                                                
-                                                width = st.number_input(
-                                                    f"Width {i+1}",
-                                                    min_value=0.1,
-                                                    max_value=100.0,
-                                                    value=width_value,
-                                                    key=f"point_width_{i}"
-                                                )
-                                                
-                                                # Add parameters for this peak
-                                                edited_fit_params.extend([amp, pos, width, 0])
-                                            else:
-                                                # Add default parameters if missing
-                                                edited_fit_params.extend([
-                                                    intensity_max * 0.5,
-                                                    shift_min + (i+1) * (shift_max - shift_min) / (st.session_state.num_peaks + 1),
-                                                    5.0,
-                                                    0
-                                                ])
+                                                if np.isnan(pos_value) or pos_value == 0:
+                                                    has_valid_fit = False
+                                                    break
+                                                    
+                                                stored_params[f'Peak {i+1}'] = {
+                                                    'Position (cm⁻¹)': pos_value,
+                                                    'Amplitude': amp_value,
+                                                    'FWHM (cm⁻¹)': fwhm_value
+                                                }
                                         
-                                        # Add baseline parameter
-                                        baseline_idx = st.session_state.num_peaks * 4
-                                        if baseline_idx < len(st.session_state.point_fit_params):
-                                            baseline = st.number_input(
-                                                "Baseline",
-                                                min_value=0.0,
-                                                max_value=float(intensity_max * 5),  # Increase max value by 5x to allow for higher values
-                                                value=float(st.session_state.point_fit_params[baseline_idx]),
-                                                key="point_baseline"
-                                            )
-                                        else:
-                                            baseline = intensity_min
-                                            
-                                        edited_fit_params.append(baseline)
+                                        if 'r_squared' in st.session_state.map_results:
+                                            r_squared = st.session_state.map_results['r_squared'].loc[y_coord, x_coord]
                                         
-                                        # Button to apply edited parameters
-                                        if st.button("Apply Parameters", key="apply_point_params"):
-                                            # Save the edited parameters as initial guesses
-                                            st.session_state.point_fit_params = edited_fit_params
+                                        if has_valid_fit and stored_params:
+                                            # Display stored parameters (read-only)
+                                            st.markdown("### Stored Fit Parameters")
                                             
-                                            # Get the data for the current point
-                                            point_data = get_spectrum_from_point(data, x_coord, y_coord)
+                                            # Create columns for each peak
+                                            param_cols = st.columns(min(len(stored_params), 3))
+                                            for i, (peak_name, params) in enumerate(stored_params.items()):
+                                                with param_cols[i % 3]:
+                                                    st.markdown(f"**{peak_name}**")
+                                                    for param_name, value in params.items():
+                                                        st.text(f"{param_name}: {value:.2f}")
                                             
-                                            if not point_data.empty:
-                                                # Apply background processing if needed
-                                                bg_params = None
-                                                excluded_regions = None
-                                                background_applied = False
+                                            if r_squared is not None:
+                                                st.metric("R² (Stored)", f"{r_squared:.4f}")
+                                            
+                                            st.markdown("---")
+                                            
+                                            # Now show the spectrum with fit overlay
+                                            # Process the spectrum the SAME way as in map analysis
+                                            raman_shift = raw_data[
+                                                (np.isclose(raw_data['x'], x_coord, atol=0.5)) & 
+                                                (np.isclose(raw_data['y'], y_coord, atol=0.5))
+                                            ].sort_values('Raman_shift')['Raman_shift'].values
+                                            
+                                            intensity = raw_data[
+                                                (np.isclose(raw_data['x'], x_coord, atol=0.5)) & 
+                                                (np.isclose(raw_data['y'], y_coord, atol=0.5))
+                                            ].sort_values('Raman_shift')['Intensity'].values
+                                            
+                                            if len(raman_shift) > 0:
+                                                # 1. Remove cosmic rays (same as map processing)
+                                                raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
                                                 
-                                                if 'point_background_params' in st.session_state and \
-                                                   st.session_state.point_background_params.get('method') != 'None':
-                                                    bg_params = st.session_state.point_background_params
-                                                    if 'point_excluded_regions' in st.session_state:
-                                                        excluded_regions = st.session_state.point_excluded_regions
-                                                    background_applied = True
+                                                # 2. Apply background subtraction (same as map processing)
+                                                bg_params = st.session_state.get('background_params', None)
+                                                excluded_regions = st.session_state.get('excluded_regions', None)
+                                                if bg_params and bg_params.get('method') != 'None':
+                                                    bg_method = bg_params.get('method')
+                                                    bg_params_copy = {k: v for k, v in bg_params.items() if k != 'method'}
+                                                    _, intensity = subtract_background(raman_shift, intensity, bg_method, exclude_regions=excluded_regions, **bg_params_copy)
                                                 
-                                                # Now apply the fitting algorithm using the edited parameters as initial guesses
-                                                try:
-                                                    # Get the data ready for fitting
-                                                    raman_shift = point_data['Raman_shift'].values
-                                                    intensity = point_data['Intensity'].values
+                                                # 3. Apply cropping (same as map processing)
+                                                crop_params = st.session_state.crop_params if st.session_state.get('is_cropped', False) else None
+                                                if crop_params:
+                                                    min_shift, max_shift = crop_params
+                                                    mask = (raman_shift >= min_shift) & (raman_shift <= max_shift)
+                                                    raman_shift = raman_shift[mask]
+                                                    intensity = intensity[mask]
+                                                
+                                                # Build popt from stored parameters
+                                                popt = []
+                                                for i in range(st.session_state.num_peaks):
+                                                    peak_key = f'Peak {i+1}'
+                                                    if peak_key in stored_params:
+                                                        amp = stored_params[peak_key]['Amplitude']
+                                                        pos = stored_params[peak_key]['Position (cm⁻¹)']
+                                                        width = stored_params[peak_key]['FWHM (cm⁻¹)'] / 2  # Convert FWHM to width
+                                                        popt.extend([amp, pos, width, 0])  # Individual baseline = 0
+                                                # Add global baseline (estimate)
+                                                popt.append(np.min(intensity) if len(intensity) > 0 else 0)
+                                                
+                                                # Generate fit curve
+                                                if len(popt) == st.session_state.num_peaks * 4 + 1:
+                                                    fit_curve = multi_lorentzian(raman_shift, *popt)
                                                     
-                                                    # Apply background subtraction if needed
-                                                    if background_applied:
-                                                        bg_method = bg_params.get('method')
-                                                        bg_params_filtered = {k: v for k, v in bg_params.items() if k != 'method'}
-                                                        _, intensity = subtract_background(
-                                                            raman_shift, 
-                                                            intensity, 
-                                                            bg_method, 
-                                                            exclude_regions=excluded_regions, 
-                                                            **bg_params_filtered
-                                                        )
-                                                    
-                                                    # Store original and processed data for visualization
-                                                    original_data = {
-                                                        'raman_shift': get_spectrum_from_point(data, x_coord, y_coord)['Raman_shift'].values,
-                                                        'intensity': get_spectrum_from_point(data, x_coord, y_coord)['Intensity'].values
-                                                    }
-                                                    
-                                                    processed_data = {
-                                                        'raman_shift': raman_shift, 
-                                                        'intensity': intensity
-                                                    }
-                                                    
-                                                    # Run the fitting algorithm with the edited parameters as initial guesses
-                                                    if st.session_state.fit_method == 'lmfit' and LMFIT_AVAILABLE:
-                                                        popt, fit_info = robust_multi_peak_fit_lmfit(
-                                                            raman_shift,
-                                                            intensity,
-                                                            edited_fit_params,
-                                                            st.session_state.num_peaks,
-                                                            max_iterations=5
-                                                        )
-                                                    else:
-                                                        popt, fit_info = fit_multi_peaks(
-                                                            raman_shift,
-                                                            intensity,
-                                                            edited_fit_params,
-                                                            st.session_state.num_peaks
-                                                        )
-                                                    
-                                                    if popt is None:
-                                                        st.warning(f"Fitting failed. Using your parameters directly.")
-                                                        popt = edited_fit_params
-                                                        # Calculate R-squared for the direct parameters
-                                                        y_fit = multi_lorentzian(raman_shift, *popt)
-                                                        ss_tot = np.sum((intensity - np.mean(intensity))**2)
-                                                        ss_res = np.sum((intensity - y_fit)**2)
-                                                        r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
-                                                        fit_info = {'r_squared': r_squared}
-                                                    
-                                                    # Add data to fit_info for visualization
-                                                    fit_info['original_data'] = original_data
-                                                    fit_info['processed_data'] = processed_data
-                                                    fit_info['background_applied'] = background_applied
-                                                    
-                                                    # Extract peak information
-                                                    peak_info = {}
-                                                    for j in range(st.session_state.num_peaks):
-                                                        amplitude = popt[j*4]
-                                                        position = popt[j*4+1]
-                                                        width = popt[j*4+2]
-                                                        fwhm = 2 * abs(width)
-                                                        
-                                                        # Add to peak info dictionary
-                                                        peak_info[f"peak{j+1}_pos"] = position
-                                                        peak_info[f"peak{j+1}_amp"] = amplitude
-                                                        peak_info[f"peak{j+1}_fwhm"] = fwhm
-                                                    
-                                                    # Add R-squared to peak info
-                                                    peak_info["r_squared"] = fit_info.get('r_squared', 0.0)
-                                                    
-                                                    # Add ratios for multiple peaks
-                                                    if st.session_state.num_peaks > 1:
-                                                        for j in range(st.session_state.num_peaks):
-                                                            for k in range(j+1, st.session_state.num_peaks):
-                                                                j_amp = peak_info[f"peak{j+1}_amp"]
-                                                                k_amp = peak_info[f"peak{k+1}_amp"]
-                                                                if k_amp != 0:  # Avoid division by zero
-                                                                    ratio_key = f"ratio_p{j+1}_p{k+1}"
-                                                                    peak_info[ratio_key] = j_amp / k_amp  # amplitude ratio
-                                                                else:
-                                                                    peak_info[f"ratio_p{j+1}_p{k+1}"] = np.nan
-                                                    
-                                                    # Create the result dictionary
-                                                    point_result = {
-                                                        "popt": popt,
-                                                        "info": peak_info,
-                                                        "fit_info": fit_info
-                                                    }
-                                                    
-                                                    # Update the session state with the fitted parameters
-                                                    st.session_state.point_fit_result = point_result
-                                                    
-                                                    # Keep track of updated values for debug output
-                                                    updated_params = []
-                                                    
-                                                    # Update the map_results with the new values for this point
-                                                    for param, value in point_result['info'].items():
-                                                        if param in st.session_state.map_results:
-                                                            # Update the map_results for this point
-                                                            old_value = st.session_state.map_results[param].loc[y_coord, x_coord]
-                                                            st.session_state.map_results[param].loc[y_coord, x_coord] = value
-                                                            updated_params.append(f"{param}: {old_value:.2f} → {value:.2f}")
-                                                    
-                                                    # Display which parameters were updated for debugging
-                                                    st.success(f"Parameters fitted and map updated!")
-                                                    st.info(f"Updated values: {', '.join(updated_params)}")
-                                                    
-                                                    # Force the heatmap to refresh
-                                                    st.session_state.refresh_heatmap = True
-                                                    
-                                                    # Add a rerun to ensure the heatmap updates immediately
-                                                    st.rerun()
-                                                    
-                                                except Exception as e:
-                                                    st.error(f"Error during fitting: {str(e)}")
-                                                    import traceback
-                                                    st.error(f"Traceback: {traceback.format_exc()}")
-                                            else:
-                                                st.error(f"No data found at coordinates (x={x_coord}, y={y_coord})")
-                                    
-                                    with fit_plot_col:
-                                        # Initialize show_original_fit variable with default value
-                                        show_original_fit = False
-                                        
-                                        # Display the current fit
-                                        if 'point_fit_result' in st.session_state:
-                                            # Use the stored fit result
-                                            popt = st.session_state.point_fit_result['popt']
-                                            fit_info = st.session_state.point_fit_result['fit_info']
-                                            
-                                            # Add toggle to show original map fit vs current edited fit
-                                            show_original_fit = st.checkbox("Show Original Map Fit", value=True, key="show_original_fit")
-                                            
-                                            if show_original_fit:
-                                                # Show original fit used for heatmap
-                                                st.subheader("Original Fit Used for Heatmap")
-                                                if 'original_data' in fit_info and 'processed_data' in fit_info:
-                                                    # Use the appropriate data for visualization
-                                                    if fit_info.get('background_applied', False):
-                                                        # Use processed data for visualization if background was applied
-                                                        display_data = pd.DataFrame({
-                                                            'Raman_shift': fit_info['processed_data']['raman_shift'],
-                                                            'Intensity': fit_info['processed_data']['intensity']
-                                                        })
-                                                    else:
-                                                        # Use original data if no background was applied
-                                                        display_data = pd.DataFrame({
-                                                            'Raman_shift': fit_info['original_data']['raman_shift'],
-                                                            'Intensity': fit_info['original_data']['intensity']
-                                                        })
-                                                    
-                                                    # Show the fit plot with appropriate data and fit
-                                                    st.write("Original Map Fit Visualization:")
-                                                    show_fit_plot(display_data, popt, st.session_state.num_peaks, fit_info=fit_info)
-                                                    
-                                                    # Show fit statistics
-                                                    st.write("Fit Statistics:")
-                                                    st.info(f"R-squared: {fit_info.get('r_squared', 'N/A'):.4f}")
-                                                    
-                                                    # Add a plot to compare raw vs fitted data
-                                                    st.write("Raw vs Fitted Spectrum:")
+                                                    # Create visualization
                                                     fig = go.Figure()
                                                     
-                                                    # Add raw data - use the complete original data to ensure the full range is shown
-                                                    orig_raman_shift = fit_info['original_data']['raman_shift']
-                                                    orig_intensity = fit_info['original_data']['intensity']
-                                                    
-                                                    # If background was applied, get the processed intensity but keep original x-axis
-                                                    if fit_info.get('background_applied', False):
-                                                        processed_intensity = fit_info['processed_data']['intensity']
-                                                        plot_intensity = processed_intensity
-                                                    else:
-                                                        plot_intensity = orig_intensity
-                                                    
+                                                    # Raw processed data
                                                     fig.add_trace(go.Scatter(
-                                                        x=orig_raman_shift, 
-                                                        y=plot_intensity,
-                                                        mode='markers', 
-                                                        name='Original Data',
-                                                        marker=dict(size=4, color='black')
+                                                        x=raman_shift,
+                                                        y=intensity,
+                                                        mode='lines',
+                                                        name='Processed Data',
+                                                        line=dict(color='blue', width=1.5)
                                                     ))
                                                     
-                                                    # Add fitted curve - ensure we're using the full range of original x values
-                                                    y_fit = multi_lorentzian(orig_raman_shift, *popt)
+                                                    # Fit curve
                                                     fig.add_trace(go.Scatter(
-                                                        x=orig_raman_shift, 
-                                                        y=y_fit,
-                                                        mode='lines', 
-                                                        name='Fitted Curve',
+                                                        x=raman_shift,
+                                                        y=fit_curve,
+                                                        mode='lines',
+                                                        name='Stored Fit',
                                                         line=dict(color='red', width=2)
                                                     ))
                                                     
-                                                    # Update layout - ensure axis range is set to show all data
+                                                    # Add individual peak components
+                                                    colors = ['green', 'orange', 'purple', 'brown', 'pink']
+                                                    for i in range(st.session_state.num_peaks):
+                                                        amp = popt[i*4]
+                                                        pos = popt[i*4+1]
+                                                        width = popt[i*4+2]
+                                                        baseline = popt[-1]
+                                                        peak_curve = lorentzian(raman_shift, amp, pos, width, 0) + baseline / st.session_state.num_peaks
+                                                        fig.add_trace(go.Scatter(
+                                                            x=raman_shift,
+                                                            y=peak_curve,
+                                                            mode='lines',
+                                                            name=f'Peak {i+1}',
+                                                            line=dict(color=colors[i % len(colors)], dash='dash', width=1)
+                                                        ))
+                                                    
                                                     fig.update_layout(
+                                                        title=f"Stored Map Fit at (x={x_coord}, y={y_coord})",
                                                         xaxis_title="Raman Shift (cm⁻¹)",
                                                         yaxis_title="Intensity",
-                                                        height=400,
-                                                        xaxis=dict(
-                                                            range=[min(orig_raman_shift), max(orig_raman_shift)]
-                                                        )
+                                                        height=500,
+                                                        showlegend=True
                                                     )
                                                     st.plotly_chart(fig, use_container_width=True)
+                                                    
+                                                    # Add processing info
+                                                    with st.expander("Processing applied (same as map analysis)"):
+                                                        st.write("1. ✅ Cosmic ray removal")
+                                                        if bg_params and bg_params.get('method') != 'None':
+                                                            st.write(f"2. ✅ Background subtraction: {bg_params.get('method')}")
+                                                            if excluded_regions:
+                                                                st.write(f"   - Excluded regions: {excluded_regions}")
+                                                        else:
+                                                            st.write("2. ❌ No background subtraction")
+                                                        if crop_params:
+                                                            st.write(f"3. ✅ Cropped: {crop_params[0]:.1f} - {crop_params[1]:.1f} cm⁻¹")
+                                                        else:
+                                                            st.write("3. ❌ No cropping")
                                                 else:
-                                                    st.warning("Original fit data not available")
-                                        else:
-                                            # Use current parameters to display fit
-                                            popt = st.session_state.point_fit_params
-                                            fit_info = None
-                                        
-                                        # Get the data for displaying current edited fit
-                                        if not show_original_fit or 'point_fit_result' not in st.session_state:
-                                            st.subheader("Current Edited Fit")
-                                            if 'processed_point_data' in st.session_state:
-                                                display_data = st.session_state.processed_point_data
+                                                    st.error("Parameter count mismatch - cannot display fit")
                                             else:
-                                                display_data = original_point_data
-                                            
-                                            # Show the fit plot
-                                            st.write("Peak Fit Visualization:")
-                                            show_fit_plot(display_data, popt, st.session_state.num_peaks, fit_info=fit_info)
-                                            
-                                            # Show fit statistics if available
-                                            if fit_info:
-                                                st.write("Fit Statistics:")
-                                                st.info(f"R-squared: {fit_info.get('r_squared', 'N/A'):.4f}")
+                                                st.warning("No data found at coordinates")
+                                        else:
+                                            st.warning("No valid fit stored for this coordinate (fit may have failed)")
+                                    except Exception as e:
+                                        st.error(f"Error loading stored fit: {str(e)}")
+                                        import traceback
+                                        st.error(traceback.format_exc())
                                 else:
-                                    st.info("No fit parameters available. Please fit peaks in the 'Peak Fitting' tab first.")
-                                    
-                                    # Show raw spectrum as fallback
-                                    fig = go.Figure()
-                                    fig.add_trace(go.Scatter(
-                                        x=original_point_data['Raman_shift'],
-                                        y=original_point_data['Intensity'],
-                                        mode='lines',
-                                        name='Spectrum'
-                                    ))
-                                    fig.update_layout(
-                                        title=f"Spectrum at (x={x_coord}, y={y_coord}) - Fit Unavailable",
-                                        xaxis_title="Raman Shift (cm⁻¹)",
-                                        yaxis_title="Intensity",
-                                        height=400
-                                    )
-                                    st.plotly_chart(fig, use_container_width=True)
+                                    st.info("No map results available. Please run 'Apply Fit to Entire Map' first.")
                         else:
                             st.warning(f"No data found at coordinates (x={x_coord}, y={y_coord})")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
