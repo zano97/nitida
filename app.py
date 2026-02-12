@@ -1545,13 +1545,15 @@ def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num
 
             # Baseline constraints
             if f'{prefix}baseline' in params:
-                params[f'{prefix}baseline'].min = 0
-                params[f'{prefix}baseline'].max = intensity_mean * 0.3
+                # Allow negative baseline (common after background subtraction)
+                params[f'{prefix}baseline'].min = -intensity_range * 0.5
+                params[f'{prefix}baseline'].max = intensity_mean * 0.5 + intensity_range * 0.2
 
         # Global baseline
         if 'global_baseline' in params:
-            params['global_baseline'].min = 0
-            params['global_baseline'].max = max(intensity_mean, intensity_min + np.std(intensity))
+            # Allow negative baseline especially for subtracted data
+            params['global_baseline'].min = min(0, intensity_min - intensity_range * 0.1)
+            params['global_baseline'].max = max(intensity_mean * 2, intensity_min + intensity_range)
 
         # Advanced optimization strategies with progressive relaxation
         optimization_configs = [
@@ -3325,8 +3327,11 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid
              bounds_high.append(amp_max)
         else:
              # Amplitude: must be positive, but allow very wide range
-             bounds_low.append(0)  # Allow down to zero
-             bounds_high.append(max(intensity_range * 10, intensity_max * 3))  # Very permissive upper bound
+             # Since data can be negative after bg subtraction, we should be careful with amplitude lower bound
+             # But Lorentzian amplitude definition is usually positive. If peak is "up", amplitude is positive.
+             # If we have negative data, the baseline handles the offset.
+             bounds_low.append(0)  # Amplitude is physically positive
+             bounds_high.append(max(intensity_range * 20, intensity_max * 5))  # Very permissive upper bound
 
         # Position
         if use_rigid and peak_idx in rigid_cons and 'position' in rigid_cons[peak_idx]:
@@ -3382,12 +3387,13 @@ def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks, use_rigid
                  bounds_high.append(min(200, (np.max(raman_shift) - np.min(raman_shift))))
 
         # Individual baseline: allow negative (for baseline-corrected data)
-        bounds_low.append(-intensity_mean)
-        bounds_high.append(intensity_mean)
+        # Use a more generous negative bound
+        bounds_low.append(min(-intensity_range, intensity_min - intensity_range*0.5))
+        bounds_high.append(max(intensity_mean * 2, intensity_max))
 
     # Global baseline: very permissive
-    bounds_low.append(-intensity_std)  # Can be slightly negative
-    bounds_high.append(max(intensity_mean * 2, intensity_max))
+    bounds_low.append(min(intensity_min - intensity_range, -intensity_range))  # Allow significant negative values
+    bounds_high.append(max(intensity_mean * 5, intensity_max * 2))
 
     # Intelligent multi-strategy optimization with adaptive complexity
     # Fast strategies first, then progressively more robust (and slower) methods
@@ -7910,7 +7916,7 @@ def main():
                                                         new_amp = st.number_input(
                                                             f"Amplitude",
                                                             min_value=0.0,
-                                                            max_value=float(intensity_max * 3),
+                                                            max_value=float(max(intensity_max * 3, default_amp * 1.5)),
                                                             value=float(default_amp),
                                                             key=f"refit_amp_{i}"
                                                         )
@@ -7928,7 +7934,7 @@ def main():
                                                 # Add global baseline
                                                 baseline = st.number_input(
                                                     "Global Baseline",
-                                                    min_value=0.0,
+                                                    min_value=None,  # Allow negative values
                                                     max_value=float(intensity_max),
                                                     value=float(np.min(intensity)),
                                                     key="refit_baseline"
@@ -7940,7 +7946,7 @@ def main():
                                                 with col1:
                                                     do_refit = st.button("🔄 Run Re-fit", key="refit_btn", type="primary")
                                                 with col2:
-                                                    use_manual = st.checkbox("Use parameters directly (no optimization)", value=False, key="refit_manual")
+                                                    use_manual = st.checkbox("Use parameters directly (no optimization)", value=True, key="refit_manual")
                                                 
                                                 if do_refit:
                                                     with st.spinner("Re-fitting spectrum..."):
