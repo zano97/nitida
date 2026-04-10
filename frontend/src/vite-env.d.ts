@@ -1,0 +1,39 @@
+/// <reference types="vite/client" />
+
+interface ImportMetaEnv {
+  readonly VITE_API_BASE_URL: string;
+  readonly VITE_APP_NAME: string;
+  readonly VITE_APP_VERSION: string;
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv;
+}
+
+declare module "react-plotly.js" {
+  import * as React from "react";
+  import * as Plotly from "plotly.js";
+
+  export interface PlotParams {
+    data: Plotly.Data[];
+    layout?: Partial<Plotly.Layout>;
+    frames?: Plotly.Frame[];
+    config?: Partial<Plotly.Config>;
+    revision?: number;
+    style?: React.CSSProperties;
+    className?: string;
+    onInitialized?: (figure: Readonly<Plotly.Figure>, graphDiv: Readonly<HTMLElement>) => void;
+    onUpdate?: (figure: Readonly<Plotly.Figure>, graphDiv: Readonly<HTMLElement>) => void;
+    onPurge?: (figure: Readonly<Plotly.Figure>, graphDiv: Readonly<HTMLElement>) => void;
+    onError?: (err: Readonly<Error>) => void;
+    divId?: string;
+    useResizeHandler?: boolean;
+    debug?: boolean;
+    onClick?: (event: Plotly.PlotMouseEvent) => void;
+    onHover?: (event: Plotly.PlotMouseEvent) => void;
+    onRelayout?: (event: Plotly.PlotRelayoutEvent) => void;
+  }
+
+  const Plot: React.ComponentType<PlotParams>;
+  export default Plot;
+}

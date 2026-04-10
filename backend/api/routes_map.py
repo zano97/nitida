@@ -1,0 +1,585 @@
+"""
+Map analysis API routes: heatmaps, profile cuts, parameter calculator.
+"""
+
+import numpy as np
+import pandas as pd
+import threading
+import uuid
+from fastapi import APIRouter, Request, HTTPException
+
+from models.schemas import (
+    MapAnalysisRequest, MapStatusResponse, MapResultsResponse,
+    HeatmapRequest, HeatmapDataResponse,
+    ProfileCutRequest, ProfileCutResponse,
+    CustomParameterRequest, RefitPointRequest,
+)
+from core.peak_detection import remove_cosmic_rays
+from core.background import subtract_background
+from core.fitting import (
+    multi_lorentzian, robust_multi_peak_fit_lmfit, fit_multi_peaks,
+    LMFIT_AVAILABLE,
+)
+from api.routes_data import get_spectrum_from_point
+
+router = APIRouter()
+
+# Store for running map jobs
+_map_jobs = {}
+
+
+def _run_map_analysis(session, body, job_id):
+    """Run map analysis in a background thread."""
+    try:
+        session.map_running = True
+        session.map_progress = 0.0
+        session.map_error = None
+
+        data = session.data
+        if data is None:
+            session.map_running = False
+            session.map_error = "No data loaded"
+            return
+
+        num_peaks = body.num_peaks
+        initial_params = np.array(body.initial_params) if body.initial_params else session.fit_params
+
+        if initial_params is None:
+            session.map_running = False
+            session.map_error = "No fit parameters available. Run a single-spectrum fit first."
+            return
+
+        # Build background params
+        bg_params = None
+        if body.background_params:
+            bg_params = body.background_params.model_dump()
+        elif session.background_subtracted:
+            bg_params = session.background_params.copy()
+
+        excluded_regions = [tuple(r) for r in body.excluded_regions] if body.excluded_regions else session.excluded_regions
+
+        # Do NOT pre-crop data here! The analysis functions must apply
+        # background subtraction on the FULL spectrum first, then crop.
+        # Pre-cropping changes the polynomial background → wrong results.
+        working_data = data.copy()
+        crop_p = (body.crop_min, body.crop_max) if body.crop_min is not None else None
+
+        use_lmfit = body.method.value == 'lmfit' and LMFIT_AVAILABLE
+
+        def progress_callback(progress):
+            session.map_progress = progress
+
+        from core.map_analysis import analyze_multi_peak_map_lmfit, analyze_multi_peak_map
+
+        if use_lmfit:
+            results = analyze_multi_peak_map_lmfit(
+                working_data, initial_params, num_peaks,
+                _progress_callback=progress_callback,
+                use_reference_point=body.use_reference_point,
+                background_params=bg_params,
+                excluded_regions=excluded_regions,
+                crop_params=crop_p,
+            )
+        else:
+            results = analyze_multi_peak_map(
+                working_data, initial_params, num_peaks,
+                _progress_callback=progress_callback,
+                background_params=bg_params,
+                excluded_regions=excluded_regions,
+                use_parallel=True,
+                use_lmfit=False,
+                crop_params=crop_p,
+                use_rigid_constraints=body.use_rigid_constraints,
+                rigid_constraints=body.rigid_constraints if body.rigid_constraints else None,
+            )
+
+        session.map_results = results
+        session.map_progress = 1.0
+        session.map_running = False
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        session.map_running = False
+        session.map_progress = 0.0
+        session.map_error = str(e)
+
+
+@router.post("/analyze")
+async def start_map_analysis(request: Request, body: MapAnalysisRequest):
+    """Start map analysis (runs in background thread)."""
+    session = request.state.session
+
+    if session.data is None:
+        raise HTTPException(status_code=400, detail="No data loaded")
+
+    if session.map_running:
+        raise HTTPException(status_code=409, detail="Map analysis already running")
+
+    job_id = str(uuid.uuid4())
+    session.map_job_id = job_id
+
+    # Launch in background thread
+    thread = threading.Thread(target=_run_map_analysis, args=(session, body, job_id))
+    thread.daemon = True
+    thread.start()
+
+    return {"job_id": job_id, "message": "Map analysis started"}
+
+
+@router.get("/status/{job_id}")
+async def get_map_status(request: Request, job_id: str):
+    """Get map analysis progress."""
+    session = request.state.session
+
+    if session.map_job_id != job_id:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if session.map_running:
+        return MapStatusResponse(
+            status="running",
+            progress=session.map_progress,
+        )
+    elif session.map_results is not None:
+        return MapStatusResponse(
+            status="completed",
+            progress=1.0,
+        )
+    else:
+        return MapStatusResponse(
+            status="error",
+            progress=0.0,
+            message=getattr(session, 'map_error', None) or "Analysis failed",
+        )
+
+
+@router.get("/results")
+async def get_map_results(request: Request):
+    """Get map analysis results summary."""
+    session = request.state.session
+
+    if session.map_results is None:
+        raise HTTPException(status_code=404, detail="No map results available")
+
+    results = session.map_results
+    available_params = [k for k in results.keys() if k != "popt_json"]
+
+    # Get coordinate lists
+    first_key = available_params[0] if available_params else list(results.keys())[0]
+    pivot = results[first_key]
+    x_values = [float(x) for x in pivot.columns.tolist()]
+    y_values = [float(y) for y in pivot.index.tolist()]
+
+    return MapResultsResponse(
+        available_parameters=available_params,
+        num_points=len(x_values) * len(y_values),
+        x_values=x_values,
+        y_values=y_values,
+    )
+
+
+def _lookup_pivot_raw(pivot, x: float, y: float):
+    """Look up a raw cell value (may be string, float, or NaN)."""
+    if pivot is None:
+        return None
+    try:
+        cols = np.asarray(pivot.columns, dtype=float)
+        rows = np.asarray(pivot.index, dtype=float)
+        x_idx = int(np.argmin(np.abs(cols - x)))
+        y_idx = int(np.argmin(np.abs(rows - y)))
+        return pivot.iloc[y_idx, x_idx]
+    except Exception:
+        return None
+
+
+@router.get("/point-params")
+async def get_point_params(request: Request, x: float, y: float):
+    """Return the REAL fit parameters for this map point."""
+    session = request.state.session
+
+    num_peaks = session.num_peaks
+    if num_peaks == 0:
+        raise HTTPException(status_code=400, detail="No fit configured")
+    if session.map_results is None:
+        raise HTTPException(status_code=404, detail="No map results available")
+
+    # Try to get the REAL popt from popt_json (string like "1.2,3.4,5.6,...")
+    popt = None
+    cell = _lookup_pivot_raw(session.map_results.get("popt_json"), x, y)
+    if isinstance(cell, str) and "," in cell:
+        try:
+            popt = [float(v) for v in cell.split(",")]
+        except (ValueError, AttributeError):
+            pass
+
+    # Fallback: reconstruct from amp/pos/fwhm + baselines from global fit
+    if popt is None:
+        popt = []
+        global_fit = session.fit_params
+        for j in range(num_peaks):
+            amp = _lookup_pivot(session.map_results.get(f"peak{j + 1}_amp"), x, y)
+            pos = _lookup_pivot(session.map_results.get(f"peak{j + 1}_pos"), x, y)
+            fwhm = _lookup_pivot(session.map_results.get(f"peak{j + 1}_fwhm"), x, y)
+            # Use individual baseline from global fit if available
+            d = float(global_fit[j * 4 + 3]) if global_fit is not None and j * 4 + 3 < len(global_fit) else 0.0
+            popt.extend([amp, pos, max(0.1, fwhm / 2), d])
+        # Use global baseline from fit if available
+        bl = float(global_fit[-1]) if global_fit is not None and len(global_fit) > 0 else 0.0
+        popt.append(bl)
+
+    peaks = []
+    for j in range(num_peaks):
+        if j * 4 + 3 < len(popt):
+            peaks.append({
+                "amplitude": float(popt[j * 4]),
+                "position": float(popt[j * 4 + 1]),
+                "sigma": float(popt[j * 4 + 2]),
+                "fwhm": 2 * abs(float(popt[j * 4 + 2])),
+            })
+
+    r_sq = _lookup_pivot(session.map_results.get("r_squared"), x, y)
+
+    point_key = f"{x},{y}"
+    refitted = point_key in session.refitted_points
+    original = session.refitted_points.get(point_key) if refitted else None
+
+    return {
+        "popt": popt,
+        "num_peaks": num_peaks,
+        "peaks": peaks,
+        "r_squared": float(r_sq),
+        "refitted": refitted,
+        "original": original,
+    }
+
+
+def _lookup_pivot(pivot, x: float, y: float) -> float:
+    """Look up a value in a pivot table by nearest coordinate."""
+    if pivot is None:
+        return 0.0
+    try:
+        cols = np.asarray(pivot.columns, dtype=float)
+        rows = np.asarray(pivot.index, dtype=float)
+        x_idx = int(np.argmin(np.abs(cols - x)))
+        y_idx = int(np.argmin(np.abs(rows - y)))
+        val = float(pivot.iloc[y_idx, x_idx])
+        return val if not np.isnan(val) else 0.0
+    except Exception:
+        return 0.0
+
+
+def _locate_in_pivot(pivot, x: float, y: float):
+    """Return (y_idx, x_idx) of the nearest cell in a pivot table."""
+    idx_arr = np.asarray(pivot.index, dtype=float)
+    col_arr = np.asarray(pivot.columns, dtype=float)
+    return int(np.argmin(np.abs(idx_arr - y))), int(np.argmin(np.abs(col_arr - x)))
+
+
+@router.post("/revert-point")
+async def revert_point(request: Request, x: float, y: float):
+    """Revert a refitted point back to its original map analysis values."""
+    session = request.state.session
+    point_key = f"{x},{y}"
+
+    if point_key not in session.refitted_points:
+        raise HTTPException(status_code=404, detail="This point was not refitted")
+    if session.map_results is None:
+        raise HTTPException(status_code=400, detail="No map results")
+
+    orig = session.refitted_points[point_key]
+    num_peaks = session.num_peaks
+
+    for j in range(num_peaks):
+        for suffix in ["amp", "pos", "fwhm"]:
+            key = f"peak{j + 1}_{suffix}"
+            if key in session.map_results and key in orig:
+                pivot = session.map_results[key]
+                yi, xi = _locate_in_pivot(pivot, x, y)
+                pivot.iloc[yi, xi] = orig[key]
+    if "r_squared" in orig and "r_squared" in session.map_results:
+        pivot = session.map_results["r_squared"]
+        yi, xi = _locate_in_pivot(pivot, x, y)
+        pivot.iloc[yi, xi] = orig["r_squared"]
+
+    del session.refitted_points[point_key]
+    session.map_results_version += 1
+
+    return {"success": True, "message": "Reverted to original fit"}
+
+
+@router.post("/heatmap")
+async def get_heatmap_data(request: Request, body: HeatmapRequest):
+    """Get heatmap data for a specific parameter."""
+    session = request.state.session
+
+    if session.map_results is None:
+        raise HTTPException(status_code=404, detail="No map results available")
+
+    if body.parameter not in session.map_results:
+        raise HTTPException(status_code=404, detail=f"Parameter '{body.parameter}' not found")
+
+    pivot = session.map_results[body.parameter]
+
+    # Convert to lists for JSON serialization
+    z_data = []
+    for _, row in pivot.iterrows():
+        z_row = []
+        for val in row:
+            z_row.append(float(val) if pd.notna(val) else None)
+        z_data.append(z_row)
+
+    return HeatmapDataResponse(
+        x=[float(x) for x in pivot.columns.tolist()],
+        y=[float(y) for y in pivot.index.tolist()],
+        z=z_data,
+        parameter=body.parameter,
+        colorscale=body.colorscale,
+        title=body.title or body.parameter,
+        x_label=body.x_label or "X Position",
+        y_label=body.y_label or "Y Position",
+        z_label=body.z_label or body.parameter,
+        z_min=body.z_min,
+        z_max=body.z_max,
+    )
+
+
+@router.post("/profile-cut")
+async def get_profile_cut(request: Request, body: ProfileCutRequest):
+    """Extract a profile cut along a path on the map."""
+    session = request.state.session
+
+    if session.map_results is None:
+        raise HTTPException(status_code=404, detail="No map results available")
+
+    if body.parameter not in session.map_results:
+        raise HTTPException(status_code=404, detail=f"Parameter '{body.parameter}' not found")
+
+    pivot = session.map_results[body.parameter]
+
+    if len(body.points) < 2:
+        raise HTTPException(status_code=400, detail="Need at least 2 points for profile cut")
+
+    # Interpolate along the path
+    from scipy.interpolate import RegularGridInterpolator
+
+    x_vals = np.array(pivot.columns, dtype=float)
+    y_vals = np.array(pivot.index, dtype=float)
+    z_vals = pivot.values.astype(float)
+
+    # Replace NaN with 0 for interpolation
+    z_vals = np.nan_to_num(z_vals, nan=0.0)
+
+    try:
+        interp = RegularGridInterpolator((y_vals, x_vals), z_vals, method='linear', bounds_error=False, fill_value=0.0)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Could not create interpolator")
+
+    # Generate sample points along the path
+    distances = [0.0]
+    total_distance = 0.0
+    for i in range(1, len(body.points)):
+        dx = body.points[i][0] - body.points[i - 1][0]
+        dy = body.points[i][1] - body.points[i - 1][1]
+        total_distance += np.sqrt(dx**2 + dy**2)
+        distances.append(total_distance)
+
+    # Create evenly spaced samples
+    sample_distances = np.linspace(0, total_distance, body.num_samples)
+    sample_coords = []
+    sample_values = []
+
+    for sd in sample_distances:
+        # Find which segment this distance falls in
+        for i in range(1, len(distances)):
+            if sd <= distances[i]:
+                frac = (sd - distances[i - 1]) / (distances[i] - distances[i - 1]) if distances[i] != distances[i - 1] else 0
+                x = body.points[i - 1][0] + frac * (body.points[i][0] - body.points[i - 1][0])
+                y = body.points[i - 1][1] + frac * (body.points[i][1] - body.points[i - 1][1])
+                sample_coords.append([x, y])
+                val = float(interp((y, x)))
+                sample_values.append(val)
+                break
+
+    return ProfileCutResponse(
+        distances=sample_distances.tolist(),
+        values=sample_values,
+        coordinates=sample_coords,
+    )
+
+
+@router.post("/custom-parameter")
+async def calculate_custom_parameter(request: Request, body: CustomParameterRequest):
+    """Calculate a custom parameter expression from map results."""
+    session = request.state.session
+
+    if session.map_results is None:
+        raise HTTPException(status_code=404, detail="No map results available")
+
+    results = session.map_results
+    expression = body.expression
+
+    # Build a namespace with all available parameters
+    namespace = {}
+    for key, pivot in results.items():
+        safe_key = key.replace(' ', '_').replace('-', '_')
+        namespace[safe_key] = pivot.values.astype(float)
+        namespace[key] = pivot.values.astype(float)
+
+    # Safe subset of numpy — no __import__, __loader__, etc.
+    _SAFE_NUMPY_NAMES = [
+        'sqrt', 'log', 'log10', 'exp', 'abs', 'maximum', 'minimum',
+        'nanmean', 'nanmedian', 'nanmax', 'nanmin', 'where',
+        'power', 'sign', 'pi', 'e',
+    ]
+    safe_np = type('np', (), {name: getattr(np, name) for name in _SAFE_NUMPY_NAMES})()
+    namespace['np'] = safe_np
+
+    try:
+        result_array = eval(expression, {"__builtins__": {}}, namespace)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Expression error: {str(e)}")
+
+    # Create a pivot table from the result
+    first_key = list(results.keys())[0]
+    template = results[first_key]
+    result_pivot = pd.DataFrame(result_array, index=template.index, columns=template.columns)
+
+    # Store in map results
+    param_name = body.name or f"custom_{len(results)}"
+    session.map_results[param_name] = result_pivot
+
+    # Return as heatmap data
+    z_data = []
+    for _, row in result_pivot.iterrows():
+        z_row = [float(val) if pd.notna(val) else None for val in row]
+        z_data.append(z_row)
+
+    return {
+        "parameter": param_name,
+        "x": [float(x) for x in template.columns.tolist()],
+        "y": [float(y) for y in template.index.tolist()],
+        "z": z_data,
+    }
+
+
+@router.post("/refit-point")
+async def refit_single_point(request: Request, body: RefitPointRequest):
+    """Re-fit a single spectrum in the map."""
+    session = request.state.session
+
+    if session.data is None:
+        raise HTTPException(status_code=400, detail="No data loaded")
+
+    point_data = get_spectrum_from_point(session.data, body.x, body.y)
+    if point_data.empty:
+        raise HTTPException(status_code=404, detail=f"No data at ({body.x}, {body.y})")
+
+    raman_shift = point_data['Raman_shift'].values
+    intensity = point_data['Intensity'].values
+
+    # Apply background subtraction
+    if session.background_subtracted:
+        bg_params = {k: v for k, v in session.background_params.items() if k != 'method'}
+        method = session.background_params.get('method', 'polynomial')
+        excluded = session.excluded_regions if session.excluded_regions else None
+        _, intensity = subtract_background(raman_shift, intensity, method=method,
+                                           exclude_regions=excluded, **bg_params)
+
+    # Apply crop
+    if session.crop_min is not None and session.crop_max is not None:
+        mask = (raman_shift >= session.crop_min) & (raman_shift <= session.crop_max)
+        raman_shift = raman_shift[mask]
+        intensity = intensity[mask]
+
+    raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+
+    initial_params = np.array(body.initial_params) if body.initial_params else session.fit_params
+
+    use_lmfit = body.method.value == 'lmfit' and LMFIT_AVAILABLE
+
+    rigid = body.rigid_constraints if body.use_rigid_constraints else None
+
+    try:
+        if use_lmfit:
+            popt, fit_info = robust_multi_peak_fit_lmfit(
+                raman_shift, intensity,
+                initial_params=initial_params,
+                num_peaks=body.num_peaks,
+                use_rigid_constraints=body.use_rigid_constraints,
+                rigid_constraints=rigid,
+            )
+        else:
+            popt, fit_info = fit_multi_peaks(
+                raman_shift, intensity,
+                initial_params=initial_params,
+                num_peaks=body.num_peaks,
+                use_rigid_constraints=body.use_rigid_constraints,
+                rigid_constraints=rigid,
+            )
+
+        fitted = multi_lorentzian(raman_shift, *popt)
+
+        # Update map results for this point if available (tolerance lookup)
+        if session.map_results:
+            # Save original values BEFORE overwriting (only on first refit)
+            point_key = f"{body.x},{body.y}"
+            if point_key not in session.refitted_points:
+                orig = {}
+                for j in range(body.num_peaks):
+                    orig[f"peak{j + 1}_amp"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_amp"), body.x, body.y)
+                    orig[f"peak{j + 1}_pos"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_pos"), body.x, body.y)
+                    orig[f"peak{j + 1}_fwhm"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_fwhm"), body.x, body.y)
+                orig["r_squared"] = _lookup_pivot(session.map_results.get("r_squared"), body.x, body.y)
+                orig["refit_count"] = 0
+                session.refitted_points[point_key] = orig
+            session.refitted_points[point_key]["refit_count"] = session.refitted_points[point_key].get("refit_count", 0) + 1
+
+            for j in range(body.num_peaks):
+                key_pos = f'peak{j + 1}_pos'
+                key_amp = f'peak{j + 1}_amp'
+                key_fwhm = f'peak{j + 1}_fwhm'
+                if key_pos in session.map_results:
+                    pivot = session.map_results[key_pos]
+                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                    pivot.iloc[yi, xi] = float(popt[j * 4 + 1])
+                if key_amp in session.map_results:
+                    pivot = session.map_results[key_amp]
+                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                    pivot.iloc[yi, xi] = float(popt[j * 4])
+                if key_fwhm in session.map_results:
+                    pivot = session.map_results[key_fwhm]
+                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                    pivot.iloc[yi, xi] = float(2 * abs(popt[j * 4 + 2]))
+            if "r_squared" in session.map_results and fit_info.get("r_squared") is not None:
+                pivot = session.map_results["r_squared"]
+                yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                pivot.iloc[yi, xi] = float(fit_info["r_squared"])
+            # Store full popt so the real fit can be displayed later
+            if "popt_json" in session.map_results:
+                pivot = session.map_results["popt_json"]
+                yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                pivot.iloc[yi, xi] = ",".join(str(float(v)) for v in popt)
+            session.map_results_version += 1
+
+        peaks_info = []
+        for i in range(body.num_peaks):
+            peaks_info.append({
+                'index': i + 1,
+                'amplitude': float(popt[i * 4]),
+                'position': float(popt[i * 4 + 1]),
+                'sigma': float(popt[i * 4 + 2]),
+                'fwhm': float(2 * abs(popt[i * 4 + 2])),
+            })
+
+        return {
+            "success": True,
+            "popt": popt.tolist(),
+            "peaks": peaks_info,
+            "r_squared": fit_info.get('r_squared'),
+            "raman_shift": raman_shift.tolist(),
+            "intensity": intensity.tolist(),
+            "fitted": fitted.tolist(),
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

@@ -1,0 +1,106 @@
+import { useState, useRef } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Eye, MapPin, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { NumberInput } from "@/components/common/NumberInput";
+import { PlotlyChart } from "@/components/charts/PlotlyChart";
+import { getSpectrumPlot } from "@/api/visualization";
+import { setSample } from "@/api/data";
+import { useAppStore } from "@/store/appStore";
+import type { PlotlyJSON } from "@/types/api";
+
+export function QuickSpectrumViewer() {
+  const sampleCoords = useAppStore((s) => s.sampleCoords);
+  const setSampleCoords = useAppStore((s) => s.setSampleCoords);
+  const [x, setX] = useState<number>(sampleCoords?.[0] ?? 0);
+  const [y, setY] = useState<number>(sampleCoords?.[1] ?? 0);
+  const [expanded, setExpanded] = useState(false);
+  const [previewPlot, setPreviewPlot] = useState<PlotlyJSON | null>(null);
+  const qc = useQueryClient();
+  const anchorRef = useRef<HTMLDivElement>(null);
+
+  const showMut = useMutation({
+    mutationFn: () => getSpectrumPlot({ x, y, show_processed: true }),
+    onSuccess: (data) => {
+      setPreviewPlot(data);
+      setExpanded(true);
+    },
+  });
+
+  const sampleMut = useMutation({
+    mutationFn: () => setSample(x, y),
+    onSuccess: () => {
+      setSampleCoords([x, y]);
+      qc.invalidateQueries({ queryKey: ["data"] });
+      qc.invalidateQueries({ queryKey: ["viz", "spectrum-plot"] });
+    },
+  });
+
+  return (
+    <div className="space-y-2">
+      <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+        <MapPin className="h-3 w-3" />
+        Quick viewer
+      </h4>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <Label htmlFor="qv-x" className="text-xs">X</Label>
+          <NumberInput id="qv-x" value={x} onChange={setX} step={0.1} precision={1} className="h-8 text-xs" />
+        </div>
+        <div>
+          <Label htmlFor="qv-y" className="text-xs">Y</Label>
+          <NumberInput id="qv-y" value={y} onChange={setY} step={0.1} precision={1} className="h-8 text-xs" />
+        </div>
+      </div>
+      <div className="flex gap-1.5" ref={anchorRef}>
+        <Button
+          size="sm"
+          variant="outline"
+          className="flex-1 h-7 text-xs"
+          onClick={() => {
+            if (expanded) setExpanded(false);
+            else showMut.mutate();
+          }}
+          disabled={showMut.isPending}
+        >
+          <Eye className="h-3 w-3 mr-1" /> {expanded ? "Hide" : "Show"}
+        </Button>
+        <Button
+          size="sm"
+          className="flex-1 h-7 text-xs"
+          onClick={() => sampleMut.mutate()}
+          disabled={sampleMut.isPending}
+        >
+          Use as sample
+        </Button>
+      </div>
+
+      {/* Floating popover — escapes sidebar, appears to the right */}
+      {expanded && previewPlot && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setExpanded(false)} />
+          <div
+            className="fixed z-50 w-[420px] rounded-xl border bg-background shadow-2xl animate-zoom-in"
+            style={{
+              bottom: 16,
+              left: (anchorRef.current?.getBoundingClientRect().right ?? 270) + 8,
+            }}
+          >
+            <div className="flex items-center justify-between px-3 py-2 border-b">
+              <span className="text-sm font-medium">
+                Spectrum at ({x.toFixed(1)}, {y.toFixed(1)})
+              </span>
+              <button onClick={() => setExpanded(false)} className="rounded-md p-1 hover:bg-muted transition-colors">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-2">
+              <PlotlyChart figure={previewPlot} height={250} />
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

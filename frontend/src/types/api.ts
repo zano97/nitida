@@ -1,0 +1,256 @@
+// Type definitions mirroring backend/models/schemas.py
+
+export type BackgroundMethod = "polynomial" | "arPLS" | "rolling_ball" | "rubberband" | "SNIP" | "None";
+export type FitMethod = "lmfit" | "curve_fit";
+export type DataFormat = "Standard" | "Leuven";
+export type ExportFormat = "csv" | "excel" | "json";
+export type FigureFormat = "png" | "svg" | "html";
+
+export interface BackgroundParams {
+  method: BackgroundMethod;
+  degree: number;
+  lambda_val: number;
+  ratio: number;
+  iterations: number;
+  window_size: number;
+  num_points: number;
+  smoothing: boolean;
+  non_negative: boolean;
+}
+
+export const DEFAULT_BG_PARAMS: BackgroundParams = {
+  method: "None",
+  degree: 3,
+  lambda_val: 1000,
+  ratio: 0.001,
+  iterations: 10,
+  window_size: 50,
+  num_points: 100,
+  smoothing: true,
+  non_negative: true,
+};
+
+export interface DataInfoResponse {
+  loaded: boolean;
+  num_points?: number;
+  num_spectra?: number;
+  x_range?: [number, number];
+  y_range?: [number, number];
+  shift_range?: [number, number];
+  data_format?: string;
+  sample_coords?: [number, number] | null;
+  background_subtracted?: boolean;
+  has_crop?: boolean;
+  has_fit?: boolean;
+  has_map_results?: boolean;
+}
+
+export interface SpectrumResponse {
+  raman_shift: number[];
+  intensity: number[];
+  x: number;
+  y: number;
+}
+
+export interface PeakInfo {
+  position: number;
+  height?: number;
+  width?: number;
+  assignment?: string;
+}
+
+export interface PeakDetectionRequest {
+  prominence: number;
+  width: number;
+  adaptive: boolean;
+  snr_threshold: number;
+}
+
+export interface DetectedPeak {
+  position: number;
+  height: number;
+  width: number;
+  prominence: number;
+  snr?: number;
+}
+
+export interface FitRequest {
+  num_peaks: number;
+  method: FitMethod;
+  initial_params?: number[];
+  peaks?: PeakInfo[];
+  use_rigid_constraints?: boolean;
+  rigid_constraints?: Record<string, unknown>;
+  max_iterations?: number;
+}
+
+export interface FitResultResponse {
+  success: boolean;
+  popt: number[];
+  num_peaks: number;
+  r_squared?: number;
+  redchi?: number;
+  peaks: Array<{
+    amplitude: number;
+    position: number;
+    sigma?: number;
+    fwhm: number;
+    assignment?: string;
+  }>;
+  stats?: Record<string, number>;
+  raman_shift: number[];
+  intensity: number[];
+  fitted: number[];
+  components: number[][];
+  residuals: number[];
+  message?: string;
+}
+
+export interface MapAnalysisRequest {
+  num_peaks: number;
+  method: FitMethod;
+  initial_params?: number[];
+  use_reference_point?: boolean;
+  background_params?: BackgroundParams;
+  excluded_regions?: [number, number][];
+  crop_min?: number;
+  crop_max?: number;
+  use_rigid_constraints?: boolean;
+  rigid_constraints?: Record<string, unknown>;
+}
+
+export interface MapStatusResponse {
+  status: "running" | "completed" | "error" | "idle";
+  progress: number;
+  message?: string;
+}
+
+export interface MapResultsResponse {
+  available_parameters: string[];
+  num_points: number;
+  x_values: number[];
+  y_values: number[];
+}
+
+export interface FontSizes {
+  title: number;
+  axes: number;
+  ticks: number;
+  legend: number;
+  colorbar: number;
+}
+
+export const DEFAULT_FONTS: FontSizes = {
+  title: 20,
+  axes: 16,
+  ticks: 12,
+  legend: 14,
+  colorbar: 14,
+};
+
+export interface HeatmapPlotRequest {
+  parameter: string;
+  colorscale: string;
+  min_val?: number;
+  max_val?: number;
+  interpolation: "None" | "Smooth (Bicubic)" | "Smooth (Gaussian)";
+  title?: string;
+  x_label?: string;
+  y_label?: string;
+  colorbar_label?: string;
+  fonts?: FontSizes;
+  show_grid: boolean;
+  show_values: boolean;
+  high_res: boolean;
+  free_zoom: boolean;
+}
+
+export interface Surface3DPlotRequest {
+  parameter: string;
+  colorscale: string;
+  camera_preset: string;
+  camera_eye?: { x: number; y: number; z: number };
+  show_contours: boolean;
+  opacity: number;
+  title?: string;
+  x_label?: string;
+  y_label?: string;
+  z_label?: string;
+  fonts?: FontSizes;
+  downsample: boolean;
+  max_points: number;
+  cmin?: number;
+  cmax?: number;
+  x_range?: [number, number];
+  y_range?: [number, number];
+  z_range?: [number, number];
+}
+
+export interface ProfileCutPlotRequest {
+  parameter: string;
+  points: [number, number][];
+  num_samples: number;
+  title?: string;
+  x_label?: string;
+  y_label?: string;
+}
+
+export interface CustomParameterRequest {
+  expression: string;
+  name?: string;
+}
+
+export interface RefitPointRequest {
+  x: number;
+  y: number;
+  num_peaks: number;
+  method: FitMethod;
+  initial_params?: number[];
+  use_rigid_constraints?: boolean;
+  rigid_constraints?: Record<string, unknown>;
+}
+
+export interface AIKeysRequest {
+  claude_api_key: string;
+  brave_api_key?: string;
+}
+
+export interface AIKeysStatusResponse {
+  claude_set: boolean;
+  brave_set: boolean;
+  ai_available: boolean;
+}
+
+export interface AISearchRequest {
+  material_name: string;
+  claude_api_key?: string;
+  brave_api_key?: string;
+}
+
+export interface AIResultResponse {
+  analysis?: string;
+  peaks: PeakInfo[];
+  publications: Array<Record<string, unknown>>;
+  success: boolean;
+  message?: string;
+}
+
+export interface SystemStatusResponse {
+  lmfit_available: boolean;
+  ai_available: boolean;
+  cpu_cores: number;
+  session_id: string;
+}
+
+export interface SettingsResponse {
+  success: boolean;
+  message: string;
+  settings?: Record<string, unknown>;
+}
+
+export interface PlotlyJSON {
+  data: unknown[];
+  layout: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  metrics?: Record<string, number>;
+}

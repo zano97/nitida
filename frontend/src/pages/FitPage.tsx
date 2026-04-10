@@ -1,0 +1,1090 @@
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Activity, Play, Download, CheckCircle2, AlertTriangle, Scale, Tag, Star, Loader2 } from "lucide-react";
+
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Section } from "@/components/common/Section";
+import { NumberInput } from "@/components/common/NumberInput";
+import { SliderWithValue } from "@/components/common/SliderWithValue";
+import { PlotlyChart } from "@/components/charts/PlotlyChart";
+import { EmptyState } from "@/components/common/EmptyState";
+
+import { useAppStore, type ManualPeak, type PeakSelectionMode } from "@/store/appStore";
+import { getDataInfo } from "@/api/data";
+import { getSystemStatus } from "@/api/system";
+import { getPresets, loadPreset, applySettings } from "@/api/settings";
+import { detectPeaks, runFit, getFitResults, compareFits } from "@/api/fitting";
+import { getFitPlot, getSpectrumPlot, exportFigure } from "@/api/visualization";
+import type { FitMethod, FontSizes, DetectedPeak, PlotlyJSON } from "@/types/api";
+import { toast } from "sonner";
+
+export function FitPage() {
+  const qc = useQueryClient();
+  const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo });
+  const { data: status } = useQuery({ queryKey: ["system", "status"], queryFn: getSystemStatus });
+
+  const fitMethod = useAppStore((s) => s.fitMethod);
+  const setFitMethod = useAppStore((s) => s.setFitMethod);
+  const numPeaks = useAppStore((s) => s.numPeaks);
+  const setNumPeaks = useAppStore((s) => s.setNumPeaks);
+  const mode = useAppStore((s) => s.peakSelectionMode);
+  const setMode = useAppStore((s) => s.setPeakSelectionMode);
+  const peakSensitivity = useAppStore((s) => s.peakSensitivity);
+  const setPeakSensitivity = useAppStore((s) => s.setPeakSensitivity);
+  const minPeakWidth = useAppStore((s) => s.minPeakWidth);
+  const setMinPeakWidth = useAppStore((s) => s.setMinPeakWidth);
+  const manualPeaks = useAppStore((s) => s.manualPeaks);
+  const setManualPeaks = useAppStore((s) => s.setManualPeaks);
+  const useRigid = useAppStore((s) => s.useRigidConstraints);
+  const setUseRigid = useAppStore((s) => s.setUseRigidConstraints);
+  const rigidConstraints = useAppStore((s) => s.rigidConstraints);
+  const setRigidConstraints = useAppStore((s) => s.setRigidConstraints);
+  const literaturePeaks = useAppStore((s) => s.literaturePeaks);
+  const pubLabels = useAppStore((s) => s.publicationLabels);
+  const setPubLabels = useAppStore((s) => s.setPublicationLabels);
+  const pubFonts = useAppStore((s) => s.publicationFonts);
+  const setPubFonts = useAppStore((s) => s.setPublicationFonts);
+  const pubColors = useAppStore((s) => s.publicationColors);
+  const setPubColors = useAppStore((s) => s.setPublicationColors);
+  const pubLegends = useAppStore((s) => s.publicationLegends);
+  const setPubLegends = useAppStore((s) => s.setPublicationLegends);
+  const peakAssignments = useAppStore((s) => s.peakAssignments);
+  const setPeakAssignment = useAppStore((s) => s.setPeakAssignment);
+  const [comparison, setComparison] = useState<any>(null);
+  const [detectedPeaks, setDetectedPeaks] = useState<DetectedPeak[]>([]);
+  const [selectedPeakIndices, setSelectedPeakIndices] = useState<Set<number>>(new Set());
+
+  const lmfitAvailable = status?.lmfit_available ?? true;
+
+  useEffect(() => {
+    if (!lmfitAvailable && fitMethod === "lmfit") setFitMethod("curve_fit");
+  }, [lmfitAvailable, fitMethod, setFitMethod]);
+
+  // Sync manual peaks array size to numPeaks
+  useEffect(() => {
+    if (mode === "manual") {
+      const maxShift = info?.shift_range?.[1] ?? 2000;
+      const minShift = info?.shift_range?.[0] ?? 100;
+      if (manualPeaks.length !== numPeaks) {
+        const next: ManualPeak[] = [];
+        for (let i = 0; i < numPeaks; i++) {
+          next.push(
+            manualPeaks[i] ?? {
+              amplitude: 1000,
+              position: minShift + ((i + 1) * (maxShift - minShift)) / (numPeaks + 1),
+              width: 5,
+            },
+          );
+        }
+        setManualPeaks(next);
+      }
+    }
+  }, [numPeaks, mode, manualPeaks, setManualPeaks, info]);
+
+  // Auto peak detection
+  const detectMut = useMutation({
+    mutationFn: () =>
+      detectPeaks({
+        prominence: peakSensitivity,
+        width: minPeakWidth,
+        adaptive: true,
+        snr_threshold: 3.0,
+      }),
+    onSuccess: (r) => {
+      setDetectedPeaks(r.peaks);
+      setSelectedPeakIndices(new Set(r.peaks.map((_, i) => i)));
+    },
+  });
+
+  // Fit
+  const fitMut = useMutation({
+    mutationFn: () => {
+      const initial_params =
+        mode === "manual"
+          ? [
+              ...manualPeaks.flatMap((p) => [p.amplitude, p.position, p.width, 0]),
+              0,
+            ]
+          : undefined;
+      const peaks =
+        mode === "literature"
+          ? literaturePeaks.map((p) => ({ position: p.position, assignment: p.assignment }))
+          : undefined;
+      return runFit({
+        num_peaks: numPeaks,
+        method: fitMethod,
+        initial_params,
+        peaks,
+        use_rigid_constraints: useRigid,
+        rigid_constraints: useRigid ? rigidConstraintsPayload(rigidConstraints) : undefined,
+        max_iterations: 5,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["fitting", "results"] });
+      qc.invalidateQueries({ queryKey: ["viz", "fit-plot"] });
+      qc.invalidateQueries({ queryKey: ["data", "info"] });
+    },
+  });
+
+  // Fit selected detected peaks directly
+  const fitSelectedMut = useMutation({
+    mutationFn: () => {
+      const selected = detectedPeaks.filter((_, i) => selectedPeakIndices.has(i));
+      if (selected.length === 0) throw new Error("Select at least one peak");
+      return runFit({
+        num_peaks: selected.length,
+        method: fitMethod,
+        initial_params: [
+          ...selected.flatMap((p) => [p.height, p.position, p.width, 0]),
+          0,
+        ],
+        use_rigid_constraints: false,
+        max_iterations: 5,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["fitting", "results"] });
+      qc.invalidateQueries({ queryKey: ["viz", "fit-plot"] });
+      qc.invalidateQueries({ queryKey: ["data", "info"] });
+    },
+  });
+
+  const { data: fitResults } = useQuery({
+    queryKey: ["fitting", "results"],
+    queryFn: getFitResults,
+    enabled: !!info?.loaded,
+  });
+
+  // Fetch raw fit plot once after fit — cosmetic changes applied client-side
+  const { data: rawFitPlot } = useQuery({
+    queryKey: ["viz", "fit-plot"],
+    queryFn: () =>
+      getFitPlot({
+        show_components: true,
+        show_residuals: true,
+      }),
+    enabled: !!fitResults?.success,
+  });
+
+  // Apply all cosmetic customizations client-side (instant updates, no network)
+  const fitPlot = useMemo(() => {
+    if (!rawFitPlot) return undefined;
+    const fig = structuredClone(rawFitPlot) as any;
+
+    // Title & labels
+    if (pubLabels.title) {
+      fig.layout.title = { ...(fig.layout.title ?? {}), text: pubLabels.title };
+    }
+    if (pubLabels.xLabel) {
+      fig.layout.xaxis = {
+        ...(fig.layout.xaxis ?? {}),
+        title: { ...(fig.layout.xaxis?.title ?? {}), text: pubLabels.xLabel },
+      };
+    }
+    if (pubLabels.yLabel) {
+      fig.layout.yaxis = {
+        ...(fig.layout.yaxis ?? {}),
+        title: { ...(fig.layout.yaxis?.title ?? {}), text: pubLabels.yLabel },
+      };
+    }
+
+    // Fonts
+    if (fig.layout.title) {
+      fig.layout.title.font = { ...(fig.layout.title.font ?? {}), size: pubFonts.title };
+    }
+    if (fig.layout.xaxis?.title) {
+      fig.layout.xaxis.title.font = { ...(fig.layout.xaxis.title.font ?? {}), size: pubFonts.axes };
+    }
+    if (fig.layout.yaxis?.title) {
+      fig.layout.yaxis.title.font = { ...(fig.layout.yaxis.title.font ?? {}), size: pubFonts.axes };
+    }
+    if (fig.layout.xaxis) {
+      fig.layout.xaxis.tickfont = { ...(fig.layout.xaxis.tickfont ?? {}), size: pubFonts.ticks };
+    }
+    if (fig.layout.yaxis) {
+      fig.layout.yaxis.tickfont = { ...(fig.layout.yaxis.tickfont ?? {}), size: pubFonts.ticks };
+    }
+    if (fig.layout.legend) {
+      fig.layout.legend.font = { ...(fig.layout.legend.font ?? {}), size: pubFonts.legend };
+    }
+
+    // Colors & legend names — applied to traces by their original name
+    for (const trace of fig.data ?? []) {
+      if (trace.name === "Data") {
+        if (pubColors.data) {
+          trace.marker = { ...(trace.marker ?? {}), color: pubColors.data };
+        }
+        if (pubLegends.data) trace.name = pubLegends.data;
+      }
+      if (trace.name === "Total Fit") {
+        if (pubColors.fit) {
+          trace.line = { ...(trace.line ?? {}), color: pubColors.fit };
+        }
+        if (pubLegends.fit) trace.name = pubLegends.fit;
+      }
+      if (trace.name === "Background") {
+        if (pubLegends.background) trace.name = pubLegends.background;
+      }
+      // Peak assignments — update trace names
+      const peakMatch = trace.name?.match(/^Peak (\d+)$/);
+      if (peakMatch) {
+        const idx = parseInt(peakMatch[1], 10) - 1;
+        if (peakAssignments[idx]) trace.name = peakAssignments[idx];
+      }
+    }
+
+    // Update annotation texts with peak assignments
+    for (const ann of fig.layout?.annotations ?? []) {
+      if (typeof ann.text !== "string") continue;
+      const annMatch = ann.text.match(/^Peak (\d+)<br>/);
+      if (annMatch) {
+        const idx = parseInt(annMatch[1], 10) - 1;
+        if (peakAssignments[idx]) {
+          ann.text = ann.text.replace(/^Peak \d+/, peakAssignments[idx]);
+        }
+      }
+    }
+
+    return fig;
+  }, [rawFitPlot, pubLabels, pubFonts, pubColors, pubLegends, peakAssignments]);
+
+  // Spectrum preview (shown before fitting)
+  const { data: previewPlot } = useQuery({
+    queryKey: ["viz", "spectrum-plot", "fit-preview"],
+    queryFn: () => getSpectrumPlot({ show_processed: true }),
+    enabled: !!info?.loaded,
+  });
+
+  // Augment spectrum plot with detected peak markers
+  const augmentedPreview = useMemo(() => {
+    if (!previewPlot) return undefined;
+    if (detectedPeaks.length === 0) return previewPlot;
+
+    const fig = structuredClone(previewPlot) as PlotlyJSON & { data: unknown[] };
+
+    // Unselected peaks — dimmed open diamonds
+    const unselected = detectedPeaks.filter((_, i) => !selectedPeakIndices.has(i));
+    if (unselected.length > 0) {
+      fig.data.push({
+        type: "scatter",
+        mode: "markers",
+        x: unselected.map((p) => p.position),
+        y: unselected.map((p) => p.height),
+        marker: {
+          symbol: "diamond-open",
+          size: 9,
+          color: "#9ca3af",
+          line: { width: 1.5, color: "#6b7280" },
+        },
+        name: "Unselected",
+        showlegend: false,
+      });
+    }
+
+    // Selected peaks — filled stars
+    const selected = detectedPeaks.filter((_, i) => selectedPeakIndices.has(i));
+    if (selected.length > 0) {
+      fig.data.push({
+        type: "scatter",
+        mode: "markers",
+        x: selected.map((p) => p.position),
+        y: selected.map((p) => p.height),
+        marker: {
+          symbol: "star",
+          size: 14,
+          color: "#f59e0b",
+          line: { width: 1, color: "#92400e" },
+        },
+        name: `Selected (${selected.length})`,
+        showlegend: true,
+      });
+    }
+
+    return fig;
+  }, [previewPlot, detectedPeaks, selectedPeakIndices]);
+
+  // Compare methods (runs both lmfit and curve_fit side-by-side)
+  const compareMut = useMutation({
+    mutationFn: () =>
+      compareFits({
+        num_peaks: numPeaks,
+        method: fitMethod,
+        max_iterations: 5,
+      }),
+    onSuccess: (r) => {
+      setComparison(r);
+    },
+  });
+
+  // Presets
+  const { data: presets } = useQuery({ queryKey: ["settings", "presets"], queryFn: getPresets });
+  const loadPresetMut = useMutation({
+    mutationFn: (name: string) => loadPreset(name),
+    onSuccess: async () => {
+      await applySettings();
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["data"] });
+    },
+  });
+
+  // Export
+  const exportMut = useMutation({
+    mutationFn: async ({ format }: { format: "png" | "svg" | "html" }) => {
+      const { blob, filename } = await exportFigure("fit", format, {
+        title: pubLabels.title,
+        x_label: pubLabels.xLabel,
+        y_label: pubLabels.yLabel,
+        fonts: pubFonts,
+        data_color: pubColors.data,
+        fit_color: pubColors.fit,
+        show_components: true,
+        show_residuals: true,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+
+  if (!info?.loaded) {
+    return (
+      <EmptyState
+        icon={Activity}
+        title="Load a dataset first"
+        description="Peak fitting requires data. Go back to the Data tab to upload a file."
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <Section
+        title="Peak fitting"
+        description="Fit Lorentzian peaks to the current sample spectrum. Use lmfit for robust convergence or curve_fit for speed."
+      >
+        <div className="grid gap-6 lg:grid-cols-[400px_1fr]">
+          <div className="space-y-4">
+            {/* Method */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Fitting method</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <RadioGroup
+                  value={fitMethod}
+                  onValueChange={(v) => setFitMethod(v as FitMethod)}
+                  className="space-y-2"
+                >
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="lmfit" id="m-lmfit" disabled={!lmfitAvailable} />
+                    <Label htmlFor="m-lmfit" className="font-normal">
+                      Enhanced (lmfit) {!lmfitAvailable && <span className="text-xs text-muted-foreground">— not installed</span>}
+                    </Label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="curve_fit" id="m-curve" />
+                    <Label htmlFor="m-curve" className="font-normal">
+                      Standard (scipy curve_fit)
+                    </Label>
+                  </div>
+                </RadioGroup>
+              </CardContent>
+            </Card>
+
+            {/* Mode */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Peak selection</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <RadioGroup
+                  value={mode}
+                  onValueChange={(v) => setMode(v as PeakSelectionMode)}
+                  className="space-y-2"
+                >
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="auto" id="s-auto" />
+                    <Label htmlFor="s-auto" className="font-normal">Auto-detect from spectrum</Label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <RadioGroupItem value="manual" id="s-manual" />
+                    <Label htmlFor="s-manual" className="font-normal">Manual input</Label>
+                  </div>
+                  {literaturePeaks.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <RadioGroupItem value="literature" id="s-lit" />
+                      <Label htmlFor="s-lit" className="font-normal">Literature ({literaturePeaks.length})</Label>
+                    </div>
+                  )}
+                </RadioGroup>
+
+                <div>
+                  <Label className="text-xs">Number of peaks</Label>
+                  <NumberInput value={numPeaks} onChange={setNumPeaks} min={1} max={10} step={1} />
+                </div>
+
+                {mode === "auto" && (
+                  <>
+                    <SliderWithValue
+                      label="Detection sensitivity (prominence)"
+                      value={peakSensitivity}
+                      onChange={setPeakSensitivity}
+                      min={0.01}
+                      max={1.0}
+                      step={0.01}
+                      precision={2}
+                    />
+                    <div>
+                      <Label className="text-xs">Min peak width (cm⁻¹)</Label>
+                      <NumberInput
+                        value={minPeakWidth}
+                        onChange={setMinPeakWidth}
+                        min={1}
+                        max={50}
+                        step={0.5}
+                        precision={1}
+                      />
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="w-full"
+                      onClick={() => detectMut.mutate()}
+                      disabled={detectMut.isPending}
+                    >
+                      {detectMut.isPending ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Detecting…</> : "Detect peaks"}
+                    </Button>
+                  </>
+                )}
+
+                {mode === "manual" && (
+                  <div className="space-y-2 border-t pt-3">
+                    {manualPeaks.map((p, i) => (
+                      <ManualPeakRow
+                        key={i}
+                        index={i}
+                        peak={p}
+                        onChange={(next) => {
+                          const cp = [...manualPeaks];
+                          cp[i] = next;
+                          setManualPeaks(cp);
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Rigid constraints */}
+            <Card>
+              <CardHeader className="pb-3">
+                <div className="flex items-center justify-between">
+                  <CardTitle className="text-base">Rigid constraints</CardTitle>
+                  <Checkbox checked={useRigid} onCheckedChange={(v) => setUseRigid(v === true)} />
+                </div>
+                <CardDescription>
+                  Enforce bounds on amplitude, position, and width for each peak.
+                </CardDescription>
+              </CardHeader>
+              {useRigid && mode === "manual" && (
+                <CardContent className="space-y-3">
+                  {manualPeaks.map((p, i) => {
+                    const rc = rigidConstraints[i] ?? {
+                      amplitude: [0, p.amplitude * 1.5],
+                      position: [p.position - 10, p.position + 10],
+                      width: [p.width * 0.5, p.width * 2],
+                    };
+                    return (
+                      <details
+                        key={i}
+                        className="rounded-md border bg-muted/20 p-3 text-sm [&[open]>summary]:mb-3"
+                      >
+                        <summary className="cursor-pointer font-medium">Peak {i + 1}</summary>
+                        <div className="grid grid-cols-2 gap-2">
+                          <LabeledRange
+                            label="Amp"
+                            value={rc.amplitude}
+                            onChange={(v) =>
+                              setRigidConstraints({ ...rigidConstraints, [i]: { ...rc, amplitude: v } })
+                            }
+                          />
+                          <LabeledRange
+                            label="Pos"
+                            value={rc.position}
+                            onChange={(v) =>
+                              setRigidConstraints({ ...rigidConstraints, [i]: { ...rc, position: v } })
+                            }
+                          />
+                          <LabeledRange
+                            label="Width"
+                            value={rc.width}
+                            onChange={(v) =>
+                              setRigidConstraints({ ...rigidConstraints, [i]: { ...rc, width: v } })
+                            }
+                          />
+                        </div>
+                      </details>
+                    );
+                  })}
+                </CardContent>
+              )}
+            </Card>
+
+            {/* Presets */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Material presets</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <Select
+                  onValueChange={(v) => loadPresetMut.mutate(v)}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select a preset…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {presets &&
+                      Object.keys(presets.presets).map((name) => (
+                        <SelectItem key={name} value={name}>
+                          {name}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </CardContent>
+            </Card>
+
+            <Button size="lg" className="w-full" onClick={() => fitMut.mutate()} disabled={fitMut.isPending}>
+              {fitMut.isPending ? (
+                <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Fitting…</>
+              ) : (
+                <><Play className="mr-2 h-4 w-4" /> Fit peaks</>
+              )}
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              className="w-full"
+              onClick={() => compareMut.mutate()}
+              disabled={compareMut.isPending}
+            >
+              <Scale className="mr-2 h-3.5 w-3.5" />
+              {compareMut.isPending ? "Comparing…" : "Compare lmfit vs curve_fit"}
+            </Button>
+          </div>
+
+          <div className="space-y-4">
+            {comparison && (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Scale className="h-4 w-4" /> Method comparison
+                  </CardTitle>
+                  <CardDescription>
+                    Side-by-side results from <code>curve_fit</code> (3-tier multi-start) and{" "}
+                    <code>lmfit</code> (5 algorithms). Pick the winner and click "Fit peaks" again
+                    to make it the active result.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {["curve_fit", "lmfit"].map((key) => {
+                      const m = (comparison as any)[key];
+                      if (!m) return null;
+                      return (
+                        <div
+                          key={key}
+                          className="rounded-md border bg-muted/20 p-3 text-sm"
+                        >
+                          <p className="mb-1 text-xs uppercase text-muted-foreground">{key}</p>
+                          <div className="font-mono text-xs space-y-0.5">
+                            <div>R² = {m.r_squared?.toFixed(4) ?? "—"}</div>
+                            <div>RMSE = {m.rmse?.toFixed(3) ?? "—"}</div>
+                            <div>time = {m.time?.toFixed(2) ?? "—"} s</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+            {fitResults?.success ? (
+              <>
+                <Card>
+                  <CardHeader>
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <CheckCircle2 className="h-4 w-4 text-green-500" />
+                        Fit results
+                      </CardTitle>
+                      <div className="flex gap-4 text-sm">
+                        <span className="font-mono">R² = {fitResults.r_squared?.toFixed(4) ?? "—"}</span>
+                        {fitResults.redchi && (
+                          <span className="font-mono text-muted-foreground">
+                            χ² = {fitResults.redchi.toFixed(3)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent>
+                    {fitResults.peaks.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="border-b text-xs uppercase text-muted-foreground">
+                            <tr>
+                              <th className="pb-2 text-left">Peak</th>
+                              <th className="pb-2 text-right">Position (cm⁻¹)</th>
+                              <th className="pb-2 text-right">Amplitude</th>
+                              <th className="pb-2 text-right">FWHM (cm⁻¹)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="font-mono">
+                            {fitResults.peaks.map((pk, i) => (
+                              <tr key={i} className="border-b border-border/40">
+                                <td className="py-1.5 font-sans">{i + 1}</td>
+                                <td className="py-1.5 text-right">{pk.position.toFixed(2)}</td>
+                                <td className="py-1.5 text-right">{pk.amplitude.toFixed(2)}</td>
+                                <td className="py-1.5 text-right">{pk.fwhm.toFixed(2)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {fitResults.stats && (
+                      <details className="mt-3 rounded-md bg-muted/20 p-3 text-xs">
+                        <summary className="cursor-pointer">Fit statistics</summary>
+                        <div className="mt-2 grid grid-cols-2 gap-1 font-mono">
+                          {Object.entries(fitResults.stats).map(([k, v]) => (
+                            <div key={k}>
+                              <span className="text-muted-foreground">{k}: </span>
+                              <span>{typeof v === "number" ? v.toFixed(4) : String(v)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <Card>
+                  <CardHeader className="flex-row items-center justify-between">
+                    <div>
+                      <CardTitle className="text-base">Publication figure</CardTitle>
+                      <CardDescription>Customize labels, fonts and colors then export.</CardDescription>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <Button size="sm" variant="outline" onClick={() => exportMut.mutate({ format: "png" })}>
+                        <Download className="h-3.5 w-3.5 mr-1" /> PNG
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => exportMut.mutate({ format: "svg" })}>
+                        SVG
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => exportMut.mutate({ format: "html" })}>
+                        HTML
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <Label className="text-xs">Title</Label>
+                        <Input value={pubLabels.title} onChange={(e) => setPubLabels({ title: e.target.value })} placeholder="e.g. $I_D/I_G$" />
+                      </div>
+                      <div>
+                        <Label className="text-xs">X label</Label>
+                        <Input value={pubLabels.xLabel} onChange={(e) => setPubLabels({ xLabel: e.target.value })} />
+                      </div>
+                      <div>
+                        <Label className="text-xs">Y label</Label>
+                        <Input value={pubLabels.yLabel} onChange={(e) => setPubLabels({ yLabel: e.target.value })} />
+                      </div>
+                    </div>
+                    <FontSlidersRow fonts={pubFonts} onChange={setPubFonts} />
+                    <div className="flex items-center gap-4">
+                      <div className="flex items-center gap-2">
+                        <Label className="text-xs">Data</Label>
+                        <input
+                          type="color"
+                          value={pubColors.data}
+                          onChange={(e) => setPubColors({ data: e.target.value })}
+                          className="h-7 w-10 rounded border cursor-pointer"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Label className="text-xs">Fit</Label>
+                        <input
+                          type="color"
+                          value={pubColors.fit}
+                          onChange={(e) => setPubColors({ fit: e.target.value })}
+                          className="h-7 w-10 rounded border cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Legend names */}
+                    <details className="rounded-md border bg-muted/10 p-3">
+                      <summary className="cursor-pointer text-sm font-medium">
+                        Legend names
+                      </summary>
+                      <div className="mt-3 grid grid-cols-2 gap-2">
+                        <div>
+                          <Label className="text-xs">Data trace</Label>
+                          <Input
+                            value={pubLegends.data}
+                            onChange={(e) => setPubLegends({ data: e.target.value })}
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Fit trace</Label>
+                          <Input
+                            value={pubLegends.fit}
+                            onChange={(e) => setPubLegends({ fit: e.target.value })}
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <Label className="text-xs">Background trace</Label>
+                          <Input
+                            value={pubLegends.background}
+                            onChange={(e) => setPubLegends({ background: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                    </details>
+
+                    {/* Peak assignments */}
+                    {fitResults?.peaks?.length > 0 && (
+                      <details className="rounded-md border bg-muted/10 p-3">
+                        <summary className="cursor-pointer text-sm font-medium flex items-center gap-2">
+                          <Tag className="h-3.5 w-3.5" />
+                          Peak assignments
+                        </summary>
+                        <div className="mt-3 space-y-2">
+                          {fitResults.peaks.map((pk, i) => (
+                            <div key={i} className="flex items-center gap-2">
+                              <Label className="w-28 text-xs">
+                                Peak {i + 1}
+                                <span className="text-muted-foreground">
+                                  {" "}
+                                  ({pk.position.toFixed(0)} cm⁻¹)
+                                </span>
+                              </Label>
+                              <Input
+                                value={peakAssignments[i] ?? ""}
+                                placeholder={`e.g. ${i === 0 ? "D band" : i === 1 ? "G band" : ""}`}
+                                onChange={(e) => setPeakAssignment(i, e.target.value)}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+
+                    <PlotlyChart figure={fitPlot} height={560} />
+                  </CardContent>
+                </Card>
+              </>
+            ) : (
+              <div className="space-y-4">
+                {augmentedPreview ? (
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Spectrum preview</CardTitle>
+                      <CardDescription>
+                        {mode === "manual"
+                          ? `Click on the spectrum to place peaks (${manualPeaks.length} of ${numPeaks})`
+                          : detectedPeaks.length > 0
+                            ? `${detectedPeaks.length} peaks detected. Select below to include in fit.`
+                            : "Configure parameters on the left and detect or place peaks."}
+                      </CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                      <PlotlyChart
+                        figure={(() => {
+                          if (mode !== "manual" || manualPeaks.length === 0) return augmentedPreview;
+                          const fig = structuredClone(augmentedPreview) as any;
+                          fig.data.push({
+                            type: "scatter", mode: "markers",
+                            x: manualPeaks.map((p) => p.position),
+                            y: manualPeaks.map((p) => p.amplitude),
+                            marker: { symbol: "diamond", size: 12, color: "#8b5cf6",
+                                      line: { width: 1.5, color: "#5b21b6" } },
+                            name: "Manual peaks",
+                            showlegend: true,
+                          });
+                          return fig;
+                        })()}
+                        height={440}
+                        onPointClick={mode === "manual" ? (pt) => {
+                          const idx = manualPeaks.findIndex(
+                            (p) => p.amplitude === 1000 && Math.abs(p.position - (info?.shift_range?.[0] ?? 100) - ((manualPeaks.indexOf(p) + 1) * ((info?.shift_range?.[1] ?? 2000) - (info?.shift_range?.[0] ?? 100)) / (numPeaks + 1))) < 1
+                          );
+                          const targetIdx = idx >= 0 ? idx : manualPeaks.length < numPeaks ? manualPeaks.length : manualPeaks.length - 1;
+                          const next = [...manualPeaks];
+                          next[targetIdx] = { amplitude: pt.y, position: pt.x, width: 5 };
+                          setManualPeaks(next);
+                        } : undefined}
+                      />
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <EmptyState
+                    icon={AlertTriangle}
+                    title="No fit yet"
+                    description="Configure parameters on the left and hit 'Fit peaks'."
+                  />
+                )}
+                {detectedPeaks.length > 0 && (
+                  <Card>
+                    <CardHeader>
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <CardTitle className="text-base">Detected peaks</CardTitle>
+                          <CardDescription>
+                            Select which peaks to include. Stars on the plot mark selected peaks.
+                          </CardDescription>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            if (selectedPeakIndices.size === detectedPeaks.length) {
+                              setSelectedPeakIndices(new Set());
+                            } else {
+                              setSelectedPeakIndices(new Set(detectedPeaks.map((_, i) => i)));
+                            }
+                          }}
+                        >
+                          {selectedPeakIndices.size === detectedPeaks.length
+                            ? "Deselect all"
+                            : "Select all"}
+                        </Button>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      <div className="space-y-1">
+                        {detectedPeaks.map((peak, i) => {
+                          const checked = selectedPeakIndices.has(i);
+                          return (
+                            <div
+                              key={i}
+                              className={`flex items-center justify-between rounded px-3 py-2 cursor-pointer transition-colors ${
+                                checked
+                                  ? "bg-amber-50 dark:bg-amber-900/20"
+                                  : "hover:bg-muted/50 opacity-60"
+                              }`}
+                              onClick={() => {
+                                const next = new Set(selectedPeakIndices);
+                                if (next.has(i)) next.delete(i);
+                                else next.add(i);
+                                setSelectedPeakIndices(next);
+                              }}
+                            >
+                              <div className="flex items-center gap-2">
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={() => {
+                                    const next = new Set(selectedPeakIndices);
+                                    if (next.has(i)) next.delete(i);
+                                    else next.add(i);
+                                    setSelectedPeakIndices(next);
+                                  }}
+                                />
+                                {checked && (
+                                  <Star className="h-3.5 w-3.5 text-amber-500 fill-amber-500" />
+                                )}
+                                <span className="font-mono text-sm">
+                                  {peak.position.toFixed(1)} cm⁻¹
+                                </span>
+                              </div>
+                              <span className="text-xs text-muted-foreground">
+                                h={peak.height.toFixed(0)} w={peak.width.toFixed(1)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex gap-2 pt-1">
+                        <Button
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => fitSelectedMut.mutate()}
+                          disabled={
+                            selectedPeakIndices.size === 0 ||
+                            fitSelectedMut.isPending
+                          }
+                        >
+                          <Play className="mr-1.5 h-3.5 w-3.5" />
+                          {fitSelectedMut.isPending
+                            ? "Fitting…"
+                            : `Fit selected (${selectedPeakIndices.size})`}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="flex-1"
+                          onClick={() => {
+                            const selected = detectedPeaks.filter((_, i) =>
+                              selectedPeakIndices.has(i),
+                            );
+                            if (selected.length === 0) {
+                              toast.error("Select at least one peak");
+                              return;
+                            }
+                            setNumPeaks(selected.length);
+                            setManualPeaks(
+                              selected.map((p) => ({
+                                amplitude: p.height,
+                                position: p.position,
+                                width: p.width,
+                              })),
+                            );
+                            setMode("manual");
+                          }}
+                          disabled={selectedPeakIndices.size === 0}
+                        >
+                          Send to manual
+                        </Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+function ManualPeakRow({
+  index,
+  peak,
+  onChange,
+}: {
+  index: number;
+  peak: ManualPeak;
+  onChange: (p: ManualPeak) => void;
+}) {
+  return (
+    <div className="rounded-md border bg-background p-2">
+      <p className="mb-1 text-xs font-semibold text-muted-foreground">Peak {index + 1}</p>
+      <div className="grid grid-cols-3 gap-2">
+        <div>
+          <Label className="text-xs">Amp</Label>
+          <NumberInput
+            value={peak.amplitude}
+            onChange={(amplitude) => onChange({ ...peak, amplitude })}
+            min={0}
+          />
+        </div>
+        <div>
+          <Label className="text-xs">Position</Label>
+          <NumberInput
+            value={peak.position}
+            onChange={(position) => onChange({ ...peak, position })}
+          />
+        </div>
+        <div>
+          <Label className="text-xs">Width</Label>
+          <NumberInput
+            value={peak.width}
+            onChange={(width) => onChange({ ...peak, width })}
+            min={0.1}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LabeledRange({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: [number, number];
+  onChange: (v: [number, number]) => void;
+}) {
+  return (
+    <div className="col-span-2">
+      <Label className="text-xs">{label}</Label>
+      <div className="flex items-center gap-1">
+        <NumberInput
+          value={value[0]}
+          onChange={(v) => onChange([v, value[1]])}
+          className="text-xs"
+        />
+        <span className="text-xs text-muted-foreground">–</span>
+        <NumberInput
+          value={value[1]}
+          onChange={(v) => onChange([value[0], v])}
+          className="text-xs"
+        />
+      </div>
+    </div>
+  );
+}
+
+function FontSlidersRow({
+  fonts,
+  onChange,
+}: {
+  fonts: FontSizes;
+  onChange: (f: Partial<FontSizes>) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-4">
+      <SliderWithValue
+        label="Title font"
+        value={fonts.title}
+        onChange={(title) => onChange({ title })}
+        min={8}
+        max={48}
+      />
+      <SliderWithValue
+        label="Axes font"
+        value={fonts.axes}
+        onChange={(axes) => onChange({ axes })}
+        min={8}
+        max={32}
+      />
+      <SliderWithValue
+        label="Ticks font"
+        value={fonts.ticks}
+        onChange={(ticks) => onChange({ ticks })}
+        min={6}
+        max={24}
+      />
+      <SliderWithValue
+        label="Legend font"
+        value={fonts.legend}
+        onChange={(legend) => onChange({ legend })}
+        min={8}
+        max={24}
+      />
+    </div>
+  );
+}
+
+function rigidConstraintsPayload(rc: Record<number, any>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(rc).map(([k, v]) => [k, v]),
+  );
+}

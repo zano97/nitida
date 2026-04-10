@@ -1,0 +1,286 @@
+"""
+Data management API routes: file upload, parsing, spectrum retrieval.
+"""
+
+import asyncio
+import os
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
+from typing import Optional
+
+from models.schemas import (
+    LoadPathRequest, SpectrumRequest, SetSampleRequest,
+    DataInfoResponse, SpectrumResponse,
+)
+from io_utils.file_loader import process_standard_format, process_leuven_format
+
+router = APIRouter()
+
+
+def _parse_file_content(file_content: str, data_format: str, max_lines: Optional[int]) -> pd.DataFrame:
+    """Synchronous parse helper — runs in a thread executor."""
+    fmt = str(data_format).lower()
+    if fmt == "leuven":
+        return process_leuven_format(file_content, max_lines)
+    return process_standard_format(file_content, max_lines)
+
+
+def _read_text_file(path: str) -> str:
+    """Synchronous file read — runs in a thread executor."""
+    with open(path, 'r', errors='replace') as f:
+        return f.read()
+
+
+def get_spectrum_from_point(data: pd.DataFrame, x, y) -> pd.DataFrame:
+    """Get spectrum data for a specific point in the map."""
+    if data is None or data.empty:
+        return pd.DataFrame()
+
+    COORD_TOLERANCE = 0.5
+
+    required_cols = ['x', 'y', 'Raman_shift']
+    if all(col in data.columns for col in required_cols):
+        point_data = data[
+            np.isclose(data['x'], x, atol=COORD_TOLERANCE) &
+            np.isclose(data['y'], y, atol=COORD_TOLERANCE)
+        ].sort_values('Raman_shift')
+        return point_data
+
+    data_cols_lower = {str(col).lower(): col for col in data.columns}
+    if all(req.lower() in data_cols_lower for req in required_cols):
+        actual_x = data_cols_lower['x']
+        actual_y = data_cols_lower['y']
+        actual_shift = data_cols_lower['raman_shift']
+        point_data = data[
+            np.isclose(data[actual_x], x, atol=COORD_TOLERANCE) &
+            np.isclose(data[actual_y], y, atol=COORD_TOLERANCE)
+        ].sort_values(actual_shift)
+        return point_data
+
+    cols = list(data.columns)
+    if len(cols) >= 3:
+        try:
+            first_three = cols[:3]
+            if all(isinstance(c, int) for c in first_three) and 0 in cols and 1 in cols and 2 in cols:
+                point_data = data[
+                    np.isclose(data[0], x, atol=COORD_TOLERANCE) &
+                    np.isclose(data[1], y, atol=COORD_TOLERANCE)
+                ].sort_values(2)
+                rename_dict = {0: 'x', 1: 'y', 2: 'Raman_shift'}
+                if 3 in cols:
+                    rename_dict[3] = 'Intensity'
+                point_data = point_data.rename(columns=rename_dict)
+                return point_data
+        except (KeyError, TypeError):
+            pass
+
+    return pd.DataFrame()
+
+
+@router.post("/upload")
+async def upload_file(
+    request: Request,
+    file: UploadFile = File(...),
+    data_format: str = Form("Standard"),
+    max_lines: Optional[int] = Form(None),
+    downsample: Optional[int] = Form(None),
+):
+    """Upload and parse a Raman data file."""
+    session = request.state.session
+
+    try:
+        # Read upload (already async)
+        content = await file.read()
+        file_content = content.decode('utf-8', errors='replace')
+
+        # Parse in a thread to avoid blocking the event loop
+        data = await asyncio.to_thread(
+            _parse_file_content, file_content, data_format, max_lines
+        )
+
+        if data.empty:
+            raise HTTPException(status_code=400, detail="No valid data could be parsed from the file.")
+
+        # Apply downsampling if requested
+        if downsample and downsample > 1:
+            coords = data.groupby(['x', 'y']).ngroup()
+            unique_coords = coords.unique()
+            selected = unique_coords[::downsample]
+            data = data[coords.isin(selected)]
+
+        session.data = data
+        session.data_format = data_format
+        session.custom_sample_coords = None
+        session.reset_processing()
+
+        num_spectra = len(data.groupby(['x', 'y']))
+
+        return {
+            "success": True,
+            "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
+            "num_points": len(data),
+            "num_spectra": num_spectra,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/load-path")
+async def load_from_path(request: Request, body: LoadPathRequest):
+    """Load file from a server file path (for large files).
+
+    Both the file read and parse run in a worker thread so the event loop
+    stays responsive (concurrent /api/data/info polls etc. keep working).
+    """
+    session = request.state.session
+
+    if not body.file_path or not os.path.exists(body.file_path):
+        raise HTTPException(status_code=404, detail=f"File not found: {body.file_path}")
+
+    try:
+        # Read in a thread (267 MB+ files freeze the event loop otherwise)
+        file_content = await asyncio.to_thread(_read_text_file, body.file_path)
+
+        # Parse in a thread (pandas + regex on multi-million-line file)
+        data_format_str = (
+            body.data_format.value if hasattr(body.data_format, 'value') else str(body.data_format)
+        )
+        data = await asyncio.to_thread(
+            _parse_file_content, file_content, data_format_str, body.max_lines
+        )
+
+        if data.empty:
+            raise HTTPException(status_code=400, detail="No valid data parsed from file.")
+
+        if body.downsample and body.downsample > 1:
+            coords = data.groupby(['x', 'y']).ngroup()
+            unique_coords = coords.unique()
+            selected = unique_coords[::body.downsample]
+            data = data[coords.isin(selected)]
+
+        session.data = data
+        session.data_format = data_format_str
+        session.custom_sample_coords = None
+        session.reset_processing()
+
+        num_spectra = len(data.groupby(['x', 'y']))
+
+        return {
+            "success": True,
+            "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
+            "num_points": len(data),
+            "num_spectra": num_spectra,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/info")
+async def get_data_info(request: Request):
+    """Get information about the loaded data."""
+    session = request.state.session
+
+    if session.data is None:
+        return DataInfoResponse(loaded=False)
+
+    data = session.data
+    num_spectra = len(data.groupby(['x', 'y']))
+
+    return DataInfoResponse(
+        loaded=True,
+        num_points=len(data),
+        num_spectra=num_spectra,
+        x_range=[float(data['x'].min()), float(data['x'].max())],
+        y_range=[float(data['y'].min()), float(data['y'].max())],
+        shift_range=[float(data['Raman_shift'].min()), float(data['Raman_shift'].max())],
+        data_format=session.data_format,
+        sample_coords=list(session.custom_sample_coords) if session.custom_sample_coords else None,
+        background_subtracted=session.background_subtracted,
+        has_crop=session.crop_min is not None and session.crop_max is not None,
+        has_fit=session.fit_params is not None,
+        has_map_results=session.map_results is not None,
+    )
+
+
+@router.get("/spectrum")
+async def get_spectrum(request: Request, x: float, y: float):
+    """Get spectrum at specific coordinates."""
+    session = request.state.session
+
+    if session.data is None:
+        raise HTTPException(status_code=400, detail="No data loaded")
+
+    point_data = get_spectrum_from_point(session.data, x, y)
+    if point_data.empty:
+        raise HTTPException(status_code=404, detail=f"No data at coordinates ({x}, {y})")
+
+    return SpectrumResponse(
+        raman_shift=point_data['Raman_shift'].tolist(),
+        intensity=point_data['Intensity'].tolist(),
+        x=x,
+        y=y,
+    )
+
+
+@router.get("/initial-spectrum")
+async def get_initial_spectrum(request: Request):
+    """Get the sample/initial spectrum for preview."""
+    session = request.state.session
+
+    if session.data is None:
+        raise HTTPException(status_code=400, detail="No data loaded")
+
+    data = session.data
+    unique_x = data['x'].unique()
+    unique_y = data['y'].unique()
+
+    if session.custom_sample_coords:
+        cx, cy = session.custom_sample_coords
+        point_data = get_spectrum_from_point(data, cx, cy)
+        if not point_data.empty:
+            return SpectrumResponse(
+                raman_shift=point_data['Raman_shift'].tolist(),
+                intensity=point_data['Intensity'].tolist(),
+                x=cx, y=cy,
+            )
+
+    # Default: center of the map
+    mid_x = unique_x[len(unique_x) // 2]
+    mid_y = unique_y[len(unique_y) // 2]
+    mid_spectrum = data[
+        (data['x'] == mid_x) & (data['y'] == mid_y)
+    ].sort_values('Raman_shift')
+
+    if mid_spectrum.empty:
+        raise HTTPException(status_code=404, detail="Could not find a sample spectrum")
+
+    return SpectrumResponse(
+        raman_shift=mid_spectrum['Raman_shift'].tolist(),
+        intensity=mid_spectrum['Intensity'].tolist(),
+        x=float(mid_x), y=float(mid_y),
+    )
+
+
+@router.post("/set-sample")
+async def set_sample_coords(request: Request, body: SetSampleRequest):
+    """Set custom sample coordinates."""
+    session = request.state.session
+
+    if session.data is None:
+        raise HTTPException(status_code=400, detail="No data loaded")
+
+    point_data = get_spectrum_from_point(session.data, body.x, body.y)
+    if point_data.empty:
+        raise HTTPException(status_code=404, detail=f"No data at ({body.x}, {body.y})")
+
+    session.custom_sample_coords = (body.x, body.y)
+    session.subtracted_spectrum = None
+    session.original_spectrum = None
+
+    return {"success": True, "message": f"Sample set to ({body.x}, {body.y})"}

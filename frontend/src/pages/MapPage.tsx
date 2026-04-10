@@ -1,0 +1,224 @@
+import { useState, useEffect } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Grid3x3, Play, CheckCircle2, Loader2 } from "lucide-react";
+
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Progress } from "@/components/ui/progress";
+import { Section } from "@/components/common/Section";
+import { EmptyState } from "@/components/common/EmptyState";
+
+import { HeatmapPanel } from "@/components/map/HeatmapPanel";
+import { SurfacePanel } from "@/components/map/SurfacePanel";
+import { ProfileCutTool } from "@/components/map/ProfileCutTool";
+import { RefitSheet } from "@/components/map/RefitSheet";
+import { CustomParameterCalculator } from "@/components/map/CustomParameterCalculator";
+import { MapExportPanel } from "@/components/map/MapExportPanel";
+
+import { useAppStore } from "@/store/appStore";
+import { useUiStore } from "@/store/uiStore";
+import { getDataInfo } from "@/api/data";
+import { startMapAnalysis, getMapStatus, getMapResults } from "@/api/map";
+import type { FitMethod } from "@/types/api";
+import { toast } from "sonner";
+
+export function MapPage() {
+  const qc = useQueryClient();
+  const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo });
+
+  const bgApplied = useAppStore((s) => s.backgroundApplied);
+  const bgParams = useAppStore((s) => s.backgroundParams);
+  const excluded = useAppStore((s) => s.excludedRegions);
+  const cropRange = useAppStore((s) => s.cropRange);
+  const numPeaks = useAppStore((s) => s.numPeaks);
+  const fitMethod = useAppStore((s) => s.fitMethod);
+  const useRigid = useAppStore((s) => s.useRigidConstraints);
+  const rigidConstraints = useAppStore((s) => s.rigidConstraints);
+
+  const rawActiveTab = useUiStore((s) => s.mapActiveTab);
+  const setActiveTab = useUiStore((s) => s.setMapActiveTab);
+  // Guard against stale "spectrum" tab value from previous session
+  const activeTab = rawActiveTab === "spectrum" ? "heatmap" : rawActiveTab;
+
+  const [useReference, setUseReference] = useState(true);
+  const jobId = useUiStore((s) => s.mapJobId);
+  const setMapJob = useUiStore((s) => s.setMapJob);
+  const [selectedPoint, setSelectedPoint] = useState<{ x: number; y: number } | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+
+  const startMut = useMutation({
+    mutationFn: () =>
+      startMapAnalysis({
+        num_peaks: numPeaks,
+        method: fitMethod as FitMethod,
+        use_reference_point: useReference,
+        background_params: bgApplied ? (bgParams as any) : undefined,
+        excluded_regions: excluded,
+        crop_min: cropRange[0] ?? undefined,
+        crop_max: cropRange[1] ?? undefined,
+        use_rigid_constraints: useRigid,
+        rigid_constraints: useRigid ? (rigidConstraints as any) : undefined,
+      }),
+    onSuccess: (r) => {
+      setMapJob(r.job_id, true, 0);
+    },
+  });
+
+  const { data: statusData } = useQuery({
+    queryKey: ["map", "status", jobId],
+    queryFn: () => getMapStatus(jobId!),
+    enabled: !!jobId,
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      if (!d) return 2000;
+      return d.status === "running" ? 2000 : false;
+    },
+  });
+
+  // Sync progress to global store for the floating widget
+  useEffect(() => {
+    if (statusData?.status === "running") {
+      setMapJob(jobId, true, statusData.progress ?? 0);
+    }
+  }, [statusData?.progress, statusData?.status, jobId, setMapJob]);
+
+  useEffect(() => {
+    if (statusData?.status === "completed") {
+      setMapJob(null, false, 0);
+      qc.invalidateQueries({ queryKey: ["map"] });
+      qc.invalidateQueries({ queryKey: ["viz"] });
+      qc.invalidateQueries({ queryKey: ["data", "info"] });
+    }
+    if (statusData?.status === "error") {
+      toast.error(statusData.message ?? "Map analysis failed");
+      setMapJob(null, false, 0);
+    }
+  }, [statusData?.status, statusData?.message, qc, setMapJob]);
+
+  const { data: mapResults } = useQuery({
+    queryKey: ["map", "results"],
+    queryFn: getMapResults,
+    enabled: statusData?.status === "completed" || (!jobId && !!info?.has_map_results),
+    retry: false,
+  });
+
+  if (!info?.loaded) {
+    return (
+      <EmptyState
+        icon={Grid3x3}
+        title="Load a dataset first"
+        description="Map analysis requires a loaded spectroscopy map."
+      />
+    );
+  }
+
+  const running = statusData?.status === "running" || startMut.isPending;
+  const hasResults = !!mapResults?.available_parameters?.length;
+
+  return (
+    <div className="space-y-6">
+      <Section
+        title="Map analysis"
+        description="Fit every spectrum of the loaded Raman map using the parameters configured in the Fit page."
+      >
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Run fit on full map</CardTitle>
+            <CardDescription>
+              Uses the current background, crop, fit method, and rigid constraints. PeakTracker
+              propagation is enabled by default for robust cross-map convergence.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="use-ref"
+                checked={useReference}
+                onCheckedChange={(v) => setUseReference(v === true)}
+              />
+              <Label htmlFor="use-ref" className="font-normal">
+                Use reference point propagation (recommended)
+              </Label>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button size="lg" onClick={() => startMut.mutate()} disabled={running}>
+                {running ? (
+                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Running…</>
+                ) : (
+                  <><Play className="mr-2 h-4 w-4" /> Apply fit to entire map</>
+                )}
+              </Button>
+              {hasResults && (
+                <div className="flex items-center gap-1.5 rounded-md bg-green-500/10 px-2.5 py-1 text-xs text-green-700 dark:text-green-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  {mapResults.num_points} points · {mapResults.available_parameters.length} parameters
+                </div>
+              )}
+            </div>
+            {running && (
+              <div className="rounded-lg border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/20 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Loader2 className="h-5 w-5 text-blue-500 animate-spin" />
+                    <span className="font-semibold text-blue-900 dark:text-blue-100">
+                      Map analysis in progress
+                    </span>
+                  </div>
+                  <span className="text-lg font-mono font-bold text-blue-700 dark:text-blue-300">
+                    {((statusData?.progress ?? 0) * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <Progress value={(statusData?.progress ?? 0) * 100} className="h-2.5" />
+                <p className="text-xs text-blue-700 dark:text-blue-300">
+                  {statusData?.message || "Processing spectra across the map…"}
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {hasResults && (
+          <Tabs value={activeTab} onValueChange={setActiveTab}>
+            <TabsList className="grid w-full grid-cols-5">
+              <TabsTrigger value="heatmap">2D Heatmap</TabsTrigger>
+              <TabsTrigger value="surface">3D Surface</TabsTrigger>
+              <TabsTrigger value="profile">Profile cut</TabsTrigger>
+              <TabsTrigger value="custom">Custom param</TabsTrigger>
+              <TabsTrigger value="export">Export</TabsTrigger>
+            </TabsList>
+            <TabsContent value="heatmap">
+              <HeatmapPanel
+                parameters={mapResults.available_parameters}
+                onPointClick={(pt) => {
+                  setSelectedPoint(pt);
+                  setSheetOpen(true);
+                }}
+              />
+            </TabsContent>
+            <TabsContent value="surface">
+              <SurfacePanel parameters={mapResults.available_parameters} />
+            </TabsContent>
+            <TabsContent value="profile">
+              <ProfileCutTool parameters={mapResults.available_parameters} />
+            </TabsContent>
+            <TabsContent value="custom">
+              <CustomParameterCalculator parameters={mapResults.available_parameters} />
+            </TabsContent>
+            <TabsContent value="export">
+              <MapExportPanel parameters={mapResults.available_parameters} />
+            </TabsContent>
+          </Tabs>
+        )}
+      </Section>
+
+      <RefitSheet
+        open={sheetOpen}
+        onOpenChange={setSheetOpen}
+        selectedPoint={selectedPoint}
+      />
+    </div>
+  );
+}
