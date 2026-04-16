@@ -1,27 +1,41 @@
 import { useState, useRef } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, MapPin, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
 import { getSpectrumPlot } from "@/api/visualization";
-import { setSample } from "@/api/data";
+import { getDataInfo, setSample } from "@/api/data";
 import { useAppStore } from "@/store/appStore";
 import type { PlotlyJSON } from "@/types/api";
 
 export function QuickSpectrumViewer() {
+  const { data: info } = useQuery({
+    queryKey: ["data", "info"],
+    queryFn: getDataInfo,
+    staleTime: 10_000,
+  });
+
+  const dataMode = info?.data_mode ?? "map";
+  const numSpectra = info?.num_spectra ?? 0;
+
   const sampleCoords = useAppStore((s) => s.sampleCoords);
   const setSampleCoords = useAppStore((s) => s.setSampleCoords);
   const [x, setX] = useState<number>(sampleCoords?.[0] ?? 0);
   const [y, setY] = useState<number>(sampleCoords?.[1] ?? 0);
+  const [spectrumIndex, setSpectrumIndex] = useState<number>(0);
   const [expanded, setExpanded] = useState(false);
   const [previewPlot, setPreviewPlot] = useState<PlotlyJSON | null>(null);
   const qc = useQueryClient();
   const anchorRef = useRef<HTMLDivElement>(null);
 
+  // For collection mode, x = spectrum index, y = 0
+  const effectiveX = dataMode === "collection" ? spectrumIndex : x;
+  const effectiveY = dataMode === "collection" ? 0 : y;
+
   const showMut = useMutation({
-    mutationFn: () => getSpectrumPlot({ x, y, show_processed: true }),
+    mutationFn: () => getSpectrumPlot({ x: effectiveX, y: effectiveY, show_processed: true }),
     onSuccess: (data) => {
       setPreviewPlot(data);
       setExpanded(true);
@@ -29,13 +43,23 @@ export function QuickSpectrumViewer() {
   });
 
   const sampleMut = useMutation({
-    mutationFn: () => setSample(x, y),
+    mutationFn: () => setSample(effectiveX, effectiveY),
     onSuccess: () => {
-      setSampleCoords([x, y]);
+      setSampleCoords([effectiveX, effectiveY]);
       qc.invalidateQueries({ queryKey: ["data"] });
       qc.invalidateQueries({ queryKey: ["viz", "spectrum-plot"] });
     },
   });
+
+  // For single spectrum mode, hide the viewer entirely
+  if (dataMode === "single") {
+    return null;
+  }
+
+  const popoverLabel =
+    dataMode === "collection"
+      ? `Spectrum #${spectrumIndex}`
+      : `Spectrum at (${x.toFixed(1)}, ${y.toFixed(1)})`;
 
   return (
     <div className="space-y-2">
@@ -43,16 +67,34 @@ export function QuickSpectrumViewer() {
         <MapPin className="h-3 w-3" />
         Quick viewer
       </h4>
-      <div className="grid grid-cols-2 gap-2">
+
+      {dataMode === "collection" ? (
         <div>
-          <Label htmlFor="qv-x" className="text-xs">X</Label>
-          <NumberInput id="qv-x" value={x} onChange={setX} step={0.1} precision={1} className="h-8 text-xs" />
+          <Label htmlFor="qv-idx" className="text-xs">Spectrum #</Label>
+          <NumberInput
+            id="qv-idx"
+            value={spectrumIndex}
+            onChange={setSpectrumIndex}
+            step={1}
+            precision={0}
+            min={0}
+            max={Math.max(0, numSpectra - 1)}
+            className="h-8 text-xs"
+          />
         </div>
-        <div>
-          <Label htmlFor="qv-y" className="text-xs">Y</Label>
-          <NumberInput id="qv-y" value={y} onChange={setY} step={0.1} precision={1} className="h-8 text-xs" />
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <Label htmlFor="qv-x" className="text-xs">X</Label>
+            <NumberInput id="qv-x" value={x} onChange={setX} step={0.1} precision={1} className="h-8 text-xs" />
+          </div>
+          <div>
+            <Label htmlFor="qv-y" className="text-xs">Y</Label>
+            <NumberInput id="qv-y" value={y} onChange={setY} step={0.1} precision={1} className="h-8 text-xs" />
+          </div>
         </div>
-      </div>
+      )}
+
       <div className="flex gap-1.5" ref={anchorRef}>
         <Button
           size="sm"
@@ -89,7 +131,7 @@ export function QuickSpectrumViewer() {
           >
             <div className="flex items-center justify-between px-3 py-2 border-b">
               <span className="text-sm font-medium">
-                Spectrum at ({x.toFixed(1)}, {y.toFixed(1)})
+                {popoverLabel}
               </span>
               <button onClick={() => setExpanded(false)} className="rounded-md p-1 hover:bg-muted transition-colors">
                 <X className="h-4 w-4" />

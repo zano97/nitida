@@ -52,6 +52,7 @@ export function Sidebar() {
         {NAV_ITEMS.map(({ to, label, icon: Icon, step, ...rest }) => {
           const exact = "exact" in rest ? rest.exact : false;
           const done = step ? completed[step] : false;
+          const isMapDisabled = step === "map" && info?.loaded && info.data_mode !== "map";
           return (
             <NavLink
               key={to}
@@ -62,8 +63,10 @@ export function Sidebar() {
                   "group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150 relative",
                   "hover:bg-primary/8 hover:text-foreground hover:shadow-sm hover:translate-x-0.5",
                   isActive && "bg-primary/10 text-primary shadow-sm border-l-2 border-primary",
+                  isMapDisabled && "opacity-40",
                 )
               }
+              title={isMapDisabled ? "Requires 2D map data" : undefined}
             >
               <div className="relative flex-shrink-0">
                 <Icon className="h-4 w-4" />

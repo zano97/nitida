@@ -353,6 +353,21 @@ export function LoadDataCard() {
                     </p>
                   </div>
                 </label>
+                <label
+                  htmlFor="fmt-custom"
+                  className={cn(
+                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50",
+                    dataFormat === "Custom" && "border-primary bg-primary/5",
+                  )}
+                >
+                  <RadioGroupItem value="Custom" id="fmt-custom" className="mt-0.5" />
+                  <div>
+                    <p className="text-sm font-medium">Custom (auto-detect)</p>
+                    <p className="text-xs text-muted-foreground">
+                      Single spectrum, indexed spectra, or multi-block collection
+                    </p>
+                  </div>
+                </label>
               </RadioGroup>
             </div>
 

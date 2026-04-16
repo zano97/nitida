@@ -32,6 +32,7 @@ class PeakShape(str, Enum):
 class DataFormat(str, Enum):
     standard = "Standard"
     leuven = "Leuven"
+    custom = "Custom"
 
 
 class ExportFormat(str, Enum):
@@ -330,6 +331,7 @@ class DataInfoResponse(BaseModel):
     y_range: Optional[List[float]] = None
     shift_range: Optional[List[float]] = None
     data_format: Optional[str] = None
+    data_mode: Optional[str] = None  # "map" | "single" | "collection"
     sample_coords: Optional[List[float]] = None
     background_subtracted: bool = False
     has_crop: bool = False

@@ -3,7 +3,7 @@
 export type BackgroundMethod = "polynomial" | "arPLS" | "rolling_ball" | "rubberband" | "SNIP" | "None";
 export type FitMethod = "lmfit" | "curve_fit";
 export type PeakShape = "lorentzian" | "gaussian" | "voigt";
-export type DataFormat = "Standard" | "Leuven";
+export type DataFormat = "Standard" | "Leuven" | "Custom";
 export type ExportFormat = "csv" | "excel" | "json";
 export type FigureFormat = "png" | "svg" | "html";
 
@@ -31,6 +31,8 @@ export const DEFAULT_BG_PARAMS: BackgroundParams = {
   non_negative: false,
 };
 
+export type DataMode = "map" | "single" | "collection";
+
 export interface DataInfoResponse {
   loaded: boolean;
   num_points?: number;
@@ -39,6 +41,7 @@ export interface DataInfoResponse {
   y_range?: [number, number];
   shift_range?: [number, number];
   data_format?: string;
+  data_mode?: DataMode;
   sample_coords?: [number, number] | null;
   background_subtracted?: boolean;
   has_crop?: boolean;

@@ -8,7 +8,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
-from typing import Optional
+from typing import Optional, Tuple
 
 # 4 MB chunks keep RAM bounded during streaming uploads of multi-GB files.
 UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
@@ -17,17 +17,27 @@ from models.schemas import (
     LoadPathRequest, SpectrumRequest, SetSampleRequest,
     DataInfoResponse, SpectrumResponse,
 )
-from io_utils.file_loader import process_standard_format, process_leuven_format
+from io_utils.file_loader import (
+    process_standard_format, process_leuven_format, process_custom_format,
+)
 
 router = APIRouter()
 
 
-def _parse_file_content(file_content: str, data_format: str, max_lines: Optional[int]) -> pd.DataFrame:
-    """Synchronous parse helper — runs in a thread executor."""
+def _parse_file_content(
+    file_content: str, data_format: str, max_lines: Optional[int],
+) -> Tuple[pd.DataFrame, str]:
+    """Synchronous parse helper — runs in a thread executor.
+
+    Returns (DataFrame, data_mode) where data_mode is "map", "single", or
+    "collection".
+    """
     fmt = str(data_format).lower()
     if fmt == "leuven":
-        return process_leuven_format(file_content, max_lines)
-    return process_standard_format(file_content, max_lines)
+        return process_leuven_format(file_content, max_lines), "map"
+    if fmt == "custom":
+        return process_custom_format(file_content, max_lines)
+    return process_standard_format(file_content, max_lines), "map"
 
 
 def _read_text_file(path: str) -> str:
@@ -115,7 +125,7 @@ async def upload_file(
 
         # Read and parse from disk in a worker thread so the event loop stays responsive.
         file_content = await asyncio.to_thread(_read_text_file, tmp_path)
-        data = await asyncio.to_thread(
+        data, data_mode = await asyncio.to_thread(
             _parse_file_content, file_content, data_format, max_lines
         )
 
@@ -131,6 +141,7 @@ async def upload_file(
 
         session.data = data
         session.data_format = data_format
+        session.data_mode = data_mode
         session.custom_sample_coords = None
         session.reset_processing()
 
@@ -175,7 +186,7 @@ async def load_from_path(request: Request, body: LoadPathRequest):
         data_format_str = (
             body.data_format.value if hasattr(body.data_format, 'value') else str(body.data_format)
         )
-        data = await asyncio.to_thread(
+        data, data_mode = await asyncio.to_thread(
             _parse_file_content, file_content, data_format_str, body.max_lines
         )
 
@@ -190,6 +201,7 @@ async def load_from_path(request: Request, body: LoadPathRequest):
 
         session.data = data
         session.data_format = data_format_str
+        session.data_mode = data_mode
         session.custom_sample_coords = None
         session.reset_processing()
 
@@ -226,6 +238,7 @@ async def get_data_info(request: Request):
         y_range=[float(data['y'].min()), float(data['y'].max())],
         shift_range=[float(data['Raman_shift'].min()), float(data['Raman_shift'].max())],
         data_format=session.data_format,
+        data_mode=session.data_mode,
         sample_coords=list(session.custom_sample_coords) if session.custom_sample_coords else None,
         background_subtracted=session.background_subtracted,
         has_crop=session.crop_min is not None and session.crop_max is not None,
@@ -276,7 +289,16 @@ async def get_initial_spectrum(request: Request):
                 x=cx, y=cy,
             )
 
-    # Default: center of the map
+    # For single spectrum or collection, use the first spectrum
+    if session.data_mode == "single":
+        first = data.sort_values('Raman_shift')
+        return SpectrumResponse(
+            raman_shift=first['Raman_shift'].tolist(),
+            intensity=first['Intensity'].tolist(),
+            x=0.0, y=0.0,
+        )
+
+    # Default: center of the map (or middle of collection)
     mid_x = unique_x[len(unique_x) // 2]
     mid_y = unique_y[len(unique_y) // 2]
     mid_spectrum = data[

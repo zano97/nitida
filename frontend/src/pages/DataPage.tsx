@@ -41,13 +41,17 @@ export function DataPage() {
                 value={info.num_spectra?.toLocaleString() ?? "—"}
               />
               <Stat
-                label="Map size"
+                label={info.data_mode === "map" ? "Map size" : "Data type"}
                 value={
-                  info.x_range && info.y_range
-                    ? `${info.x_range[0].toFixed(1)} → ${info.x_range[1].toFixed(1)} × ${info.y_range[0].toFixed(
-                        1,
-                      )} → ${info.y_range[1].toFixed(1)}`
-                    : "—"
+                  info.data_mode === "single"
+                    ? "Single spectrum"
+                    : info.data_mode === "collection"
+                      ? `Collection (${info.num_spectra ?? 0} spectra)`
+                      : info.x_range && info.y_range
+                        ? `${info.x_range[0].toFixed(1)} → ${info.x_range[1].toFixed(1)} × ${info.y_range[0].toFixed(
+                            1,
+                          )} → ${info.y_range[1].toFixed(1)}`
+                        : "—"
                 }
               />
               <Stat

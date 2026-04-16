@@ -21,6 +21,7 @@ class SessionData:
         # Data
         self.data: Optional[pd.DataFrame] = None
         self.data_format: str = "Standard"
+        self.data_mode: str = "map"  # "map" | "single" | "collection"
         self.custom_sample_coords: Optional[tuple] = None
 
         # Background subtraction
@@ -169,6 +170,7 @@ class SessionData:
         return {
             'has_data': self.data is not None,
             'data_format': self.data_format,
+            'data_mode': self.data_mode,
             'background_subtracted': self.background_subtracted,
             'background_method': self.background_params.get('method', 'polynomial'),
             'fit_method': self.fit_method,

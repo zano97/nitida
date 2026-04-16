@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowRight, X, Eraser, Activity, Grid3x3, SlidersHorizontal } from "lucide-react";
+import { ArrowRight, X, Crop, Activity, Grid3x3, SlidersHorizontal } from "lucide-react";
 import { getDataInfo } from "@/api/data";
 
 /**
@@ -30,10 +30,18 @@ const STEPS: Step[] = [
     targetPath: "/background",
   },
   {
+    label: "Spectrum cropping",
+    description: "Select the Raman-shift range to analyze.",
+    icon: Crop,
+    completedWhen: (i) => i?.background_subtracted && !i?.has_crop,
+    showOnPages: ["/", "/background"],
+    targetPath: "/crop",
+  },
+  {
     label: "Peak fitting",
     description: "Fit peaks on the reference spectrum.",
     icon: Activity,
-    completedWhen: (i) => i?.background_subtracted && !i?.has_fit,
+    completedWhen: (i) => i?.has_crop && !i?.has_fit,
     showOnPages: ["/", "/background", "/crop"],
     targetPath: "/fit",
   },

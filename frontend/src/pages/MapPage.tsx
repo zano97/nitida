@@ -108,6 +108,21 @@ export function MapPage() {
     retry: false,
   });
 
+  // Gate: map analysis requires 2D spatial data
+  if (info?.loaded && info.data_mode && info.data_mode !== "map") {
+    return (
+      <EmptyState
+        icon={Grid3x3}
+        title="Map analysis not available"
+        description={
+          info.data_mode === "single"
+            ? "Your dataset is a single spectrum. Map analysis requires 2D spatial data (x, y coordinates). You can use the Background, Crop, and Peak Fit pages instead."
+            : "Your dataset is a spectrum collection without spatial coordinates. Map analysis requires 2D spatial data (x, y coordinates). You can use the Background, Crop, and Peak Fit pages for individual spectra."
+        }
+      />
+    );
+  }
+
   if (!info?.loaded) {
     return (
       <EmptyState
