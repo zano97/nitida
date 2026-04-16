@@ -1,22 +1,37 @@
-import { api } from "./client";
+import type { AxiosProgressEvent } from "axios";
+import { api, apiClient } from "./client";
 import type { DataInfoResponse, SpectrumResponse, DataFormat } from "@/types/api";
 
 export interface UploadOptions {
   data_format: DataFormat;
   max_lines?: number;
   downsample?: number;
+  /** Called by axios as bytes are sent — used for real progress bars. */
+  onUploadProgress?: (event: AxiosProgressEvent) => void;
+  /** AbortSignal to cancel an in-flight upload (e.g. user clicks "Cancel"). */
+  signal?: AbortSignal;
 }
 
-export function uploadFile(file: File, options: UploadOptions) {
+export interface UploadResponse {
+  success: boolean;
+  message: string;
+  num_points: number;
+  num_spectra: number;
+}
+
+export function uploadFile(file: File, options: UploadOptions): Promise<UploadResponse> {
   const form = new FormData();
   form.append("file", file);
   form.append("data_format", options.data_format);
   if (options.max_lines) form.append("max_lines", String(options.max_lines));
   if (options.downsample) form.append("downsample", String(options.downsample));
-  return api.postForm<{ success: boolean; message: string; num_points: number; num_spectra: number }>(
-    "/data/upload",
-    form,
-  );
+  return apiClient
+    .post<UploadResponse>("/data/upload", form, {
+      headers: { "Content-Type": "multipart/form-data" },
+      onUploadProgress: options.onUploadProgress,
+      signal: options.signal,
+    })
+    .then((r) => r.data);
 }
 
 export interface LoadPathRequest {

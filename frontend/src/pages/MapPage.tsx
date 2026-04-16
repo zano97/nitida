@@ -15,8 +15,8 @@ import { HeatmapPanel } from "@/components/map/HeatmapPanel";
 import { SurfacePanel } from "@/components/map/SurfacePanel";
 import { ProfileCutTool } from "@/components/map/ProfileCutTool";
 import { RefitSheet } from "@/components/map/RefitSheet";
-import { CustomParameterCalculator } from "@/components/map/CustomParameterCalculator";
 import { MapExportPanel } from "@/components/map/MapExportPanel";
+import { PeakShapeCard } from "@/components/fit/PeakShapeCard";
 
 import { useAppStore } from "@/store/appStore";
 import { useUiStore } from "@/store/uiStore";
@@ -35,13 +35,15 @@ export function MapPage() {
   const cropRange = useAppStore((s) => s.cropRange);
   const numPeaks = useAppStore((s) => s.numPeaks);
   const fitMethod = useAppStore((s) => s.fitMethod);
+  const peakShape = useAppStore((s) => s.peakShape);
+  const setPeakShape = useAppStore((s) => s.setPeakShape);
   const useRigid = useAppStore((s) => s.useRigidConstraints);
   const rigidConstraints = useAppStore((s) => s.rigidConstraints);
 
   const rawActiveTab = useUiStore((s) => s.mapActiveTab);
   const setActiveTab = useUiStore((s) => s.setMapActiveTab);
   // Guard against stale "spectrum" tab value from previous session
-  const activeTab = rawActiveTab === "spectrum" ? "heatmap" : rawActiveTab;
+  const activeTab = (rawActiveTab === "spectrum" || rawActiveTab === "custom") ? "heatmap" : rawActiveTab;
 
   const [useReference, setUseReference] = useState(true);
   const jobId = useUiStore((s) => s.mapJobId);
@@ -54,6 +56,7 @@ export function MapPage() {
       startMapAnalysis({
         num_peaks: numPeaks,
         method: fitMethod as FitMethod,
+        peak_shape: peakShape,
         use_reference_point: useReference,
         background_params: bgApplied ? (bgParams as any) : undefined,
         excluded_regions: excluded,
@@ -124,12 +127,13 @@ export function MapPage() {
         title="Map analysis"
         description="Fit every spectrum of the loaded Raman map using the parameters configured in the Fit page."
       >
+        <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Run fit on full map</CardTitle>
             <CardDescription>
-              Uses the current background, crop, fit method, and rigid constraints. PeakTracker
-              propagation is enabled by default for robust cross-map convergence.
+              Uses the current background, crop, fit method, peak shape, and rigid constraints.
+              PeakTracker propagation is enabled by default for robust cross-map convergence.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -180,13 +184,15 @@ export function MapPage() {
           </CardContent>
         </Card>
 
+        <PeakShapeCard value={peakShape} onChange={setPeakShape} />
+        </div>
+
         {hasResults && (
           <Tabs value={activeTab} onValueChange={setActiveTab}>
-            <TabsList className="grid w-full grid-cols-5">
+            <TabsList className="grid w-full grid-cols-4">
               <TabsTrigger value="heatmap">2D Heatmap</TabsTrigger>
               <TabsTrigger value="surface">3D Surface</TabsTrigger>
               <TabsTrigger value="profile">Profile cut</TabsTrigger>
-              <TabsTrigger value="custom">Custom param</TabsTrigger>
               <TabsTrigger value="export">Export</TabsTrigger>
             </TabsList>
             <TabsContent value="heatmap">
@@ -203,9 +209,6 @@ export function MapPage() {
             </TabsContent>
             <TabsContent value="profile">
               <ProfileCutTool parameters={mapResults.available_parameters} />
-            </TabsContent>
-            <TabsContent value="custom">
-              <CustomParameterCalculator parameters={mapResults.available_parameters} />
             </TabsContent>
             <TabsContent value="export">
               <MapExportPanel parameters={mapResults.available_parameters} />

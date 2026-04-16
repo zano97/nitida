@@ -2,6 +2,7 @@
 
 export type BackgroundMethod = "polynomial" | "arPLS" | "rolling_ball" | "rubberband" | "SNIP" | "None";
 export type FitMethod = "lmfit" | "curve_fit";
+export type PeakShape = "lorentzian" | "gaussian" | "voigt";
 export type DataFormat = "Standard" | "Leuven";
 export type ExportFormat = "csv" | "excel" | "json";
 export type FigureFormat = "png" | "svg" | "html";
@@ -77,6 +78,7 @@ export interface DetectedPeak {
 export interface FitRequest {
   num_peaks: number;
   method: FitMethod;
+  peak_shape?: PeakShape;
   initial_params?: number[];
   peaks?: PeakInfo[];
   use_rigid_constraints?: boolean;
@@ -109,6 +111,7 @@ export interface FitResultResponse {
 export interface MapAnalysisRequest {
   num_peaks: number;
   method: FitMethod;
+  peak_shape?: PeakShape;
   initial_params?: number[];
   use_reference_point?: boolean;
   background_params?: BackgroundParams;
@@ -130,6 +133,13 @@ export interface MapResultsResponse {
   num_points: number;
   x_values: number[];
   y_values: number[];
+  /**
+   * Monotonic counter that increments on every mutation of the map pivot
+   * tables (refits, custom parameters, reverts). Used as a cache-buster in
+   * heatmap / surface plot query keys so those queries ALWAYS refetch after
+   * a mutation, independent of invalidation behaviour.
+   */
+  map_results_version?: number;
 }
 
 export interface FontSizes {
@@ -186,10 +196,14 @@ export interface Surface3DPlotRequest {
   z_range?: [number, number];
 }
 
+export type ProfileCutMode = "vertical" | "horizontal" | "mean_x" | "mean_y";
+
 export interface ProfileCutPlotRequest {
   parameter: string;
-  points: [number, number][];
-  num_samples: number;
+  mode?: ProfileCutMode;
+  coord?: number;
+  points?: [number, number][];
+  num_samples?: number;
   title?: string;
   x_label?: string;
   y_label?: string;
@@ -205,6 +219,7 @@ export interface RefitPointRequest {
   y: number;
   num_peaks: number;
   method: FitMethod;
+  peak_shape?: PeakShape;
   initial_params?: number[];
   use_rigid_constraints?: boolean;
   rigid_constraints?: Record<string, unknown>;

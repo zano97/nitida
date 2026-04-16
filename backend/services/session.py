@@ -40,6 +40,7 @@ class SessionData:
 
         # Fitting
         self.fit_method: str = 'lmfit'
+        self.peak_shape: str = 'lorentzian'  # 'lorentzian' | 'gaussian' | 'voigt'
         self.fit_params: Optional[np.ndarray] = None
         self.fit_info: Optional[dict] = None
         self.num_peaks: int = 0
@@ -149,6 +150,8 @@ class SessionData:
                 self.crop_max = crop.get('max', self.crop_max)
         if 'fit_method' in updated:
             self.fit_method = str(updated['fit_method'])
+        if 'peak_shape' in updated:
+            self.peak_shape = str(updated['peak_shape'])
         if 'num_peaks' in updated:
             self.num_peaks = int(updated['num_peaks'] or 0)
         if 'literature_peaks' in updated:

@@ -11,7 +11,9 @@ import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
 
 import { useAppStore } from "@/store/appStore";
+import { getMapResults } from "@/api/map";
 import { getHeatmapPlot, getColorscales } from "@/api/visualization";
+import { CustomParameterCalculator } from "@/components/map/CustomParameterCalculator";
 
 export function HeatmapPanel({
   parameters,
@@ -44,6 +46,15 @@ export function HeatmapPanel({
     queryFn: getColorscales,
   });
 
+  // Track the map-pivot version — bumps on every refit / custom parameter /
+  // revert. Keying the plot query on it guarantees a fresh fetch after any
+  // mutation, even if plain invalidation happens to be a no-op.
+  const { data: mapResults } = useQuery({
+    queryKey: ["map", "results"],
+    queryFn: getMapResults,
+  });
+  const mapVersion = mapResults?.map_results_version ?? 0;
+
   useEffect(() => {
     if (!param && parameters.length > 0) setParam(parameters[0]);
   }, [parameters, param, setParam]);
@@ -63,6 +74,7 @@ export function HeatmapPanel({
       showValues,
       highRes,
       freeZoom,
+      mapVersion,
     ],
     queryFn: () =>
       getHeatmapPlot({
@@ -105,6 +117,7 @@ export function HeatmapPanel({
                 ))}
               </SelectContent>
             </Select>
+            <CustomParameterCalculator parameters={parameters} />
             <div>
               <Label className="text-xs">Colorscale</Label>
               <Select value={colorscale} onValueChange={setColorscale}>

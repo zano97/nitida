@@ -35,7 +35,11 @@ from models.schemas import (
 )
 from core.background import subtract_background
 from core.peak_detection import remove_cosmic_rays
-from core.fitting import multi_lorentzian, lorentzian, LMFIT_AVAILABLE
+from core.fitting import (
+    multi_lorentzian, lorentzian,
+    multi_peak, _single_peak, compute_fwhm,
+    LMFIT_AVAILABLE,
+)
 from api.routes_data import get_spectrum_from_point
 from utils.latex import format_latex_for_plotly
 
@@ -292,7 +296,8 @@ async def background_plot(request: Request, body: BackgroundPlotRequest):
 def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.ndarray, num_peaks: int,
                       body: FitPlotRequest, show_residuals: bool,
                       original_intensity: np.ndarray = None,
-                      background_curve: np.ndarray = None) -> go.Figure:
+                      background_curve: np.ndarray = None,
+                      peak_shape: str = "lorentzian") -> go.Figure:
     """Build a publication-quality fit figure matching the legacy Streamlit style.
 
     When background subtraction was applied:
@@ -301,7 +306,7 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
       - Peaks fill from background level upward (not from y=0)
     """
     fonts = _resolve_fonts(body.fonts)
-    fitted = multi_lorentzian(raman_shift, *popt)
+    fitted = multi_peak(raman_shift, peak_shape, *popt)
     has_bg = original_intensity is not None and background_curve is not None
 
     # Decide what to display
@@ -344,14 +349,15 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
             a = float(popt[i * 4])
             b_pos = float(popt[i * 4 + 1])
             c_w = float(popt[i * 4 + 2])
+            d_w = float(popt[i * 4 + 3])
 
-            # Pure Lorentzian shape (no baseline offsets — those are fitting artifacts)
-            pure_shape = a / (1 + ((raman_shift - b_pos) / c_w) ** 2)
+            # Pure peak shape for the selected model (no baseline offsets)
+            pure_shape = _single_peak(raman_shift, peak_shape, a, b_pos, c_w, d_w)
             y_peak = base_level + pure_shape
 
             color_idx = i % len(PEAK_FILLS)
             edge_color = PEAK_FILLS[color_idx].replace("0.35", "0.9")
-            fwhm = 2.0 * abs(c_w)
+            fwhm = compute_fwhm(peak_shape, c_w, d_w)
 
             # Invisible baseline trace (for fill='tonexty')
             fig.add_trace(go.Scatter(
@@ -473,6 +479,7 @@ async def fit_plot(request: Request, body: FitPlotRequest):
         show_residuals=True,
         original_intensity=original_intensity,
         background_curve=background_curve,
+        peak_shape=getattr(session, 'peak_shape', 'lorentzian'),
     )
     result = fig.to_dict()
     result["config"] = PLOTLY_CONFIG
@@ -519,17 +526,19 @@ async def fitted_spectrum_plot(request: Request, body: FittedSpectrumRequest):
     if body.mode == "fitted":
         popt = np.asarray(body.popt_override or session.fit_params or [], dtype=float)
         num_peaks = body.num_peaks
+        peak_shape = getattr(session, 'peak_shape', 'lorentzian')
         if len(popt) >= num_peaks * 4 + 1:
-            fitted = multi_lorentzian(raman_shift, *popt)
+            fitted = multi_peak(raman_shift, peak_shape, *popt)
             global_baseline = popt[-1]
             fig.add_trace(go.Scatter(x=raman_shift, y=fitted, mode="lines", name="Fit",
                                      line=dict(color="#d62728", width=2.5)))
             for i in range(num_peaks):
-                amp = popt[i * 4]
-                pos = popt[i * 4 + 1]
-                sigma = popt[i * 4 + 2]
-                # Show pure peak shape from baseline level (no individual d artifact)
-                pure = amp / (1 + ((raman_shift - pos) / sigma) ** 2) + global_baseline
+                amp = float(popt[i * 4])
+                pos = float(popt[i * 4 + 1])
+                c = float(popt[i * 4 + 2])
+                d = float(popt[i * 4 + 3])
+                # Show pure peak shape from global baseline level
+                pure = _single_peak(raman_shift, peak_shape, amp, pos, c, d) + global_baseline
                 fig.add_trace(go.Scatter(x=raman_shift, y=pure, mode="lines",
                                          name=f"Peak {i + 1}",
                                          line=dict(width=1.2, dash="dot"), opacity=0.8))
@@ -747,42 +756,121 @@ async def profile_cut_plot(request: Request, body: ProfileCutPlotRequest):
         raise HTTPException(status_code=404, detail=f"Parameter '{body.parameter}' not found")
 
     pivot = session.map_results[body.parameter]
-    from scipy.interpolate import RegularGridInterpolator
-    x_vals = np.asarray(pivot.columns, dtype=float)
-    y_vals = np.asarray(pivot.index, dtype=float)
-    z_vals = np.nan_to_num(pivot.values.astype(float), nan=0.0)
+    x_vals = np.asarray(pivot.columns, dtype=float)   # columns → X coords
+    y_vals = np.asarray(pivot.index, dtype=float)     # index   → Y coords
+    z_raw = pivot.values.astype(float)                # shape (len(y), len(x))
 
-    interp = RegularGridInterpolator((y_vals, x_vals), z_vals, method="linear",
-                                     bounds_error=False, fill_value=0.0)
+    # The pivot's index/columns are not guaranteed to be sorted ascending.
+    # RegularGridInterpolator and np.mean don't care about order, but we want
+    # the plotted line to be drawn in the natural left-to-right direction,
+    # so normalize to sorted-ascending axes.
+    x_sort = np.argsort(x_vals)
+    y_sort = np.argsort(y_vals)
+    x_vals_s = x_vals[x_sort]
+    y_vals_s = y_vals[y_sort]
+    z_sorted = z_raw[np.ix_(y_sort, x_sort)]
 
-    if len(body.points) < 2:
-        raise HTTPException(status_code=400, detail="Need at least 2 points")
+    mode = body.mode
+    axis_coord: np.ndarray
+    values: np.ndarray
+    axis_label: str
 
-    distances = [0.0]
-    total = 0.0
-    for i in range(1, len(body.points)):
-        dx = body.points[i][0] - body.points[i - 1][0]
-        dy = body.points[i][1] - body.points[i - 1][1]
-        total += float(np.sqrt(dx * dx + dy * dy))
-        distances.append(total)
+    # Decide which path to take.
+    if mode in ("vertical", "horizontal"):
+        # Real-coordinate single-line cut with interpolation.
+        from scipy.interpolate import RegularGridInterpolator
+        # Use NaN for out-of-bounds / missing so the line has visible gaps
+        # instead of a misleading drop to zero.
+        z_for_interp = np.where(np.isnan(z_sorted), np.nan, z_sorted)
+        interp = RegularGridInterpolator(
+            (y_vals_s, x_vals_s), z_for_interp,
+            method="linear", bounds_error=False, fill_value=np.nan,
+        )
+        n = max(2, int(body.num_samples))
+        if mode == "vertical":
+            if body.coord is None:
+                raise HTTPException(status_code=400, detail="coord required for vertical cut")
+            y_samples = np.linspace(y_vals_s.min(), y_vals_s.max(), n)
+            pts = np.column_stack([y_samples, np.full_like(y_samples, float(body.coord))])
+            values = np.asarray(interp(pts), dtype=float)
+            axis_coord = y_samples
+            axis_label = "Y Position (μm)"
+        else:  # horizontal
+            if body.coord is None:
+                raise HTTPException(status_code=400, detail="coord required for horizontal cut")
+            x_samples = np.linspace(x_vals_s.min(), x_vals_s.max(), n)
+            pts = np.column_stack([np.full_like(x_samples, float(body.coord)), x_samples])
+            values = np.asarray(interp(pts), dtype=float)
+            axis_coord = x_samples
+            axis_label = "X Position (μm)"
 
-    sample_distances = np.linspace(0, total, body.num_samples)
-    sample_values = []
-    for sd in sample_distances:
-        for i in range(1, len(distances)):
-            if sd <= distances[i]:
-                denom = distances[i] - distances[i - 1]
-                frac = (sd - distances[i - 1]) / denom if denom > 0 else 0
-                x = body.points[i - 1][0] + frac * (body.points[i][0] - body.points[i - 1][0])
-                y = body.points[i - 1][1] + frac * (body.points[i][1] - body.points[i - 1][1])
-                sample_values.append(float(interp((y, x))))
-                break
+    elif mode == "mean_x":
+        # Profile as a function of Y: for each Y, average across all X.
+        # axis=1 in the pivot collapses the X (columns) dimension.
+        with np.errstate(all="ignore"):
+            values = np.nanmean(z_sorted, axis=1)
+        axis_coord = y_vals_s
+        axis_label = "Y Position (μm)"
+
+    elif mode == "mean_y":
+        # Profile as a function of X: for each X, average across all Y.
+        # axis=0 collapses the Y (index) dimension.
+        with np.errstate(all="ignore"):
+            values = np.nanmean(z_sorted, axis=0)
+        axis_coord = x_vals_s
+        axis_label = "X Position (μm)"
+
+    elif body.points and len(body.points) >= 2:
+        # Legacy path-through-points mode (kept for backward compatibility).
+        from scipy.interpolate import RegularGridInterpolator
+        z_for_interp = np.where(np.isnan(z_sorted), np.nan, z_sorted)
+        interp = RegularGridInterpolator(
+            (y_vals_s, x_vals_s), z_for_interp,
+            method="linear", bounds_error=False, fill_value=np.nan,
+        )
+        distances = [0.0]
+        total = 0.0
+        for i in range(1, len(body.points)):
+            dx = body.points[i][0] - body.points[i - 1][0]
+            dy = body.points[i][1] - body.points[i - 1][1]
+            total += float(np.sqrt(dx * dx + dy * dy))
+            distances.append(total)
+        sample_distances = np.linspace(0, total, body.num_samples)
+        sample_values = []
+        for sd in sample_distances:
+            for i in range(1, len(distances)):
+                if sd <= distances[i]:
+                    denom = distances[i] - distances[i - 1]
+                    frac = (sd - distances[i - 1]) / denom if denom > 0 else 0
+                    x = body.points[i - 1][0] + frac * (body.points[i][0] - body.points[i - 1][0])
+                    y = body.points[i - 1][1] + frac * (body.points[i][1] - body.points[i - 1][1])
+                    sample_values.append(float(interp((y, x))))
+                    break
+        values = np.asarray(sample_values, dtype=float)
+        axis_coord = sample_distances
+        axis_label = "Distance (μm)"
+
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide mode ∈ {vertical, horizontal, mean_x, mean_y} with coord, or legacy points",
+        )
+
+    # Drop fully-NaN prefix/suffix so the trace starts/ends at real data,
+    # but keep interior NaNs as gaps (Plotly draws a break).
+    if np.all(np.isnan(values)):
+        # Nothing to plot — still return a valid empty figure.
+        axis_coord = np.asarray([], dtype=float)
+        values = np.asarray([], dtype=float)
 
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=sample_distances, y=sample_values, mode="lines",
-                             line=dict(color="#1f77b4", width=2)))
+    fig.add_trace(go.Scatter(
+        x=axis_coord, y=values, mode="lines",
+        line=dict(color="#1f77b4", width=2),
+        connectgaps=False,
+    ))
     title = body.title or f"Profile cut — {body.parameter}"
-    x_label = body.x_label or "Distance (μm)"
+    x_label = body.x_label or axis_label
     y_label = body.y_label or body.parameter
     fig.update_layout(
         title=_fmt(title),
@@ -812,7 +900,8 @@ def _figure_for_export(session, plot_type: str, body: Dict[str, Any]) -> go.Figu
         popt = np.asarray(session.fit_params, dtype=float)
         req = FitPlotRequest(**body)
         return _build_fit_figure(raman_shift, intensity, popt, session.num_peaks, req,
-                                 show_residuals=(plot_type == "fit"))
+                                 show_residuals=(plot_type == "fit"),
+                                 peak_shape=getattr(session, 'peak_shape', 'lorentzian'))
     if plot_type == "spectrum":
         req = SpectrumPlotRequest(**body)
         raman_shift, intensity = _get_working_spectrum(session, req.x, req.y, apply_processing=req.show_processed)

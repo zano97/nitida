@@ -13,6 +13,8 @@ from core.peak_detection import detect_peaks, remove_cosmic_rays
 from core.background import subtract_background
 from core.fitting import (
     multi_lorentzian, lorentzian,
+    multi_peak, _single_peak,
+    compute_fwhm, eta_for_shape,
     robust_multi_peak_fit, robust_multi_peak_fit_lmfit, fit_multi_peaks,
     guess_initial_parameters, compare_fitting_methods,
     LMFIT_AVAILABLE,
@@ -112,6 +114,7 @@ async def fit_spectrum(request: Request, body: FitRequest):
 
     # Choose fitting method
     use_lmfit = body.method.value == 'lmfit' and LMFIT_AVAILABLE
+    peak_shape = body.peak_shape.value
 
     # Build rigid constraints dict if provided
     rigid_constraints = None
@@ -127,6 +130,7 @@ async def fit_spectrum(request: Request, body: FitRequest):
                 max_iterations=body.max_iterations,
                 use_rigid_constraints=body.use_rigid_constraints,
                 rigid_constraints=rigid_constraints,
+                peak_shape=peak_shape,
             )
         else:
             popt, fit_info = fit_multi_peaks(
@@ -135,21 +139,22 @@ async def fit_spectrum(request: Request, body: FitRequest):
                 num_peaks=num_peaks,
                 use_rigid_constraints=body.use_rigid_constraints,
                 rigid_constraints=rigid_constraints,
+                peak_shape=peak_shape,
             )
 
         # Calculate fitted curve and components
-        fitted = multi_lorentzian(raman_shift, *popt)
+        fitted = multi_peak(raman_shift, peak_shape, *popt)
         residuals = intensity - fitted
 
         # Individual peak components
         components = []
         baseline = popt[-1] if len(popt) > num_peaks * 4 else 0
         for i in range(num_peaks):
-            a = popt[i * 4]
-            b = popt[i * 4 + 1]
-            c = popt[i * 4 + 2]
-            d = popt[i * 4 + 3]
-            component = lorentzian(raman_shift, a, b, c, d) + baseline / num_peaks
+            a = float(popt[i * 4])
+            b = float(popt[i * 4 + 1])
+            c = float(popt[i * 4 + 2])
+            d = float(popt[i * 4 + 3])
+            component = _single_peak(raman_shift, peak_shape, a, b, c, d) + baseline / num_peaks
             components.append(component.tolist())
 
         # Store fit results in session
@@ -157,17 +162,21 @@ async def fit_spectrum(request: Request, body: FitRequest):
         session.fit_info = fit_info
         session.num_peaks = num_peaks
         session.fit_method = body.method.value
+        session.peak_shape = peak_shape
 
         # Build peak info for response
         peaks_info = []
         for i in range(num_peaks):
+            c_slot = float(popt[i * 4 + 2])
+            d_slot = float(popt[i * 4 + 3])
             peaks_info.append({
                 'index': i + 1,
                 'amplitude': float(popt[i * 4]),
                 'position': float(popt[i * 4 + 1]),
-                'sigma': float(popt[i * 4 + 2]),
-                'fwhm': float(2 * abs(popt[i * 4 + 2])),
-                'baseline': float(popt[i * 4 + 3]),
+                'sigma': abs(c_slot),
+                'fwhm': compute_fwhm(peak_shape, c_slot, d_slot),
+                'baseline': d_slot,
+                'eta': eta_for_shape(peak_shape, d_slot),
             })
 
         return FitResultResponse(
@@ -209,6 +218,7 @@ async def compare_methods(request: Request, body: FitRequest):
             raman_shift, intensity,
             initial_params=initial_params,
             num_peaks=body.num_peaks,
+            peak_shape=body.peak_shape.value,
         )
         # JSON-sanitize: numpy arrays → lists, non-serializable info fields dropped
         def _clean(d):
@@ -249,29 +259,33 @@ async def get_fit_results(request: Request):
     raman_shift, intensity = _get_working_spectrum(session)
     popt = session.fit_params
     num_peaks = session.num_peaks
+    peak_shape = getattr(session, 'peak_shape', 'lorentzian')
 
-    fitted = multi_lorentzian(raman_shift, *popt)
+    fitted = multi_peak(raman_shift, peak_shape, *popt)
     residuals = intensity - fitted
 
     components = []
     baseline = popt[-1] if len(popt) > num_peaks * 4 else 0
     for i in range(num_peaks):
-        a = popt[i * 4]
-        b = popt[i * 4 + 1]
-        c = popt[i * 4 + 2]
-        d = popt[i * 4 + 3]
-        component = lorentzian(raman_shift, a, b, c, d) + baseline / num_peaks
+        a = float(popt[i * 4])
+        b = float(popt[i * 4 + 1])
+        c = float(popt[i * 4 + 2])
+        d = float(popt[i * 4 + 3])
+        component = _single_peak(raman_shift, peak_shape, a, b, c, d) + baseline / num_peaks
         components.append(component.tolist())
 
     peaks_info = []
     for i in range(num_peaks):
+        c_slot = float(popt[i * 4 + 2])
+        d_slot = float(popt[i * 4 + 3])
         peaks_info.append({
             'index': i + 1,
             'amplitude': float(popt[i * 4]),
             'position': float(popt[i * 4 + 1]),
-            'sigma': float(popt[i * 4 + 2]),
-            'fwhm': float(2 * abs(popt[i * 4 + 2])),
-            'baseline': float(popt[i * 4 + 3]),
+            'sigma': abs(c_slot),
+            'fwhm': compute_fwhm(peak_shape, c_slot, d_slot),
+            'baseline': d_slot,
+            'eta': eta_for_shape(peak_shape, d_slot),
         })
 
     return FitResultResponse(

@@ -23,6 +23,12 @@ class FitMethod(str, Enum):
     curve_fit = "curve_fit"
 
 
+class PeakShape(str, Enum):
+    lorentzian = "lorentzian"
+    gaussian = "gaussian"
+    voigt = "voigt"
+
+
 class DataFormat(str, Enum):
     standard = "Standard"
     leuven = "Leuven"
@@ -95,6 +101,7 @@ class PeakInfo(BaseModel):
 class FitRequest(BaseModel):
     num_peaks: int
     method: FitMethod = FitMethod.lmfit
+    peak_shape: PeakShape = PeakShape.lorentzian
     initial_params: Optional[List[float]] = None
     peaks: Optional[List[PeakInfo]] = None
     use_rigid_constraints: bool = False
@@ -110,6 +117,7 @@ class CropRequest(BaseModel):
 class MapAnalysisRequest(BaseModel):
     num_peaks: int
     method: FitMethod = FitMethod.lmfit
+    peak_shape: PeakShape = PeakShape.lorentzian
     initial_params: Optional[List[float]] = None
     use_reference_point: bool = True
     background_params: Optional[BackgroundParams] = None
@@ -148,6 +156,7 @@ class RefitPointRequest(BaseModel):
     y: float
     num_peaks: int
     method: FitMethod = FitMethod.lmfit
+    peak_shape: PeakShape = PeakShape.lorentzian
     initial_params: Optional[List[float]] = None
     use_rigid_constraints: bool = False
     rigid_constraints: Optional[Dict[str, Any]] = None
@@ -248,7 +257,15 @@ class Surface3DPlotRequest(BaseModel):
 
 class ProfileCutPlotRequest(BaseModel):
     parameter: str
-    points: List[List[float]]
+    # New API: mode-driven cuts using real coordinates.
+    #   "vertical"  — cut along Y at fixed X=coord (plot x-axis: Y, μm)
+    #   "horizontal" — cut along X at fixed Y=coord (plot x-axis: X, μm)
+    #   "mean_x"    — for each Y, mean over all X (plot x-axis: Y, μm)
+    #   "mean_y"    — for each X, mean over all Y (plot x-axis: X, μm)
+    mode: Optional[str] = None
+    coord: Optional[float] = None
+    # Legacy API: free-form path through points. Kept for backward compat.
+    points: Optional[List[List[float]]] = None
     num_samples: int = 100
     title: Optional[str] = None
     x_label: Optional[str] = None
@@ -364,6 +381,10 @@ class MapResultsResponse(BaseModel):
     num_points: int
     x_values: List[float]
     y_values: List[float]
+    # Monotonic counter that increments on every mutation of map_results
+    # (refits, custom-parameter additions, etc.). Used by the frontend as a
+    # cache-buster so heatmap / surface plots always refetch after a mutation.
+    map_results_version: int = 0
 
 
 class HeatmapDataResponse(BaseModel):

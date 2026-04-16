@@ -80,6 +80,10 @@ export default {
           "0%": { transform: "scale(0.8)", opacity: "0" },
           "100%": { transform: "scale(1)", opacity: "1" },
         },
+        shimmer: {
+          "0%": { transform: "translateX(-100%)" },
+          "100%": { transform: "translateX(100%)" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -89,6 +93,7 @@ export default {
         "slide-in-from-right": "slide-in-from-right 0.3s ease-out",
         "zoom-in": "zoom-in 0.25s cubic-bezier(0.22, 1, 0.36, 1)",
         "slide-out-to-right": "slide-out-to-right 0.2s ease-in",
+        shimmer: "shimmer 1.4s linear infinite",
       },
       fontFamily: {
         sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"],

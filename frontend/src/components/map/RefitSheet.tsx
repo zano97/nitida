@@ -40,6 +40,7 @@ export function RefitSheet({ open, onOpenChange, selectedPoint }: RefitSheetProp
   const qc = useQueryClient();
   const numPeaks = useAppStore((s) => s.numPeaks);
   const fitMethod = useAppStore((s) => s.fitMethod);
+  const peakShape = useAppStore((s) => s.peakShape);
 
   const x = selectedPoint?.x ?? 0;
   const y = selectedPoint?.y ?? 0;
@@ -98,7 +99,7 @@ export function RefitSheet({ open, onOpenChange, selectedPoint }: RefitSheetProp
         rc = {};
         for (let i = 0; i < constraints.length; i++) rc[String(i)] = constraints[i];
       }
-      return refitPoint({ x, y, num_peaks: numPeaks, method: fitMethod, initial_params: ip, use_rigid_constraints: useRigid, rigid_constraints: rc });
+      return refitPoint({ x, y, num_peaks: numPeaks, method: fitMethod, peak_shape: peakShape, initial_params: ip, use_rigid_constraints: useRigid, rigid_constraints: rc });
     },
     onSuccess: (r) => {
       setPointPopt(r.popt);
@@ -106,8 +107,12 @@ export function RefitSheet({ open, onOpenChange, selectedPoint }: RefitSheetProp
       setIsRefitted(true);
       if (r.peaks) setAdjustments(r.peaks.map((pk: any) => ({ amplitude: pk.amplitude ?? 0, position: pk.position ?? 0, width: pk.sigma ?? (pk.fwhm ? pk.fwhm / 2 : 5) })));
       if (r.popt.length > 0) setBaseline(r.popt[r.popt.length - 1]);
-      qc.invalidateQueries({ queryKey: ["viz", "heatmap-plot"], refetchType: "all" });
-      qc.invalidateQueries({ queryKey: ["viz", "surface-plot"], refetchType: "all" });
+      // 1. Refetch map results FIRST so map_results_version advances.
+      // 2. Then force-refetch heatmap / surface plots which key off that
+      //    version — guarantees the pixel color visibly updates.
+      qc.refetchQueries({ queryKey: ["map", "results"] });
+      qc.refetchQueries({ queryKey: ["viz", "heatmap-plot"] });
+      qc.refetchQueries({ queryKey: ["viz", "surface-plot"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       viewMut.mutate({ tmode: "fitted", popt: r.popt });
     },
@@ -120,8 +125,9 @@ export function RefitSheet({ open, onOpenChange, selectedPoint }: RefitSheetProp
       setIsRefitted(false);
       setOriginalParams(null);
       loadParams.mutate();
-      qc.invalidateQueries({ queryKey: ["viz", "heatmap-plot"], refetchType: "all" });
-      qc.invalidateQueries({ queryKey: ["viz", "surface-plot"], refetchType: "all" });
+      qc.refetchQueries({ queryKey: ["map", "results"] });
+      qc.refetchQueries({ queryKey: ["viz", "heatmap-plot"] });
+      qc.refetchQueries({ queryKey: ["viz", "surface-plot"] });
       qc.invalidateQueries({ queryKey: ["map"] });
     },
     onError: (err: any) => toast.error(err?.response?.data?.detail ?? "Revert failed"),

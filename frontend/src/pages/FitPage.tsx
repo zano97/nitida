@@ -11,6 +11,8 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Section } from "@/components/common/Section";
 import { NumberInput } from "@/components/common/NumberInput";
+import { PeakShapeCard } from "@/components/fit/PeakShapeCard";
+import { buildInitialParams } from "@/utils/peakSeed";
 import { SliderWithValue } from "@/components/common/SliderWithValue";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -31,6 +33,8 @@ export function FitPage() {
 
   const fitMethod = useAppStore((s) => s.fitMethod);
   const setFitMethod = useAppStore((s) => s.setFitMethod);
+  const peakShape = useAppStore((s) => s.peakShape);
+  const setPeakShape = useAppStore((s) => s.setPeakShape);
   const numPeaks = useAppStore((s) => s.numPeaks);
   const setNumPeaks = useAppStore((s) => s.setNumPeaks);
   const mode = useAppStore((s) => s.peakSelectionMode);
@@ -102,15 +106,25 @@ export function FitPage() {
     },
   });
 
+  // Shared "re-pull everything" handler so fit-plot always redraws after a fit,
+  // even when the user just flips peak shape or tweaks peak selection.
+  const onFitSuccess = (data: any) => {
+    // Seed fitResults with the mutation response so the UI reflects the new fit
+    // immediately (no waiting on the GET /fitting/results roundtrip).
+    if (data) qc.setQueryData(["fitting", "results"], data);
+    // Force an immediate refetch of the fit plot — `refetchQueries` bypasses
+    // staleTime and data-equality checks that `invalidateQueries` relies on.
+    qc.refetchQueries({ queryKey: ["viz", "fit-plot"] });
+    qc.invalidateQueries({ queryKey: ["fitting", "results"] });
+    qc.invalidateQueries({ queryKey: ["data", "info"] });
+  };
+
   // Fit
   const fitMut = useMutation({
     mutationFn: () => {
       const initial_params =
         mode === "manual"
-          ? [
-              ...manualPeaks.flatMap((p) => [p.amplitude, p.position, p.width, 0]),
-              0,
-            ]
+          ? buildInitialParams(peakShape, manualPeaks)
           : undefined;
       const peaks =
         mode === "literature"
@@ -119,6 +133,7 @@ export function FitPage() {
       return runFit({
         num_peaks: numPeaks,
         method: fitMethod,
+        peak_shape: peakShape,
         initial_params,
         peaks,
         use_rigid_constraints: useRigid,
@@ -126,11 +141,7 @@ export function FitPage() {
         max_iterations: 5,
       });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["fitting", "results"] });
-      qc.invalidateQueries({ queryKey: ["viz", "fit-plot"] });
-      qc.invalidateQueries({ queryKey: ["data", "info"] });
-    },
+    onSuccess: onFitSuccess,
   });
 
   // Fit selected detected peaks directly
@@ -141,19 +152,20 @@ export function FitPage() {
       return runFit({
         num_peaks: selected.length,
         method: fitMethod,
-        initial_params: [
-          ...selected.flatMap((p) => [p.height, p.position, p.width, 0]),
-          0,
-        ],
+        peak_shape: peakShape,
+        initial_params: buildInitialParams(
+          peakShape,
+          selected.map((p) => ({
+            amplitude: p.height,
+            position: p.position,
+            width: p.width,
+          })),
+        ),
         use_rigid_constraints: false,
         max_iterations: 5,
       });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["fitting", "results"] });
-      qc.invalidateQueries({ queryKey: ["viz", "fit-plot"] });
-      qc.invalidateQueries({ queryKey: ["data", "info"] });
-    },
+    onSuccess: onFitSuccess,
   });
 
   const { data: fitResults } = useQuery({
@@ -316,6 +328,7 @@ export function FitPage() {
       compareFits({
         num_peaks: numPeaks,
         method: fitMethod,
+        peak_shape: peakShape,
         max_iterations: 5,
       }),
     onSuccess: (r) => {
@@ -370,7 +383,7 @@ export function FitPage() {
     <div className="space-y-6">
       <Section
         title="Peak fitting"
-        description="Fit Lorentzian peaks to the current sample spectrum. Use lmfit for robust convergence or curve_fit for speed."
+        description="Fit Lorentzian, Gaussian, or pseudo-Voigt peaks to the current sample spectrum. Use lmfit for robust convergence or curve_fit for speed."
       >
         <div className="grid gap-6 lg:grid-cols-[400px_1fr]">
           <div className="space-y-4">
@@ -400,6 +413,9 @@ export function FitPage() {
                 </RadioGroup>
               </CardContent>
             </Card>
+
+            {/* Peak shape */}
+            <PeakShapeCard value={peakShape} onChange={setPeakShape} />
 
             {/* Mode */}
             <Card>

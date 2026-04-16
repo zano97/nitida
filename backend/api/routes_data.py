@@ -4,10 +4,14 @@ Data management API routes: file upload, parsing, spectrum retrieval.
 
 import asyncio
 import os
+import tempfile
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, Request, UploadFile, File, Form, HTTPException
 from typing import Optional
+
+# 4 MB chunks keep RAM bounded during streaming uploads of multi-GB files.
+UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
 
 from models.schemas import (
     LoadPathRequest, SpectrumRequest, SetSampleRequest,
@@ -86,15 +90,31 @@ async def upload_file(
     max_lines: Optional[int] = Form(None),
     downsample: Optional[int] = Form(None),
 ):
-    """Upload and parse a Raman data file."""
+    """Upload and parse a Raman data file.
+
+    Streams the multipart payload to a temporary file in 4 MB chunks so that
+    arbitrarily large uploads (multi-GB Raman maps) do not materialise the
+    whole body in RAM. The temp file is deleted in a finally block even if
+    the client cancels the request mid-upload (FastAPI raises CancelledError
+    which still triggers finally).
+    """
     session = request.state.session
 
+    tmp_path: Optional[str] = None
     try:
-        # Read upload (already async)
-        content = await file.read()
-        file_content = content.decode('utf-8', errors='replace')
+        # Stream the upload to a temp file on disk. UploadFile internally uses a
+        # SpooledTemporaryFile so chunks are already spilled to disk after ~1 MB;
+        # we just avoid the double-materialisation that `await file.read()` causes.
+        with tempfile.NamedTemporaryFile(mode='wb', delete=False, suffix='.upload') as tmp:
+            tmp_path = tmp.name
+            while True:
+                chunk = await file.read(UPLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                tmp.write(chunk)
 
-        # Parse in a thread to avoid blocking the event loop
+        # Read and parse from disk in a worker thread so the event loop stays responsive.
+        file_content = await asyncio.to_thread(_read_text_file, tmp_path)
         data = await asyncio.to_thread(
             _parse_file_content, file_content, data_format, max_lines
         )
@@ -127,6 +147,12 @@ async def upload_file(
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 @router.post("/load-path")

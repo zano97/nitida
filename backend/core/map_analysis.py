@@ -25,6 +25,8 @@ from core.fitting import (
     convert_lmfit_result_to_popt,
     robust_multi_peak_fit_lmfit,
     fit_multi_peaks,
+    compute_fwhm,
+    eta_for_shape,
     LMFIT_AVAILABLE,
 )
 
@@ -49,9 +51,24 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 def _fit_lmfit_worker(args: Tuple) -> Dict[str, Any]:
-    """Fit one spectrum with lmfit. Top-level function for multiprocessing."""
+    """Fit one spectrum with lmfit. Top-level function for multiprocessing.
+
+    Args tuple order (keep in sync with the caller):
+        (x, y, raman_shift, intensity, initial_params, num_peaks,
+         bg_params, excluded_regions, crop_params, peak_shape)
+    """
     (x, y, raman_shift, intensity, initial_params, num_peaks,
-     bg_params, excluded_regions, crop_params) = args
+     bg_params, excluded_regions, crop_params, peak_shape) = args
+
+    def _empty(reason_eta: float = 1.0) -> Dict[str, Any]:
+        pk: Dict[str, float] = {}
+        for j in range(num_peaks):
+            pk[f"peak{j + 1}_pos"] = 0.0
+            pk[f"peak{j + 1}_amp"] = 0.0
+            pk[f"peak{j + 1}_fwhm"] = 0.0
+            pk[f"peak{j + 1}_eta"] = reason_eta
+        return {"x": x, "y": y, **pk, "fit_redchi": 999.0, "r_squared": 0.0,
+                "_popt": None, "_quality": 999.0}
 
     raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
@@ -71,25 +88,23 @@ def _fit_lmfit_worker(args: Tuple) -> Dict[str, Any]:
         raman_shift, intensity = raman_shift[mask], intensity[mask]
 
     if len(raman_shift) < 10:
-        pk = {}
-        for j in range(num_peaks):
-            pk[f"peak{j + 1}_pos"] = 0.0
-            pk[f"peak{j + 1}_amp"] = 0.0
-            pk[f"peak{j + 1}_fwhm"] = 0.0
-        return {"x": x, "y": y, **pk, "fit_redchi": 999.0, "r_squared": 0.0,
-                "_popt": None, "_quality": 999.0}
+        return _empty(eta_for_shape(peak_shape, 0.0))
 
     try:
         popt, fit_info = robust_multi_peak_fit_lmfit(
             raman_shift, intensity, initial_params, num_peaks, max_iterations=3,
+            peak_shape=peak_shape,
         )
 
         pk: Dict[str, float] = {}
         for j in range(num_peaks):
             if j * 4 + 3 < len(popt):
+                c_slot = float(popt[j * 4 + 2])
+                d_slot = float(popt[j * 4 + 3])
                 pk[f"peak{j + 1}_pos"] = float(popt[j * 4 + 1])
                 pk[f"peak{j + 1}_amp"] = float(popt[j * 4])
-                pk[f"peak{j + 1}_fwhm"] = 2.0 * abs(float(popt[j * 4 + 2]))
+                pk[f"peak{j + 1}_fwhm"] = compute_fwhm(peak_shape, c_slot, d_slot)
+                pk[f"peak{j + 1}_eta"] = eta_for_shape(peak_shape, d_slot)
 
         redchi = float(
             fit_info.get("redchi",
@@ -112,13 +127,7 @@ def _fit_lmfit_worker(args: Tuple) -> Dict[str, Any]:
         return result
 
     except Exception:
-        pk = {}
-        for j in range(num_peaks):
-            pk[f"peak{j + 1}_pos"] = 0.0
-            pk[f"peak{j + 1}_amp"] = 0.0
-            pk[f"peak{j + 1}_fwhm"] = 0.0
-        return {"x": x, "y": y, **pk, "fit_redchi": 999.0, "r_squared": 0.0,
-                "_popt": None, "_quality": 999.0}
+        return _empty(eta_for_shape(peak_shape, 0.0))
 
 
 # ---------------------------------------------------------------------------
@@ -128,8 +137,11 @@ def _fit_lmfit_worker(args: Tuple) -> Dict[str, Any]:
 def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
     """Process one (x, y) spectrum.
 
-    Signature mirrors app.py:3943-4086 — kept as a single-tuple argument so the
-    function remains compatible with ``multiprocessing.Pool.imap``.
+    Args tuple order (keep in sync with the caller):
+        (x, y, raman_shift, intensity, peak_params, num_peaks,
+         background_params, excluded_regions, use_lmfit,
+         crop_params, use_rigid_constraints, rigid_constraints,
+         peak_shape)
 
     Preserves the legacy "sort peaks by position" behavior so the resulting
     heatmaps stay consistent across the map.
@@ -138,7 +150,10 @@ def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
         x, y, raman_shift, intensity, peak_params, num_peaks,
         background_params, excluded_regions, use_lmfit,
         crop_params, use_rigid_constraints, rigid_constraints,
+        peak_shape,
     ) = args
+
+    default_eta = eta_for_shape(peak_shape, 0.0)
 
     def empty_result() -> Dict[str, Any]:
         peak_info: Dict[str, float] = {}
@@ -146,6 +161,7 @@ def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
             peak_info[f"peak{j + 1}_pos"] = 0.0
             peak_info[f"peak{j + 1}_amp"] = 0.0
             peak_info[f"peak{j + 1}_fwhm"] = 0.0
+            peak_info[f"peak{j + 1}_eta"] = default_eta
         result: Dict[str, Any] = {"x": x, "y": y, **peak_info, "r_squared": 0.0}
         if num_peaks > 1:
             for j in range(num_peaks):
@@ -182,12 +198,14 @@ def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
                 max_iterations=5,
                 use_rigid_constraints=use_rigid_constraints,
                 rigid_constraints=rigid_constraints,
+                peak_shape=peak_shape,
             )
         else:
             popt, fit_info = fit_multi_peaks(
                 raman_shift, intensity, peak_params, num_peaks,
                 use_rigid_constraints=use_rigid_constraints,
                 rigid_constraints=rigid_constraints,
+                peak_shape=peak_shape,
             )
 
         has_peak_data = (
@@ -205,18 +223,28 @@ def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
         for j in range(num_peaks):
             if fit_info and "peaks" in fit_info and j < len(fit_info["peaks"]):
                 pd_entry = fit_info["peaks"][j]
-                amplitude = pd_entry["amplitude"]
-                position = pd_entry["position"]
-                fwhm = pd_entry["fwhm"]
+                amplitude = float(pd_entry["amplitude"])
+                position = float(pd_entry["position"])
+                fwhm = float(pd_entry["fwhm"])
+                eta_val = float(pd_entry.get("eta", default_eta))
+                # Keep the raw 3rd/4th slot values from popt so we can reconstruct
+                # the original popt after sorting without losing shape-specific meaning.
+                c_slot = float(popt[j * 4 + 2]) if (popt is not None and j * 4 + 2 < len(popt)) else 0.0
+                d_slot = float(popt[j * 4 + 3]) if (popt is not None and j * 4 + 3 < len(popt)) else 0.0
             else:
                 amplitude = float(popt[j * 4])
                 position = float(popt[j * 4 + 1])
-                width = float(popt[j * 4 + 2])
-                fwhm = 2 * abs(width)
+                c_slot = float(popt[j * 4 + 2])
+                d_slot = float(popt[j * 4 + 3])
+                fwhm = compute_fwhm(peak_shape, c_slot, d_slot)
+                eta_val = eta_for_shape(peak_shape, d_slot)
             peak_data_list.append({
                 "amplitude": amplitude,
                 "position": position,
                 "fwhm": fwhm,
+                "eta": eta_val,
+                "_c": c_slot,
+                "_d": d_slot,
             })
 
         # Sort by position — preserves legacy behavior from app.py:4044
@@ -227,15 +255,19 @@ def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
             peak_info[f"peak{j + 1}_pos"] = pd_entry["position"]
             peak_info[f"peak{j + 1}_amp"] = pd_entry["amplitude"]
             peak_info[f"peak{j + 1}_fwhm"] = pd_entry["fwhm"]
+            peak_info[f"peak{j + 1}_eta"] = pd_entry["eta"]
 
         result: Dict[str, Any] = {"x": x, "y": y, **peak_info}
 
-        # Build sorted popt matching the sorted peak order
+        # Build sorted popt matching the sorted peak order — preserve the original
+        # 3rd/4th slots so the saved popt can be replayed exactly.
         if popt is not None:
             sorted_popt = []
             for pd_entry in peak_data_list:
-                sorted_popt.extend([pd_entry["amplitude"], pd_entry["position"], pd_entry["fwhm"] / 2, 0.0])
-            # Append global baseline from original popt
+                sorted_popt.extend([
+                    pd_entry["amplitude"], pd_entry["position"],
+                    pd_entry["_c"], pd_entry["_d"],
+                ])
             sorted_popt.append(float(popt[-1]) if len(popt) > num_peaks * 4 else 0.0)
             result["popt_json"] = ",".join(str(v) for v in sorted_popt)
 
@@ -278,6 +310,7 @@ def analyze_multi_peak_map(
     crop_params: Optional[Tuple[float, float]] = None,
     use_rigid_constraints: bool = False,
     rigid_constraints: Optional[dict] = None,
+    peak_shape: str = "lorentzian",
 ) -> Dict[str, pd.DataFrame]:
     """Analyze a whole Raman map by fitting ``num_peaks`` Lorentzians at each point.
 
@@ -298,6 +331,7 @@ def analyze_multi_peak_map(
             x, y, raman_shift, intensity, peak_params, num_peaks,
             background_params, excluded_regions, use_lmfit,
             crop_params, use_rigid_constraints, rigid_constraints,
+            peak_shape,
         ))
 
     results_list: List[Dict[str, Any]] = []
@@ -347,6 +381,7 @@ def analyze_multi_peak_map_lmfit(
     excluded_regions: Optional[list] = None,
     peak_sensitivity: float = 0.05,
     crop_params: Optional[Tuple[float, float]] = None,
+    peak_shape: str = "lorentzian",
 ) -> Dict[str, pd.DataFrame]:
     """lmfit map analysis with wave-front parallelism and neighbor propagation.
 
@@ -362,7 +397,7 @@ def analyze_multi_peak_map_lmfit(
     n_workers = os.cpu_count() or 4
 
     # Create lmfit model once
-    model, default_params = create_lmfit_model(num_peaks)
+    model, default_params = create_lmfit_model(num_peaks, peak_shape=peak_shape)
 
     # Pad / trim initial params
     expected_params = num_peaks * 4 + 1
@@ -373,7 +408,7 @@ def analyze_multi_peak_map_lmfit(
     elif len(peak_params) > expected_params:
         peak_params = peak_params[:expected_params]
 
-    initial_lmfit_params = convert_popt_to_lmfit_params(peak_params, num_peaks)
+    initial_lmfit_params = convert_popt_to_lmfit_params(peak_params, num_peaks, peak_shape=peak_shape)
 
     # Build BFS waves from center for wave-front parallel processing
     _RND = 6
@@ -445,6 +480,7 @@ def analyze_multi_peak_map_lmfit(
                 tasks.append((
                     wx, wy, rs, intens, init, num_peaks,
                     background_params, excluded_regions, crop_params,
+                    peak_shape,
                 ))
 
             if len(tasks) > 1 and n_workers > 1:

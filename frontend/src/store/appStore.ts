@@ -6,6 +6,7 @@ import type {
   FitMethod,
   FontSizes,
   PeakInfo,
+  PeakShape,
 } from "@/types/api";
 import { DEFAULT_BG_PARAMS, DEFAULT_FONTS } from "@/types/api";
 
@@ -39,6 +40,7 @@ interface AppState {
 
   // Fitting
   fitMethod: FitMethod;
+  peakShape: PeakShape;
   numPeaks: number;
   peakSelectionMode: PeakSelectionMode;
   peakSensitivity: number;
@@ -98,6 +100,7 @@ interface AppState {
   setBackgroundApplied: (b: boolean) => void;
   setCropRange: (r: [number | null, number | null]) => void;
   setFitMethod: (m: FitMethod) => void;
+  setPeakShape: (s: PeakShape) => void;
   setNumPeaks: (n: number) => void;
   setPeakSelectionMode: (m: PeakSelectionMode) => void;
   setPeakSensitivity: (n: number) => void;
@@ -143,7 +146,7 @@ interface AppState {
 type AppStateData = Omit<AppState,
   | "setDataFormat" | "setMaterialName" | "setSampleCoords" | "setBackgroundParams"
   | "setExcludedRegions" | "addExcludedRegion" | "removeExcludedRegion" | "clearExcludedRegions"
-  | "setBackgroundApplied" | "setCropRange" | "setFitMethod" | "setNumPeaks" | "setPeakSelectionMode"
+  | "setBackgroundApplied" | "setCropRange" | "setFitMethod" | "setPeakShape" | "setNumPeaks" | "setPeakSelectionMode"
   | "setPeakSensitivity" | "setMinPeakWidth" | "setManualPeaks" | "setSelectedPeaks"
   | "setLiteraturePeaks" | "setUseRigidConstraints" | "setRigidConstraints" | "setGlobalBaseline"
   | "setPublicationLabels" | "setPublicationFonts" | "setPublicationColors" | "setHeatmapParameter"
@@ -164,6 +167,7 @@ const INITIAL: AppStateData = {
   backgroundApplied: false,
   cropRange: [null, null],
   fitMethod: "lmfit",
+  peakShape: "lorentzian",
   numPeaks: 2,
   peakSelectionMode: "auto",
   peakSensitivity: 0.05,
@@ -186,8 +190,8 @@ const INITIAL: AppStateData = {
   heatmapMax: null,
   heatmapShowGrid: true,
   heatmapShowValues: true,
-  heatmapHighRes: false,
-  heatmapFreeZoom: true,
+  heatmapHighRes: true,
+  heatmapFreeZoom: false,
   surfaceParameter: null,
   surfaceColorscale: "Viridis",
   surfaceCameraPreset: "Publication (45°)",
@@ -227,6 +231,7 @@ export const useAppStore = create<AppState>()(
       setBackgroundApplied: (backgroundApplied) => set({ backgroundApplied }),
       setCropRange: (cropRange) => set({ cropRange }),
       setFitMethod: (fitMethod) => set({ fitMethod }),
+      setPeakShape: (peakShape) => set({ peakShape }),
       setNumPeaks: (numPeaks) => set({ numPeaks }),
       setPeakSelectionMode: (peakSelectionMode) => set({ peakSelectionMode }),
       setPeakSensitivity: (peakSensitivity) => set({ peakSensitivity }),
@@ -287,6 +292,17 @@ export const useAppStore = create<AppState>()(
           publicationColors: s.publicationColors,
         })),
     }),
-    { name: "ramanlab.appStore", version: 1 },
+    {
+      name: "ramanlab.appStore",
+      version: 2,
+      migrate: (persisted: any, version) => {
+        // v1 → v2: introduce peakShape (default lorentzian). Older saved state won't
+        // have it so we inject the default explicitly instead of relying on TS default.
+        if (version < 2 && persisted && typeof persisted === "object") {
+          if (persisted.peakShape === undefined) persisted.peakShape = "lorentzian";
+        }
+        return persisted;
+      },
+    },
   ),
 );

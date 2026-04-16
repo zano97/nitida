@@ -17,7 +17,9 @@ from models.schemas import (
 from core.peak_detection import remove_cosmic_rays
 from core.background import subtract_background
 from core.fitting import (
-    multi_lorentzian, robust_multi_peak_fit_lmfit, fit_multi_peaks,
+    multi_lorentzian, multi_peak,
+    compute_fwhm, eta_for_shape,
+    robust_multi_peak_fit_lmfit, fit_multi_peaks,
     LMFIT_AVAILABLE,
 )
 from api.routes_data import get_spectrum_from_point
@@ -65,6 +67,7 @@ def _run_map_analysis(session, body, job_id):
         crop_p = (body.crop_min, body.crop_max) if body.crop_min is not None else None
 
         use_lmfit = body.method.value == 'lmfit' and LMFIT_AVAILABLE
+        peak_shape = body.peak_shape.value
 
         def progress_callback(progress):
             session.map_progress = progress
@@ -79,6 +82,7 @@ def _run_map_analysis(session, body, job_id):
                 background_params=bg_params,
                 excluded_regions=excluded_regions,
                 crop_params=crop_p,
+                peak_shape=peak_shape,
             )
         else:
             results = analyze_multi_peak_map(
@@ -91,11 +95,16 @@ def _run_map_analysis(session, body, job_id):
                 crop_params=crop_p,
                 use_rigid_constraints=body.use_rigid_constraints,
                 rigid_constraints=body.rigid_constraints if body.rigid_constraints else None,
+                peak_shape=peak_shape,
             )
 
         session.map_results = results
+        session.peak_shape = peak_shape
         session.map_progress = 1.0
         session.map_running = False
+        # A fresh map fit replaces everything — bump so heatmap/surface
+        # query keys change and stale previous-map plots get evicted.
+        session.map_results_version += 1
 
     except Exception as e:
         import traceback
@@ -175,6 +184,7 @@ async def get_map_results(request: Request):
         num_points=len(x_values) * len(y_values),
         x_values=x_values,
         y_values=y_values,
+        map_results_version=int(getattr(session, 'map_results_version', 0)),
     )
 
 
@@ -418,21 +428,61 @@ async def calculate_custom_parameter(request: Request, body: CustomParameterRequ
     results = session.map_results
     expression = body.expression
 
-    # Build a namespace with all available parameters
+    # Build a namespace with all available numeric parameters
     namespace = {}
     for key, pivot in results.items():
+        if key == "popt_json":
+            continue  # skip string-valued column
+        try:
+            arr = pivot.values.astype(float)
+        except (ValueError, TypeError):
+            continue  # skip non-numeric columns
         safe_key = key.replace(' ', '_').replace('-', '_')
-        namespace[safe_key] = pivot.values.astype(float)
-        namespace[key] = pivot.values.astype(float)
+        namespace[safe_key] = arr
+        namespace[key] = arr
 
     # Safe subset of numpy — no __import__, __loader__, etc.
+    # These are exposed BOTH at top level (so "pi", "sqrt", ... work as
+    # users naturally expect) AND under the "np" namespace (so "np.pi" still
+    # works for people who prefer it).
     _SAFE_NUMPY_NAMES = [
-        'sqrt', 'log', 'log10', 'exp', 'abs', 'maximum', 'minimum',
-        'nanmean', 'nanmedian', 'nanmax', 'nanmin', 'where',
-        'power', 'sign', 'pi', 'e',
+        # constants
+        'pi', 'e', 'inf', 'nan',
+        # core arithmetic
+        'sqrt', 'cbrt', 'square', 'abs', 'absolute',
+        'exp', 'exp2', 'expm1', 'log', 'log2', 'log10', 'log1p',
+        'power', 'sign', 'floor', 'ceil', 'round', 'rint', 'trunc',
+        # trig
+        'sin', 'cos', 'tan', 'arcsin', 'arccos', 'arctan', 'arctan2',
+        'sinh', 'cosh', 'tanh', 'deg2rad', 'rad2deg',
+        # element-wise reducers / selection
+        'maximum', 'minimum', 'clip', 'where',
+        # array-reducing (scalar output — rarely used here but safe)
+        'mean', 'median', 'std', 'var', 'sum', 'prod', 'min', 'max',
+        'nanmean', 'nanmedian', 'nanstd', 'nanvar', 'nansum', 'nanprod',
+        'nanmax', 'nanmin',
     ]
-    safe_np = type('np', (), {name: getattr(np, name) for name in _SAFE_NUMPY_NAMES})()
+    safe_funcs = {name: getattr(np, name) for name in _SAFE_NUMPY_NAMES if hasattr(np, name)}
+    namespace.update(safe_funcs)
+    # Also expose the numpy module under "np" for users who write np.pi etc.
+    safe_np = type('np', (), safe_funcs)()
     namespace['np'] = safe_np
+    # Common math aliases users reach for.
+    namespace.setdefault('ln', np.log)
+
+    # Pre-process the expression for user-friendliness:
+    #   • Unicode math symbols → ASCII equivalents
+    #   • "^" (which is XOR in Python) → "**" for exponentiation,
+    #     matching how scientific users write formulas on paper.
+    unicode_map = {
+        'π': 'pi', 'Π': 'pi',
+        '×': '*', '·': '*', '−': '-', '–': '-', '—': '-',
+        '÷': '/',
+        '∞': 'inf',
+    }
+    for src, dst in unicode_map.items():
+        expression = expression.replace(src, dst)
+    expression = expression.replace('^', '**')
 
     try:
         result_array = eval(expression, {"__builtins__": {}}, namespace)
@@ -444,9 +494,10 @@ async def calculate_custom_parameter(request: Request, body: CustomParameterRequ
     template = results[first_key]
     result_pivot = pd.DataFrame(result_array, index=template.index, columns=template.columns)
 
-    # Store in map results
+    # Store in map results + bump version so heatmap/surface queries refetch.
     param_name = body.name or f"custom_{len(results)}"
     session.map_results[param_name] = result_pivot
+    session.map_results_version += 1
 
     # Return as heatmap data
     z_data = []
@@ -493,7 +544,24 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
 
     raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
-    initial_params = np.array(body.initial_params) if body.initial_params else session.fit_params
+    # If the caller switched peak shape after the initial map fit, don't trust
+    # slot 4 of the stored popt — it means something different under a new shape.
+    prev_shape = getattr(session, 'peak_shape', 'lorentzian')
+    peak_shape = body.peak_shape.value
+    if body.initial_params:
+        initial_params = np.array(body.initial_params)
+    elif session.fit_params is not None and peak_shape == prev_shape:
+        initial_params = session.fit_params
+    elif session.fit_params is not None:
+        # Reset slot 4 to a sane default for the new shape (0.5 for Voigt η, 0 else)
+        reseeded = np.array(session.fit_params, dtype=float, copy=True)
+        default_d = 0.5 if peak_shape == 'voigt' else 0.0
+        for j in range(body.num_peaks):
+            if j * 4 + 3 < len(reseeded):
+                reseeded[j * 4 + 3] = default_d
+        initial_params = reseeded
+    else:
+        initial_params = None
 
     use_lmfit = body.method.value == 'lmfit' and LMFIT_AVAILABLE
 
@@ -507,6 +575,7 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
                 num_peaks=body.num_peaks,
                 use_rigid_constraints=body.use_rigid_constraints,
                 rigid_constraints=rigid,
+                peak_shape=peak_shape,
             )
         else:
             popt, fit_info = fit_multi_peaks(
@@ -515,9 +584,11 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
                 num_peaks=body.num_peaks,
                 use_rigid_constraints=body.use_rigid_constraints,
                 rigid_constraints=rigid,
+                peak_shape=peak_shape,
             )
 
-        fitted = multi_lorentzian(raman_shift, *popt)
+        session.peak_shape = peak_shape
+        fitted = multi_peak(raman_shift, peak_shape, *popt)
 
         # Update map results for this point if available (tolerance lookup)
         if session.map_results:
@@ -529,6 +600,7 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
                     orig[f"peak{j + 1}_amp"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_amp"), body.x, body.y)
                     orig[f"peak{j + 1}_pos"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_pos"), body.x, body.y)
                     orig[f"peak{j + 1}_fwhm"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_fwhm"), body.x, body.y)
+                    orig[f"peak{j + 1}_eta"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_eta"), body.x, body.y)
                 orig["r_squared"] = _lookup_pivot(session.map_results.get("r_squared"), body.x, body.y)
                 orig["refit_count"] = 0
                 session.refitted_points[point_key] = orig
@@ -538,6 +610,9 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
                 key_pos = f'peak{j + 1}_pos'
                 key_amp = f'peak{j + 1}_amp'
                 key_fwhm = f'peak{j + 1}_fwhm'
+                key_eta = f'peak{j + 1}_eta'
+                c_slot = float(popt[j * 4 + 2])
+                d_slot = float(popt[j * 4 + 3])
                 if key_pos in session.map_results:
                     pivot = session.map_results[key_pos]
                     yi, xi = _locate_in_pivot(pivot, body.x, body.y)
@@ -549,7 +624,11 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
                 if key_fwhm in session.map_results:
                     pivot = session.map_results[key_fwhm]
                     yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                    pivot.iloc[yi, xi] = float(2 * abs(popt[j * 4 + 2]))
+                    pivot.iloc[yi, xi] = compute_fwhm(peak_shape, c_slot, d_slot)
+                if key_eta in session.map_results:
+                    pivot = session.map_results[key_eta]
+                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                    pivot.iloc[yi, xi] = eta_for_shape(peak_shape, d_slot)
             if "r_squared" in session.map_results and fit_info.get("r_squared") is not None:
                 pivot = session.map_results["r_squared"]
                 yi, xi = _locate_in_pivot(pivot, body.x, body.y)
@@ -563,12 +642,15 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
 
         peaks_info = []
         for i in range(body.num_peaks):
+            c_slot = float(popt[i * 4 + 2])
+            d_slot = float(popt[i * 4 + 3])
             peaks_info.append({
                 'index': i + 1,
                 'amplitude': float(popt[i * 4]),
                 'position': float(popt[i * 4 + 1]),
-                'sigma': float(popt[i * 4 + 2]),
-                'fwhm': float(2 * abs(popt[i * 4 + 2])),
+                'sigma': abs(c_slot),
+                'fwhm': compute_fwhm(peak_shape, c_slot, d_slot),
+                'eta': eta_for_shape(peak_shape, d_slot),
             })
 
         return {
