@@ -27,6 +27,7 @@ import { ThinkingIndicator } from "@/components/ai/ThinkingIndicator";
 
 import { getAIStatus, sendChatMessage, clearChat, type ChatSSEEvent } from "@/api/ai";
 import { useAppStore } from "@/store/appStore";
+import { useChatStore } from "@/store/chatStore";
 import { toast } from "sonner";
 
 // ---------------------------------------------------------------------------
@@ -88,11 +89,19 @@ export function AIPage() {
   const qc = useQueryClient();
   const materialName = useAppStore((s) => s.materialName);
 
-  // Chat state
-  const [messages, setMessages] = useState<ChatMsg[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
+  // Chat state lives in a persistent Zustand store so it survives when the
+  // user navigates away from /ai while the agent is processing.
+  const messages = useChatStore((s) => s.messages);
+  const isStreaming = useChatStore((s) => s.isStreaming);
+  const thinkingStatus = useChatStore((s) => s.thinkingStatus);
+  const setMessagesStore = useChatStore((s) => s.setMessages);
+  const setIsStreaming = useChatStore((s) => s.setIsStreaming);
+  const setThinkingStatus = useChatStore((s) => s.setThinkingStatus);
+  const clearChatStore = useChatStore((s) => s.clearChat);
+  // Wrapper to keep the same setMessages(fn) API used below
+  const setMessages = setMessagesStore;
+
   const [modelReady, setModelReady] = useState(false);
-  const [thinkingStatus, setThinkingStatus] = useState<string | null>(null);
 
   // PDF viewer
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
@@ -131,7 +140,7 @@ export function AIPage() {
   const clearMut = useMutation({
     mutationFn: clearChat,
     onSuccess: () => {
-      setMessages([]);
+      clearChatStore();
       qc.invalidateQueries({ queryKey: ["ai"] });
     },
   });
