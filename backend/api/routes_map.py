@@ -112,6 +112,8 @@ def _run_map_analysis(session, body, job_id):
         # A fresh map fit replaces everything — bump so heatmap/surface
         # query keys change and stale previous-map plots get evicted.
         session.map_results_version += 1
+        # Also invalidate peak-parameter MVA feature matrices.
+        session.invalidate_mva("fit")
 
     except Exception as e:
         import traceback

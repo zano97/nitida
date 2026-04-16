@@ -4,12 +4,24 @@ import { Loader2 } from "lucide-react";
 import type { PlotlyJSON } from "@/types/api";
 import { cn } from "@/lib/utils";
 
+export interface PlotlyPointEvent {
+  x: number;
+  y: number;
+  z?: number;
+  /** Index of the clicked point within its trace (marker scatter plots). */
+  pointIndex?: number;
+  /** `customdata[i]` for the clicked point, if the trace defines customdata. */
+  customdata?: unknown;
+  /** Name of the clicked trace, if set. */
+  traceName?: string;
+}
+
 interface PlotlyChartProps {
   figure: PlotlyJSON | null | undefined;
   loading?: boolean;
   height?: number | string;
   className?: string;
-  onPointClick?: (point: { x: number; y: number; z?: number }) => void;
+  onPointClick?: (point: PlotlyPointEvent) => void;
 }
 
 const DEFAULT_CONFIG = {
@@ -60,7 +72,14 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
             ? (event: any) => {
                 if (event.points?.length > 0) {
                   const pt = event.points[0];
-                  onPointClick({ x: pt.x as number, y: pt.y as number, z: pt.z as number });
+                  onPointClick({
+                    x: pt.x as number,
+                    y: pt.y as number,
+                    z: pt.z as number,
+                    pointIndex: pt.pointIndex,
+                    customdata: pt.customdata,
+                    traceName: pt.data?.name,
+                  });
                 }
               }
             : undefined

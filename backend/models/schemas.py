@@ -335,6 +335,7 @@ class DataInfoResponse(BaseModel):
     has_crop: bool = False
     has_fit: bool = False
     has_map_results: bool = False
+    mva_version: int = 0
 
 
 class SpectrumResponse(BaseModel):
@@ -456,3 +457,225 @@ class FigureJSONResponse(BaseModel):
     data: List[Any] = []
     layout: Dict[str, Any] = {}
     config: Dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------------------
+# Multivariate analysis (new /api/mva/* endpoints)
+# ---------------------------------------------------------------------------
+
+
+class MvaCapabilitiesResponse(BaseModel):
+    sklearn: Optional[str] = None
+    umap: bool = False
+    pymcr: bool = False
+    hdbscan: bool = False
+    msgpack: bool = False
+    asteval: bool = False
+
+
+class MvaShiftGridHint(BaseModel):
+    mode: str = "auto"          # "auto" | "explicit"
+    grid_min: Optional[float] = None
+    grid_max: Optional[float] = None
+    grid_n: Optional[int] = None
+
+
+class MvaCustomBin(BaseModel):
+    id: str
+    min: float
+    max: float
+    name: Optional[str] = None
+
+
+class MvaKeypoint(BaseModel):
+    shift: float
+    tolerance: float = 5.0
+
+
+class MvaDerivedFeature(BaseModel):
+    id: str
+    name: str
+    expression: str
+
+
+class MvaFullSpectraOptions(BaseModel):
+    shift_grid: Optional[MvaShiftGridHint] = None
+
+
+class MvaBandsOptions(BaseModel):
+    submode: str                # "uniform" | "custom" | "keypoints"
+    aggregator: str = "mean"    # mean|median|sum|integral|max
+    uniform_start: Optional[float] = None
+    uniform_stop: Optional[float] = None
+    uniform_width: Optional[float] = None
+    custom: Optional[List[MvaCustomBin]] = None
+    keypoints: Optional[List[MvaKeypoint]] = None
+
+
+class MvaPeakParamsOptions(BaseModel):
+    parameters: List[str]
+    derived: Optional[List[MvaDerivedFeature]] = None
+
+
+class FeatureMatrixRequest(BaseModel):
+    mode: str                   # "full_spectra" | "bands" | "peak_params"
+    full_spectra: Optional[MvaFullSpectraOptions] = None
+    bands: Optional[MvaBandsOptions] = None
+    peak_params: Optional[MvaPeakParamsOptions] = None
+
+
+class FeatureMatrixSummary(BaseModel):
+    feature_matrix_id: str
+    signature: str
+    n_rows: int
+    n_cols: int
+    nan_row_count: int
+    feature_axis: List[Any]
+    feature_kind: str                         # "shift" | "band" | "param"
+    preprocess_signature: str
+    data_mode: str
+    has_xy: bool
+
+
+class MvaPreprocessing(BaseModel):
+    scaling: str = "none"
+    row_norm: str = "none"
+    nan_policy: str = "drop_row"
+    enforce_nonneg: bool = False
+
+
+class PCARequest(BaseModel):
+    feature_matrix_id: str
+    preprocessing: MvaPreprocessing = MvaPreprocessing()
+    n_components: int = 5
+    svd_solver: str = "auto"
+    random_state: int = 42
+
+
+class DecompositionRequest(BaseModel):
+    feature_matrix_id: str
+    method: str                 # "nmf" | "vca" | "mcr"
+    preprocessing: MvaPreprocessing = MvaPreprocessing()
+    n_components: int = 3
+    nmf_init: str = "nndsvd"
+    nmf_solver: str = "cd"
+    nmf_beta_loss: str = "frobenius"
+    nmf_max_iter: int = 500
+    nmf_alpha_W: float = 0.0
+    nmf_alpha_H: float = 0.0
+    nmf_l1_ratio: float = 0.0
+    vca_snr_input: Optional[float] = None
+    mcr_max_iter: int = 100
+    mcr_tol_err: float = 1e-6
+    random_state: int = 42
+
+
+class EmbeddingRequest(BaseModel):
+    feature_matrix_id: str
+    method: str                 # "umap" | "tsne"
+    preprocessing: MvaPreprocessing = MvaPreprocessing()
+    umap_n_neighbors: int = 15
+    umap_min_dist: float = 0.1
+    umap_metric: str = "euclidean"
+    umap_n_components: int = 2
+    tsne_perplexity: float = 30.0
+    tsne_learning_rate: Any = "auto"
+    tsne_init: str = "pca"
+    tsne_n_components: int = 2
+    pca_preprocess: bool = True
+    n_pcs: int = 50
+    random_state: int = 42
+
+
+class ClusteringRequest(BaseModel):
+    source_kind: str = "X"      # "X" | "pca" | "umap" | "tsne"
+    source_model_id: Optional[str] = None
+    n_dims: Optional[int] = None
+    feature_matrix_id: str
+    preprocessing: MvaPreprocessing = MvaPreprocessing()
+    algorithm: str              # "kmeans" | "gmm" | "agglomerative" | "hdbscan" | "spectral"
+    k: Optional[int] = None
+    kmeans_n_init: int = 10
+    gmm_covariance_type: str = "full"
+    agglomerative_linkage: str = "ward"
+    agglomerative_metric: str = "euclidean"
+    hdbscan_min_cluster_size: int = 15
+    hdbscan_min_samples: Optional[int] = None
+    hdbscan_metric: str = "euclidean"
+    spectral_affinity: str = "nearest_neighbors"
+    spectral_n_neighbors: int = 10
+    k_sweep_enabled: bool = False
+    k_min: int = 2
+    k_max: int = 10
+    random_state: int = 42
+
+
+class CorrelationTarget(BaseModel):
+    id: str
+    name: str
+    kind: str                   # "raw_column" | "expression"
+    value: str
+
+
+class CorrelationRequest(BaseModel):
+    feature_matrix_id: str
+    preprocessing: MvaPreprocessing = MvaPreprocessing()
+    feature_source_kind: str = "X"   # "X" | "pca" | "X_subset"
+    feature_source_model_id: Optional[str] = None
+    feature_cols: Optional[List[Any]] = None
+    targets: List[CorrelationTarget] = []
+    method: str = "pearson"          # pearson|spearman|kendall|mutual_info
+    fdr_correction: str = "none"     # "none" | "bh"
+
+
+class PLSDAClass(BaseModel):
+    id: str
+    name: str
+    color: Optional[str] = None
+    row_ids: List[int]
+
+
+class PLSDARequest(BaseModel):
+    feature_matrix_id: str
+    preprocessing: MvaPreprocessing = MvaPreprocessing(scaling="autoscale")
+    classes: List[PLSDAClass]
+    # Supervised method dispatch — everything else is method-specific kwargs.
+    method: str = "plsda"   # plsda | svm | random_forest | logistic_regression | knn | gradient_boosting
+    n_components: int = 3           # PLS-DA latent variables
+    classifier_params: Dict[str, Any] = {}
+    cv_folds: int = 5
+    cv_stratified: bool = True
+    cv_repeats: int = 1
+    permutation_test: Optional[int] = None
+    random_state: int = 42
+
+
+class MvaJobResponse(BaseModel):
+    job_id: str
+
+
+class MvaJobStatus(BaseModel):
+    job_id: str
+    status: str                 # "pending" | "running" | "completed" | "error"
+    progress: float = 0.0
+    message: Optional[str] = None
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+
+
+class MvaModelSummary(BaseModel):
+    model_id: str
+    method: str
+    feature_matrix_sig: str
+    model_sig: str
+    created_at: float
+
+
+class ReferenceSpectrumResponse(BaseModel):
+    shifts: List[float]
+    intensities: List[float]
+    kind: str
+
+
+class MvaInvalidationStatus(BaseModel):
+    mva_version: int

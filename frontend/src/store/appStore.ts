@@ -24,6 +24,112 @@ export interface RigidConstraints {
 
 export type PeakSelectionMode = "auto" | "manual" | "literature";
 
+// --- Multivariate analysis (new tab) -----------------------------------
+export type MvaFeatureMode = "full_spectra" | "bands" | "peak_params";
+export type MvaBandSubmode = "uniform" | "custom" | "keypoints";
+export type MvaAggregator = "mean" | "median" | "sum" | "integral" | "max";
+
+export interface MvaCustomBin { id: string; min: number; max: number; name?: string }
+export interface MvaKeypoint  { shift: number; tolerance: number }
+export interface MvaDerivedFeature { id: string; name: string; expression: string }
+export interface MvaPLSDAClass { id: string; name: string; color: string; row_ids: number[] }
+
+export interface MvaSlice {
+  activeTab: "feature" | "preprocess" | "unsupervised" | "clustering" | "correlation" | "supervised";
+  feature: {
+    mode: MvaFeatureMode;
+    full_spectra: {
+      grid_mode: "auto" | "explicit";
+      grid_min: number | null; grid_max: number | null; grid_n: number | null;
+    };
+    bands: {
+      submode: MvaBandSubmode;
+      aggregator: MvaAggregator;
+      uniform: { start: number | null; stop: number | null; width: number | null };
+      custom: MvaCustomBin[];
+      keypoints: MvaKeypoint[];
+    };
+    peak_params: {
+      selected: string[];
+      derived: MvaDerivedFeature[];
+    };
+    reference_spectrum: "mean" | "median" | { kind: "pixel"; index: number };
+    // runtime (not persisted)
+    result_summary: null | {
+      feature_matrix_id: string; signature: string; n_rows: number; n_cols: number;
+      nan_row_count: number; feature_kind: string; has_xy: boolean; data_mode: string;
+      feature_axis: (number | string)[];
+    };
+    draw_mode: boolean;
+  };
+  preprocessing: {
+    scaling: "none" | "mean_center" | "autoscale" | "pareto" | "snv" | "msc" | "vector_norm";
+    row_norm: "none" | "total_area" | "max" | "vector";
+    nan_policy: "drop_row" | "impute_mean" | "impute_median" | "zero";
+    enforce_nonneg: boolean;
+  };
+  unsupervised: {
+    method: "pca" | "nmf" | "vca" | "mcr" | "umap" | "tsne";
+    pca:  { n_components: number; svd_solver: "auto" | "randomized" | "full" };
+    nmf:  { n_components: number; init: "nndsvd" | "random"; solver: "cd" | "mu"; beta_loss: "frobenius" | "kullback-leibler"; max_iter: number; alpha_W: number; alpha_H: number; l1_ratio: number };
+    vca:  { n_components: number; snr_input: number | null };
+    mcr:  { n_components: number; max_iter: number; tol_err: number };
+    umap: { n_neighbors: number; min_dist: number; metric: string; n_components: 2 | 3; pca_preprocess: boolean; n_pcs: number };
+    tsne: { perplexity: number; learning_rate: number | "auto"; init: "pca" | "random"; n_components: 2 | 3; pca_preprocess: boolean; n_pcs: number };
+    random_state: number;
+    // runtime (not persisted). `model_id` is the CURRENTLY ACTIVE model for
+    // the selected `method`; `model_ids_by_method` remembers the last model
+    // for each method so switching tabs doesn't discard previous results.
+    model_id: string | null;
+    active_job_id: string | null;
+    model_ids_by_method: Partial<Record<"pca" | "nmf" | "vca" | "mcr" | "umap" | "tsne", string | null>>;
+    active_jobs_by_method: Partial<Record<"pca" | "nmf" | "vca" | "mcr" | "umap" | "tsne", string | null>>;
+  };
+  clustering: {
+    source: { kind: "X" | "pca" | "umap" | "tsne"; n_dims: number | null };
+    algorithm: "kmeans" | "gmm" | "agglomerative" | "hdbscan" | "spectral";
+    k: number;
+    kmeans:         { n_init: number };
+    gmm:            { covariance_type: "full" | "tied" | "diag" | "spherical" };
+    agglomerative:  { linkage: "ward" | "average" | "complete" | "single"; metric: string };
+    hdbscan:        { min_cluster_size: number; min_samples: number | null; metric: string };
+    spectral:       { affinity: string; n_neighbors: number };
+    k_sweep: { enabled: boolean; k_min: number; k_max: number };
+    random_state: number;
+    // runtime
+    model_id: string | null;
+    active_job_id: string | null;
+  };
+  correlation: {
+    feature_source_kind: "X" | "pca" | "X_subset";
+    feature_source_model_id: string | null;
+    feature_cols: (number | string)[];
+    targets: { id: string; name: string; kind: "raw_column" | "expression"; value: string }[];
+    method: "pearson" | "spearman" | "kendall";
+    fdr_correction: "none" | "bh";
+    // runtime
+    last_result: null | {
+      feature_names: string[];
+      target_names: string[];
+      correlation: number[][];
+      p_values: number[][];
+      q_values: number[][] | null;
+    };
+  };
+  supervised: {
+    label_mode: "manual_table" | "spatial_selection";
+    classes: MvaPLSDAClass[];
+    n_components: number;
+    cv: { folds: number; stratified: boolean; repeats: number };
+    permutation: { enabled: boolean; n_permutations: number };
+    random_state: number;
+    // runtime
+    model_id: string | null;
+    active_job_id: string | null;
+  };
+}
+
+
 interface AppState {
   // Data
   dataFormat: DataFormat;
@@ -89,6 +195,9 @@ interface AppState {
   publicationLegends: { data: string; fit: string; background: string; peaks: string[] };
   peakAssignments: string[];
 
+  // Multivariate analysis
+  mva: MvaSlice;
+
   // Actions
   setDataFormat: (f: DataFormat) => void;
   setMaterialName: (s: string) => void;
@@ -143,6 +252,44 @@ interface AppState {
   setPeakAssignment: (index: number, name: string) => void;
   setPeakAssignments: (names: string[]) => void;
   resetPipeline: () => void;
+
+  // Multivariate setters
+  setMvaActiveTab: (t: MvaSlice["activeTab"]) => void;
+  setMvaFeature: (p: DeepPartial<MvaSlice["feature"]>) => void;
+  addMvaCustomBin: (b: MvaCustomBin) => void;
+  removeMvaCustomBin: (id: string) => void;
+  clearMvaCustomBins: () => void;
+  addMvaKeypoint: (k: MvaKeypoint) => void;
+  removeMvaKeypoint: (index: number) => void;
+  addMvaDerivedFeature: (d: MvaDerivedFeature) => void;
+  removeMvaDerivedFeature: (id: string) => void;
+  setMvaPreprocessing: (p: Partial<MvaSlice["preprocessing"]>) => void;
+  setMvaUnsupervised: (p: DeepPartial<MvaSlice["unsupervised"]>) => void;
+  setMvaClustering: (p: DeepPartial<MvaSlice["clustering"]>) => void;
+  setMvaCorrelation: (p: DeepPartial<MvaSlice["correlation"]>) => void;
+  setMvaSupervised: (p: DeepPartial<MvaSlice["supervised"]>) => void;
+  addMvaClass: (c: MvaPLSDAClass) => void;
+  removeMvaClass: (id: string) => void;
+  clearMvaRuntime: () => void;
+}
+
+// Tiny DeepPartial without pulling in extra deps
+type DeepPartial<T> = { [P in keyof T]?: T[P] extends object ? DeepPartial<T[P]> : T[P] };
+
+function deepMerge<T>(base: T, patch: DeepPartial<T> | undefined): T {
+  if (!patch) return base;
+  if (Array.isArray(base) || typeof base !== "object" || base === null) return (patch as unknown) as T;
+  const out: any = { ...(base as any) };
+  for (const k of Object.keys(patch as any)) {
+    const pv = (patch as any)[k];
+    const bv = (base as any)[k];
+    if (pv && typeof pv === "object" && !Array.isArray(pv) && bv && typeof bv === "object") {
+      out[k] = deepMerge(bv, pv);
+    } else {
+      out[k] = pv;
+    }
+  }
+  return out;
 }
 
 type AppStateData = Omit<AppState,
@@ -158,6 +305,12 @@ type AppStateData = Omit<AppState,
   | "setSurfaceDownsample" | "setSurfaceMaxPoints" | "setSurfaceLabels" | "setSurfaceFonts"
   | "setSurfaceRange" | "setPublicationLegends" | "setPeakAssignment" | "setPeakAssignments"
   | "resetPipeline"
+  // Multivariate setters — excluded from persisted data type
+  | "setMvaActiveTab" | "setMvaFeature" | "addMvaCustomBin" | "removeMvaCustomBin"
+  | "clearMvaCustomBins" | "addMvaKeypoint" | "removeMvaKeypoint"
+  | "addMvaDerivedFeature" | "removeMvaDerivedFeature" | "setMvaPreprocessing"
+  | "setMvaUnsupervised" | "setMvaClustering" | "setMvaCorrelation"
+  | "setMvaSupervised" | "addMvaClass" | "removeMvaClass" | "clearMvaRuntime"
 >;
 
 const INITIAL: AppStateData = {
@@ -214,6 +367,77 @@ const INITIAL: AppStateData = {
     peaks: [],
   },
   peakAssignments: [],
+  mva: {
+    activeTab: "feature",
+    feature: {
+      mode: "full_spectra",
+      full_spectra: { grid_mode: "auto", grid_min: null, grid_max: null, grid_n: null },
+      bands: {
+        submode: "uniform",
+        aggregator: "mean",
+        uniform: { start: null, stop: null, width: null },
+        custom: [],
+        keypoints: [],
+      },
+      peak_params: { selected: [], derived: [] },
+      reference_spectrum: "mean",
+      result_summary: null,
+      draw_mode: false,
+    },
+    preprocessing: {
+      scaling: "autoscale",
+      row_norm: "none",
+      nan_policy: "drop_row",
+      enforce_nonneg: false,
+    },
+    unsupervised: {
+      method: "pca",
+      pca:  { n_components: 5, svd_solver: "auto" },
+      nmf:  { n_components: 3, init: "nndsvd", solver: "cd", beta_loss: "frobenius", max_iter: 500, alpha_W: 0, alpha_H: 0, l1_ratio: 0 },
+      vca:  { n_components: 3, snr_input: null },
+      mcr:  { n_components: 3, max_iter: 100, tol_err: 1e-6 },
+      umap: { n_neighbors: 15, min_dist: 0.1, metric: "euclidean", n_components: 2, pca_preprocess: false, n_pcs: 50 },
+      tsne: { perplexity: 30, learning_rate: "auto", init: "pca", n_components: 2, pca_preprocess: true, n_pcs: 50 },
+      random_state: 42,
+      model_id: null,
+      active_job_id: null,
+      model_ids_by_method: {},
+      active_jobs_by_method: {},
+    },
+    clustering: {
+      source: { kind: "X", n_dims: null },
+      algorithm: "kmeans",
+      k: 3,
+      kmeans:        { n_init: 10 },
+      gmm:           { covariance_type: "full" },
+      agglomerative: { linkage: "ward", metric: "euclidean" },
+      hdbscan:       { min_cluster_size: 15, min_samples: null, metric: "euclidean" },
+      spectral:      { affinity: "nearest_neighbors", n_neighbors: 10 },
+      k_sweep: { enabled: false, k_min: 2, k_max: 10 },
+      random_state: 42,
+      model_id: null,
+      active_job_id: null,
+    },
+    correlation: {
+      feature_source_kind: "X",
+      feature_source_model_id: null,
+      feature_cols: [],
+      targets: [],
+      method: "pearson",
+      fdr_correction: "none",
+      last_result: null,
+    },
+    supervised: {
+      label_mode: "manual_table",
+      classes: [],
+      n_components: 3,
+      cv: { folds: 5, stratified: true, repeats: 1 },
+      permutation: { enabled: false, n_permutations: 100 },
+      random_state: 42,
+      model_id: null,
+      active_job_id: null,
+    },
+  },
 };
 
 export const useAppStore = create<AppState>()(
@@ -295,10 +519,56 @@ export const useAppStore = create<AppState>()(
           surfaceFonts: s.surfaceFonts,
           publicationColors: s.publicationColors,
         })),
+
+      // ---------------- Multivariate setters ----------------
+      setMvaActiveTab: (t) => set((s) => ({ mva: { ...s.mva, activeTab: t } })),
+      setMvaFeature: (p) => set((s) => ({ mva: { ...s.mva, feature: deepMerge(s.mva.feature, p) } })),
+      addMvaCustomBin: (b) => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, custom: [...s.mva.feature.bands.custom, b] } } },
+      })),
+      removeMvaCustomBin: (id) => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, custom: s.mva.feature.bands.custom.filter((x) => x.id !== id) } } },
+      })),
+      clearMvaCustomBins: () => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, custom: [] } } },
+      })),
+      addMvaKeypoint: (k) => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, keypoints: [...s.mva.feature.bands.keypoints, k] } } },
+      })),
+      removeMvaKeypoint: (i) => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, keypoints: s.mva.feature.bands.keypoints.filter((_, idx) => idx !== i) } } },
+      })),
+      addMvaDerivedFeature: (d) => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, peak_params: { ...s.mva.feature.peak_params, derived: [...s.mva.feature.peak_params.derived, d] } } },
+      })),
+      removeMvaDerivedFeature: (id) => set((s) => ({
+        mva: { ...s.mva, feature: { ...s.mva.feature, peak_params: { ...s.mva.feature.peak_params, derived: s.mva.feature.peak_params.derived.filter((x) => x.id !== id) } } },
+      })),
+      setMvaPreprocessing: (p) => set((s) => ({ mva: { ...s.mva, preprocessing: { ...s.mva.preprocessing, ...p } } })),
+      setMvaUnsupervised: (p) => set((s) => ({ mva: { ...s.mva, unsupervised: deepMerge(s.mva.unsupervised, p) } })),
+      setMvaClustering: (p) => set((s) => ({ mva: { ...s.mva, clustering: deepMerge(s.mva.clustering, p) } })),
+      setMvaCorrelation: (p) => set((s) => ({ mva: { ...s.mva, correlation: deepMerge(s.mva.correlation, p) } })),
+      setMvaSupervised: (p) => set((s) => ({ mva: { ...s.mva, supervised: deepMerge(s.mva.supervised, p) } })),
+      addMvaClass: (c) => set((s) => ({ mva: { ...s.mva, supervised: { ...s.mva.supervised, classes: [...s.mva.supervised.classes, c] } } })),
+      removeMvaClass: (id) => set((s) => ({ mva: { ...s.mva, supervised: { ...s.mva.supervised, classes: s.mva.supervised.classes.filter((c) => c.id !== id) } } })),
+      clearMvaRuntime: () => set((s) => ({
+        mva: {
+          ...s.mva,
+          feature:      { ...s.mva.feature, result_summary: null, draw_mode: false },
+          unsupervised: {
+            ...s.mva.unsupervised,
+            model_id: null, active_job_id: null,
+            model_ids_by_method: {}, active_jobs_by_method: {},
+          },
+          clustering:   { ...s.mva.clustering, model_id: null, active_job_id: null },
+          correlation:  { ...s.mva.correlation, last_result: null },
+          supervised:   { ...s.mva.supervised, model_id: null, active_job_id: null },
+        },
+      })),
     }),
     {
       name: "ramanlab.appStore",
-      version: 2,
+      version: 3,
       migrate: (persisted: any, version) => {
         // v1 → v2: introduce peakShape (default lorentzian). Older saved state won't
         // have it so we inject the default explicitly instead of relying on TS default.
@@ -306,7 +576,35 @@ export const useAppStore = create<AppState>()(
           if (persisted.peakShape === undefined) persisted.peakShape = "lorentzian";
           if (persisted.cosmicRayRemoval === undefined) persisted.cosmicRayRemoval = true;
         }
+        // v2 → v3: add the multivariate analysis slice. Shallow-merge defaults
+        // so existing users keep their prior state untouched.
+        if (version < 3 && persisted && typeof persisted === "object") {
+          if (!persisted.mva || typeof persisted.mva !== "object") {
+            persisted.mva = INITIAL.mva;
+          } else {
+            persisted.mva = deepMerge(INITIAL.mva, persisted.mva);
+          }
+        }
         return persisted;
+      },
+      partialize: (s) => {
+        // Persist everything except MVA runtime-only fields (model_ids, jobs,
+        // result summaries). User-intent fields (modes, bins, keypoints,
+        // derived features, class labels, parameter selections) DO persist.
+        const { mva, ...rest } = s as any;
+        const trimmed = {
+          ...mva,
+          feature: { ...mva.feature, result_summary: null, draw_mode: false },
+          unsupervised: {
+            ...mva.unsupervised,
+            model_id: null, active_job_id: null,
+            model_ids_by_method: {}, active_jobs_by_method: {},
+          },
+          clustering:   { ...mva.clustering, model_id: null, active_job_id: null },
+          correlation:  { ...mva.correlation, last_result: null },
+          supervised:   { ...mva.supervised, model_id: null, active_job_id: null },
+        };
+        return { ...rest, mva: trimmed } as any;
       },
     },
   ),

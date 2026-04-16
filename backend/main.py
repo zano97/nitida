@@ -16,6 +16,7 @@ from api.routes_map import router as map_router
 from api.routes_visualization import router as visualization_router
 from api.routes_settings import router as settings_router
 from api.routes_ai import router as ai_router
+from api.routes_mva import router as mva_router
 
 # Check optional dependencies
 try:
@@ -96,6 +97,7 @@ app.include_router(map_router, prefix="/api/map", tags=["Map Analysis"])
 app.include_router(visualization_router, prefix="/api/viz", tags=["Visualization"])
 app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
 app.include_router(ai_router, prefix="/api/ai", tags=["AI"])
+app.include_router(mva_router, prefix="/api/mva", tags=["Multivariate"])
 
 
 @app.get("/api/status")

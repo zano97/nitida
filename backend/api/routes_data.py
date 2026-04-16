@@ -244,6 +244,7 @@ async def get_data_info(request: Request):
         has_crop=session.crop_min is not None and session.crop_max is not None,
         has_fit=session.fit_params is not None,
         has_map_results=session.map_results is not None,
+        mva_version=getattr(session, "mva_version", 0),
     )
 
 

@@ -86,9 +86,105 @@ class SessionData:
         # Refit tracking: "x,y" → { peak1_amp, peak1_pos, ..., r_squared, refit_count }
         self.refitted_points: Dict[str, dict] = {}
 
+        # --- Multivariate analysis (new tab) ---
+        # Version counter the frontend watches via /api/status to detect
+        # upstream-mutation-driven invalidations.
+        self.mva_version: int = 0
+        # preprocess_signature -> MvaSpectraView (preprocessed spectra on
+        # a common grid). LRU-capped.
+        self.mva_cache: Dict[str, Any] = {}
+        # feature_matrix_sig -> FeatureMatrix
+        self.mva_feature_matrices: Dict[str, Any] = {}
+        # Registry of model artifacts (scores/loadings/labels/metrics).
+        # Allocated lazily in get_mva_registry() to avoid an import cycle.
+        self._mva_model_registry: Optional[Any] = None
+        # Optional user override for the interpolation grid used by MVA.
+        self.mva_common_shifts_hint: Optional[Dict] = None
+        # Per-job metadata for async MVA jobs (job_id -> {status, progress,
+        # result, error, feature_matrix_sig}).
+        self.mva_jobs: Dict[str, Dict[str, Any]] = {}
+        self.mva_cache_max_entries: int = 3
+
     def touch(self):
         """Update last accessed time."""
         self.last_accessed = time.time()
+
+    # ------------------------------------------------------------------
+    # Multivariate helpers
+    # ------------------------------------------------------------------
+
+    def get_mva_registry(self):
+        """Lazy accessor for the per-session MVA model registry."""
+        if self._mva_model_registry is None:
+            from core.multivariate.registry import ModelRegistry
+            self._mva_model_registry = ModelRegistry(max_entries=32)
+        return self._mva_model_registry
+
+    def invalidate_mva(self, reason: str = "") -> None:
+        """Purge MVA caches whose upstream state is no longer current.
+
+        Called from the existing mutation routes (data load, background,
+        crop, cosmic, map refit). Bumps `mva_version` so the frontend can
+        notice and clear its own in-memory references.
+        """
+        # Compute the current preprocess signature so we know which
+        # MvaSpectraView entries are still live.
+        live_pre_sigs = set()
+        try:
+            from core.multivariate.feature_builder import _hash  # type: ignore
+            payload = {
+                "data_fingerprint": self._data_fingerprint(),
+                "bg_subtracted": self.background_subtracted,
+                "bg_params": self.background_params,
+                "excluded_regions": list(self.excluded_regions),
+                "cosmic_ray_removal": self.cosmic_ray_removal,
+                "crop_min": self.crop_min,
+                "crop_max": self.crop_max,
+                "common_shifts_hint": self.mva_common_shifts_hint,
+            }
+            live_pre_sigs.add(_hash(payload))
+        except Exception:
+            # If anything fails (e.g. no data yet), nuke everything.
+            live_pre_sigs = set()
+
+        # Drop stale spectra-views
+        self.mva_cache = {
+            sig: view for sig, view in self.mva_cache.items() if sig in live_pre_sigs
+        }
+        # Drop feature matrices whose preprocess signature is gone
+        live_fm_sigs = set()
+        kept_fms = {}
+        for fm_sig, fm in self.mva_feature_matrices.items():
+            # Every FeatureMatrix signature is derived from a preprocess_sig;
+            # if its parent spectra-view isn't alive, drop it.
+            parent = getattr(fm, "_preprocess_signature", None)
+            if parent is None or parent in live_pre_sigs:
+                kept_fms[fm_sig] = fm
+                live_fm_sigs.add(fm_sig)
+        self.mva_feature_matrices = kept_fms
+
+        # Drop models whose FM is gone
+        if self._mva_model_registry is not None:
+            self._mva_model_registry.invalidate_by_feature_matrix(live_fm_sigs)
+
+        self.mva_version += 1
+
+    def _data_fingerprint(self) -> str:
+        """Cheap content-hash of the loaded DataFrame."""
+        import hashlib
+        if self.data is None:
+            return "no-data"
+        try:
+            # Use shape + dtype + a sample of values to avoid hashing big arrays.
+            arr = self.data.values
+            h = hashlib.sha1()
+            h.update(str(arr.shape).encode())
+            h.update(str(arr.dtype).encode())
+            if arr.size:
+                h.update(arr.ravel()[:: max(1, arr.size // 4096)].tobytes())
+            return h.hexdigest()
+        except Exception:
+            return f"df-{id(self.data)}"
 
     def reset_processing(self) -> None:
         """Clear all derived results — called when a new dataset is loaded.
@@ -124,6 +220,14 @@ class SessionData:
         self.ai_progress = 0.0
         self.ai_message = ""
         self.ai_running = False
+        # MVA reset
+        self.mva_version = 0
+        self.mva_cache = {}
+        self.mva_feature_matrices = {}
+        if self._mva_model_registry is not None:
+            self._mva_model_registry.clear()
+        self.mva_common_shifts_hint = None
+        self.mva_jobs = {}
 
     def apply_dict(self, updated: dict) -> None:
         """Merge a settings-style dict into the session state.
@@ -186,6 +290,7 @@ class SessionData:
             'model_loaded': self.model_loaded,
             'excluded_regions': self.excluded_regions,
             'custom_sample_coords': self.custom_sample_coords,
+            'mva_version': self.mva_version,
         }
 
 

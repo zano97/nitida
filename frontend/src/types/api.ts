@@ -47,6 +47,7 @@ export interface DataInfoResponse {
   has_crop?: boolean;
   has_fit?: boolean;
   has_map_results?: boolean;
+  mva_version?: number;
 }
 
 export interface SpectrumResponse {

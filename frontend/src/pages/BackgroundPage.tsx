@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
+import { useTwoClickRegionDraw } from "@/components/charts/useTwoClickRegionDraw";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2, Eraser, CheckCircle, RefreshCw, Loader2, MousePointer2, X } from "lucide-react";
 
@@ -53,26 +54,16 @@ export function BackgroundPage() {
   const [regionEnd, setRegionEnd] = useState(shiftMin + shiftRange * 0.5);
 
   const [drawMode, setDrawMode] = useState(false);
-  const [pendingStart, setPendingStart] = useState<number | null>(null);
-
-  const drawModeRef = useRef(drawMode);
-  drawModeRef.current = drawMode;
-  const pendingStartRef = useRef(pendingStart);
-  pendingStartRef.current = pendingStart;
-
-  const handleChartClick = useCallback((pt: { x: number; y: number }) => {
-    if (!drawModeRef.current) return;
-    if (pendingStartRef.current === null) {
-      setPendingStart(pt.x);
-    } else {
-      const start = Math.min(pendingStartRef.current, pt.x);
-      const end = Math.max(pendingStartRef.current, pt.x);
-      addRegion([start, end]);
-      setPendingStart(null);
+  const draw = useTwoClickRegionDraw({
+    enabled: drawMode,
+    onComplete: (lo, hi) => {
+      addRegion([lo, hi]);
       setDrawMode(false);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    },
+    onCancel: () => setDrawMode(false),
+  });
+  const pendingStart = draw.pendingStart;
+  const handleChartClick = draw.handlePointClick;
 
   useEffect(() => {
     setRegionStart(shiftMin + shiftRange * 0.3);
@@ -337,7 +328,7 @@ export function BackgroundPage() {
                     <Button
                       size="sm"
                       variant={drawMode ? "default" : "outline"}
-                      onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
+                      onClick={() => { setDrawMode(!drawMode); draw.reset(); }}
                       className={
                         "w-full " +
                         (drawMode

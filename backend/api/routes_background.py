@@ -137,6 +137,8 @@ async def apply_background(request: Request, body: BackgroundRequest):
     session.excluded_regions = [tuple(r) for r in body.excluded_regions] if body.excluded_regions else []
     session.background_subtracted = True
     session.cosmic_ray_removal = body.cosmic_ray_removal
+    # Upstream mutation — invalidate any cached multivariate state.
+    session.invalidate_mva("background")
 
     # Also compute and cache the subtracted spectrum for the sample point
     data = session.data

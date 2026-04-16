@@ -14,6 +14,17 @@ scipy>=1.9.0
 # --- Fitting ---
 lmfit>=1.2.0
 
+# --- Multivariate / chemometrics ---
+scikit-learn>=1.4.0
+asteval>=1.0.0
+# Optional — the app degrades gracefully if any are missing (see
+# backend/core/multivariate/optional_deps.py and the /api/mva/capabilities
+# endpoint; the UI hides panels whose backend is unavailable).
+hdbscan>=0.8.33
+umap-learn>=0.5.5
+pymcr>=0.4.0
+msgpack>=1.0.7
+
 # --- Plotting + export ---
 plotly>=5.14.0
 kaleido==0.2.1          # pinned: >=1.x requires chromium binary

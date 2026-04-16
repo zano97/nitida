@@ -311,6 +311,7 @@ async def set_crop(request: Request, min_shift: float, max_shift: float):
     session = request.state.session
     session.crop_min = min_shift
     session.crop_max = max_shift
+    session.invalidate_mva("crop")
     return {"success": True, "message": f"Crop set to [{min_shift}, {max_shift}] cm⁻¹"}
 
 
@@ -320,4 +321,5 @@ async def clear_crop(request: Request):
     session = request.state.session
     session.crop_min = None
     session.crop_max = None
+    session.invalidate_mva("crop")
     return {"success": True, "message": "Crop cleared"}

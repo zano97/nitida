@@ -6,6 +6,7 @@ import {
   Crop,
   Activity,
   Grid3x3,
+  Sigma,
   Sparkles,
   Settings,
   Check,
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
   { to: "/crop", label: "Crop", icon: Crop, step: "crop" },
   { to: "/fit", label: "Peak Fit", icon: Activity, step: "fit" },
   { to: "/map", label: "Map Analysis", icon: Grid3x3, step: "map" },
+  { to: "/multivariate", label: "Multivariate", icon: Sigma, step: null },
   { to: "/ai", label: "AI Assistant", icon: Sparkles, step: null },
   { to: "/settings", label: "Settings", icon: Settings, step: null },
 ] as const;
