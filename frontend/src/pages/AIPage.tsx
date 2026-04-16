@@ -23,6 +23,7 @@ import { PDFViewerDialog } from "@/components/ai/PDFViewerDialog";
 import { ImageViewerDialog } from "@/components/ai/ImageViewerDialog";
 import { ParameterSelectorDialog, type HeatmapParameter } from "@/components/ai/ParameterSelector";
 import { MaterialInputDialog } from "@/components/ai/MaterialInputDialog";
+import { ThinkingIndicator } from "@/components/ai/ThinkingIndicator";
 
 import { getAIStatus, sendChatMessage, clearChat, type ChatSSEEvent } from "@/api/ai";
 import { useAppStore } from "@/store/appStore";
@@ -91,6 +92,7 @@ export function AIPage() {
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [modelReady, setModelReady] = useState(false);
+  const [thinkingStatus, setThinkingStatus] = useState<string | null>(null);
 
   // PDF viewer
   const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
@@ -151,6 +153,7 @@ export function AIPage() {
       };
       setMessages((prev) => [...prev, userMsg]);
       setIsStreaming(true);
+      setThinkingStatus("Thinking");
 
       const assistantMsgId = nextMsgId();
       const toolActivityId = nextMsgId();
@@ -172,6 +175,7 @@ export function AIPage() {
           (event: ChatSSEEvent) => {
             switch (event.type) {
               case "text":
+                setThinkingStatus(null);
                 currentText += event.content || "";
                 setMessages((prev) => {
                   const filtered = prev.filter((m) => m.id !== assistantMsgId);
@@ -191,6 +195,7 @@ export function AIPage() {
 
               case "tool_start":
                 hasToolActivity = true;
+                setThinkingStatus(null);
                 toolEvents = [
                   ...toolEvents,
                   { type: "tool_start", tool: event.tool || "", args: event.args },
@@ -211,6 +216,7 @@ export function AIPage() {
                 break;
 
               case "tool_result":
+                setThinkingStatus("Reasoning");
                 toolEvents = [
                   ...toolEvents,
                   { type: "tool_result", tool: event.tool || "", summary: event.summary },
@@ -302,6 +308,7 @@ export function AIPage() {
         toast.error(e?.message || "Failed to send message");
       } finally {
         setIsStreaming(false);
+        setThinkingStatus(null);
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId ? { ...m, isStreaming: false } : m,
@@ -375,6 +382,7 @@ export function AIPage() {
     async (messageText: string) => {
       if (isStreaming) return;
       setIsStreaming(true);
+      setThinkingStatus("Thinking");
 
       const assistantMsgId = nextMsgId();
       const toolActivityId = nextMsgId();
@@ -390,6 +398,7 @@ export function AIPage() {
             // Same handler logic as handleSend but without adding user message
             switch (event.type) {
               case "text":
+                setThinkingStatus(null);
                 currentText += event.content || "";
                 setMessages((prev) => {
                   const filtered = prev.filter((m) => m.id !== assistantMsgId);
@@ -402,6 +411,7 @@ export function AIPage() {
                 });
                 break;
               case "tool_start":
+                setThinkingStatus(null);
                 toolEvents = [...toolEvents, { type: "tool_start", tool: event.tool || "", args: event.args }];
                 setMessages((prev) => {
                   const filtered = prev.filter((m) => m.id !== toolActivityId);
@@ -413,6 +423,7 @@ export function AIPage() {
                 });
                 break;
               case "tool_result":
+                setThinkingStatus("Reasoning");
                 toolEvents = [...toolEvents, { type: "tool_result", tool: event.tool || "", summary: event.summary }];
                 setMessages((prev) => prev.map((m) => m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m));
                 break;
@@ -452,6 +463,7 @@ export function AIPage() {
         toast.error(e?.message || "Failed");
       } finally {
         setIsStreaming(false);
+        setThinkingStatus(null);
         setMessages((prev) => prev.map((m) => m.id === assistantMsgId ? { ...m, isStreaming: false } : m));
       }
     },
@@ -522,14 +534,19 @@ export function AIPage() {
                     </div>
                   </div>
                 ) : (
-                  messages.map((msg) => (
-                    <ChatMessage
-                      key={msg.id}
-                      message={msg}
-                      onViewPDF={handleViewPDF}
-                      onViewImage={handleViewImage}
-                    />
-                  ))
+                  <>
+                    {messages.map((msg) => (
+                      <ChatMessage
+                        key={msg.id}
+                        message={msg}
+                        onViewPDF={handleViewPDF}
+                        onViewImage={handleViewImage}
+                      />
+                    ))}
+                    {isStreaming && thinkingStatus && (
+                      <ThinkingIndicator status={thinkingStatus} />
+                    )}
+                  </>
                 )}
                 <div ref={scrollEndRef} />
               </div>

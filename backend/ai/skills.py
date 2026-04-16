@@ -32,36 +32,43 @@ SKILLS: List[Dict[str, Any]] = [
 
 When the user asks about literature, known peaks, or peak assignments for a material:
 
-**Step 1 — Search literature**
+**Step 1 — Search literature (ALWAYS do this first)**
 Call `search_literature` with a specific query. Good query patterns:
 - "{material} Raman spectroscopy characteristic peaks"
 - "{material} Raman spectrum vibrational modes"
 The tool auto-downloads papers and returns text excerpts.
 
-**Step 2 — Get the user's current peaks** (if they have a fit)
-Call `get_current_peaks` to know what peaks the user has fitted.
+**Step 2 — Check if user has a fit (optional)**
+Look at the analysis context. If "Fit performed: Yes", call `get_current_peaks` and `get_spectrum_image`. If "Fit performed: No", SKIP these — do NOT call get_spectrum_image (it will fail). Just proceed to Step 3 with literature data only.
 
-**Step 3 — Show the user's spectrum**
-Call `get_spectrum_image` so the user can see their data alongside your analysis.
+**Step 3 — ALWAYS write a complete analysis regardless of fit status**
 
-**Step 4 — Write your analysis**
-Structure your response as:
+If the user HAS fitted peaks:
+- Present the known literature peaks for the material
+- Compare with the user's fitted peaks in a table
+- Interpret any shifts or deviations
 
-### Known Raman Peaks of {material}
+If the user does NOT have fitted peaks yet:
+- Present the known literature peaks for the material as a complete, standalone answer
+- Include a final note: "Once you fit your spectrum, I can compare your peaks with these literature values."
+- DO NOT stop or ask the user to come back. Deliver the literature research NOW.
+
+### Response structure
+
+#### Known Raman Peaks of {material}
 For each peak found in literature:
 - **Position** (cm-1) — **Assignment** (vibrational mode) — Source: (author, year)
 
-### Comparison with Your Data
+#### Comparison with Your Data (only if fit exists)
 | Literature Peak | Your Peak | Difference | Assignment |
 |---|---|---|---|
 | 1350 cm-1 | 1347 cm-1 | -3 cm-1 | D band |
 
-### Interpretation
-- What the peak positions tell about the sample
-- Any shifts from literature values and what they mean
-- Quality indicators (peak ratios, widths)
+#### Interpretation
+- Physical meaning of the known peaks
+- (If fit exists) shifts, intensities, ratios observed in the user's data
 
-Always cite specific papers with author and year.""",
+Always cite specific papers with author and year. Deliver a complete, useful answer based on literature even if the user hasn't fitted their spectrum yet.""",
     },
 
     # ------------------------------------------------------------------

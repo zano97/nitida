@@ -246,6 +246,8 @@ def _execute_search_literature(args: dict, session) -> dict:
 
         summaries = []
         texts_extracted = 0
+        import time as _time
+        first_download = True
 
         for pub in results:
             # Avoid duplicates
@@ -256,23 +258,28 @@ def _execute_search_literature(args: dict, session) -> dict:
             if pub.get("title", "").lower() in existing_titles:
                 continue
 
+            # Polite rate limit between Sci-Hub downloads (same as scarica_papers.py)
+            if not first_download:
+                _time.sleep(1.5)
+            first_download = False
+
             # Attempt to download PDF and extract text
             extracted_text = ""
             pdf_bytes = None
             try:
                 doi = pub.get("doi")
                 url = pub.get("url", "")
-                # First try to get raw PDF via Sci-Hub
                 if doi:
                     from ai.literature import download_from_scihub
                     pdf_bytes = download_from_scihub(doi)
+                    if pdf_bytes:
+                        logger.info("Downloaded PDF for %s (%d KB)", doi, len(pdf_bytes) // 1024)
                 if pdf_bytes:
                     extracted_text = extract_text_from_pdf(pdf_bytes)
                 elif doi or url:
-                    # Fallback to download_and_extract_pdf
                     extracted_text = download_and_extract_pdf(url=url, doi=doi)
             except Exception as dl_err:
-                logger.debug("Auto-download failed for '%s': %s", pub.get("title", ""), dl_err)
+                logger.warning("Download failed for '%s': %s", pub.get("title", ""), dl_err)
 
             source_entry = {
                 "title": pub.get("title", "Unknown"),
@@ -692,12 +699,17 @@ You have tools to: search scientific literature (Google Scholar + auto-download 
 
 ## Rules for using tools
 
-### Images — ALWAYS show them
-- When discussing the user's spectrum or fit quality → call get_spectrum_image
-- When discussing spatial distribution or map results → call propose_heatmap_parameters FIRST to let the user choose which maps to see. NEVER call get_heatmap_image directly without first proposing parameters.
-- When asked for a summary → call get_analysis_summary, get_spectrum_image, AND propose_heatmap_parameters
-- After the user selects parameters, call get_heatmap_image for each selected one.
-- CRITICAL: You will receive P5 and P95 percentile values for each parameter. ALWAYS use P5 as z_min and P95 as z_max. This removes outliers and shows the meaningful range. Never use the raw min/max.
+### Images — ONLY when data is available
+- Look at the context above. If "Fit performed: No", do NOT call get_spectrum_image — it will fail with "No fitted spectrum available". In that case, answer from literature alone.
+- If "Fit performed: Yes" AND the user is asking about their data, call get_spectrum_image.
+- If "Map analysis: Available", you can call propose_heatmap_parameters to let the user choose maps.
+- If "Map analysis: Not performed", NEVER call propose_heatmap_parameters or get_heatmap_image — they will fail.
+- CRITICAL: When generating heatmaps, use the P5/P95 values you receive — P5 as z_min, P95 as z_max. Never use raw min/max.
+
+### Handling missing data
+- NEVER refuse to answer just because the user hasn't fitted yet. Always deliver the requested literature research / explanation first.
+- If a tool returns "No fitted spectrum available" or similar, ACKNOWLEDGE briefly and continue with what you can do from literature.
+- Do NOT write things like "please fit first, I'll wait". Just answer what the user asked, using literature data.
 
 ### Literature search
 - When searching, the tool automatically downloads and extracts text from papers via Sci-Hub
@@ -805,15 +817,38 @@ async def load_model_into_memory() -> bool:
 
 
 async def unload_model() -> bool:
-    """Unload model from Ollama memory."""
+    """Unload model from Ollama memory. Forces immediate unload by setting keep_alive=0."""
+    import requests
     try:
-        import requests
         r = requests.post(
             f"{OLLAMA_HOST}/api/generate",
-            json={"model": MODEL_NAME, "keep_alive": 0},
-            timeout=10,
+            json={"model": MODEL_NAME, "prompt": "", "keep_alive": 0, "stream": False},
+            timeout=15,
         )
-        return r.status_code == 200
+        logger.info("Unload request status: %s", r.status_code)
+
+        # Verify via /api/ps; retry via /api/chat if still loaded
+        try:
+            ps = requests.get(f"{OLLAMA_HOST}/api/ps", timeout=5)
+            if ps.status_code == 200:
+                loaded = [m.get("name", "") for m in ps.json().get("models", [])]
+                logger.info("Models still loaded after unload: %s", loaded)
+                if any(MODEL_NAME.split(":")[0] in n for n in loaded):
+                    logger.warning("Model still loaded — retrying via /api/chat")
+                    requests.post(
+                        f"{OLLAMA_HOST}/api/chat",
+                        json={
+                            "model": MODEL_NAME,
+                            "messages": [{"role": "user", "content": ""}],
+                            "keep_alive": 0,
+                            "stream": False,
+                        },
+                        timeout=15,
+                    )
+        except Exception as e:
+            logger.debug("Could not verify unload: %s", e)
+
+        return True
     except Exception as e:
         logger.error("Failed to unload model: %s", e)
         return False

@@ -217,10 +217,17 @@ _HEADERS = {
 
 
 def _try_mirror(mirror: str, doi: str, session: requests.Session) -> Optional[bytes]:
-    """Try a single Sci-Hub mirror. Returns PDF bytes or None."""
-    r = session.get(
-        f"{mirror}/{doi}", headers=_HEADERS, timeout=25, allow_redirects=True,
-    )
+    """Try a single Sci-Hub mirror. Returns PDF bytes or None.
+
+    Robust PDF URL detection: tries iframe#pdf, iframe, embed, object,
+    onclick location.href anchor, buttons, and any anchor with a .pdf href.
+    """
+    try:
+        r = session.get(
+            f"{mirror}/{doi}", headers=_HEADERS, timeout=25, allow_redirects=True,
+        )
+    except Exception:
+        return None
     if r.status_code != 200:
         return None
 
@@ -231,21 +238,56 @@ def _try_mirror(mirror: str, doi: str, session: requests.Session) -> Optional[by
     if not BS4_AVAILABLE:
         return None
 
+    # Detect "article not found" pages (returned as 200 with HTML)
+    text_lower = r.text.lower()[:4000]
+    bad_markers = [
+        "article not found",
+        "статья не найдена",
+        "unfortunately, sci-hub doesn",
+    ]
+    if any(m in text_lower for m in bad_markers):
+        return None
+
     soup = BeautifulSoup(r.text, "html.parser")
 
-    # Find PDF URL from iframe, embed, object, or onclick link
     src = None
-    for tag, attr in [("iframe", "src"), ("embed", "src"), ("object", "data")]:
-        el = soup.select_one(tag)
-        if el and el.get(attr):
-            src = el[attr]
-            break
 
+    # 1) iframe#pdf (most common)
+    el = soup.select_one("iframe#pdf")
+    if el and el.get("src"):
+        src = el["src"]
+
+    # 2) any iframe / embed / object
     if not src:
-        # Fallback: anchor with onclick location.href
+        for tag, attr in [("iframe", "src"), ("embed", "src"), ("object", "data")]:
+            el = soup.select_one(tag)
+            if el and el.get(attr):
+                src = el[attr]
+                break
+
+    # 3) onclick location.href anchor
+    if not src:
         a = soup.select_one("a[onclick*='location.href']")
         if a and a.get("href"):
             src = a["href"]
+
+    # 4) button with onclick referencing a PDF
+    if not src:
+        import re as _re
+        for btn in soup.select("button[onclick], a[onclick]"):
+            oc = btn.get("onclick", "")
+            m = _re.search(r"['\"]([^'\"]*\.pdf[^'\"]*)['\"]", oc)
+            if m:
+                src = m.group(1)
+                break
+
+    # 5) any anchor with a .pdf URL
+    if not src:
+        for a in soup.select("a[href]"):
+            href = a.get("href", "")
+            if ".pdf" in href.lower():
+                src = href
+                break
 
     if not src:
         return None
@@ -254,9 +296,12 @@ def _try_mirror(mirror: str, doi: str, session: requests.Session) -> Optional[by
     if src.startswith("//"):
         src = "https:" + src
     elif not src.startswith("http"):
-        src = mirror + src
+        src = mirror + (src if src.startswith("/") else "/" + src)
 
-    pdf = session.get(src, headers=_HEADERS, timeout=60).content
+    try:
+        pdf = session.get(src, headers=_HEADERS, timeout=60).content
+    except Exception:
+        return None
 
     # Validate: must be >20KB and start with %PDF
     if len(pdf) < 20_000 or not pdf[:5].startswith(b"%PDF"):
