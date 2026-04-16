@@ -60,8 +60,9 @@ def _get_working_spectrum(session):
         raman_shift = raman_shift[mask]
         intensity = intensity[mask]
 
-    # Remove cosmic rays
-    raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+    # Remove cosmic rays (if enabled)
+    if getattr(session, 'cosmic_ray_removal', True):
+        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     return raman_shift, intensity
 

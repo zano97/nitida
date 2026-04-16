@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Crop, CheckCircle, RefreshCw, MousePointer2, X } from "lucide-react";
+import { Crop, RefreshCw, MousePointer2, X } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -170,14 +170,27 @@ export function CropPage() {
                 </CardDescription>
               </div>
               <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant={drawMode ? "default" : "outline"}
-                  onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
-                  className={drawMode ? "bg-green-600 hover:bg-green-700 text-white" : ""}
-                >
-                  {drawMode ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel</> : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Select on chart</>}
-                </Button>
+                <div className="group relative">
+                  <Button
+                    size="sm"
+                    variant={drawMode ? "default" : "outline"}
+                    onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
+                    className={
+                      drawMode
+                        ? "bg-green-600 hover:bg-green-700 text-white"
+                        : (!isCropped ? "guide-glow" : "")
+                    }
+                  >
+                    {drawMode ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel</> : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Select on chart</>}
+                  </Button>
+                  {!drawMode && !isCropped && (
+                    <div className="pointer-events-none absolute right-0 top-full mt-1 z-10 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                      <div className="rounded-md bg-popover border border-border shadow-md px-3 py-1.5 text-xs text-muted-foreground whitespace-nowrap">
+                        Click here, then click twice on the chart to set the crop range.
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {isCropped && (
                   <Button size="sm" variant="outline" onClick={() => clearMut.mutate()}>
                     <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Reset
@@ -199,7 +212,7 @@ export function CropPage() {
               <Button
                 disabled={minInput >= maxInput || applyMut.isPending}
                 onClick={() => applyMut.mutate()}
-                className="bg-green-600 hover:bg-green-700 text-white"
+                className={"bg-green-600 hover:bg-green-700 text-white" + (!isCropped ? " guide-glow" : "")}
               >
                 <Crop className="mr-1.5 h-3.5 w-3.5" />
                 Apply crop
@@ -215,22 +228,7 @@ export function CropPage() {
           </CardContent>
         </Card>
 
-        {isCropped && (
-          <div className="rounded-lg border border-green-300 dark:border-green-700 bg-green-50 dark:bg-green-950/20 p-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <CheckCircle className="h-5 w-5 text-green-500" />
-              <div>
-                <p className="font-semibold text-green-900 dark:text-green-100">
-                  Crop active: {cropRange[0]!.toFixed(0)} – {cropRange[1]!.toFixed(0)} cm⁻¹
-                </p>
-                <p className="text-xs text-green-700 dark:text-green-300">Next: configure and run peak fitting.</p>
-              </div>
-            </div>
-            <a href="/fit" className="inline-flex items-center gap-1.5 rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 transition-colors">
-              Next: Peak Fit
-            </a>
-          </div>
-        )}
+        {/* NextStepPopup handles the "Next: Fit" hint globally */}
       </Section>
     </div>
   );

@@ -34,6 +34,7 @@ interface AppState {
   backgroundParams: BackgroundParams;
   excludedRegions: [number, number][];
   backgroundApplied: boolean;
+  cosmicRayRemoval: boolean;
 
   // Crop
   cropRange: [number | null, number | null];
@@ -98,6 +99,7 @@ interface AppState {
   removeExcludedRegion: (index: number) => void;
   clearExcludedRegions: () => void;
   setBackgroundApplied: (b: boolean) => void;
+  setCosmicRayRemoval: (b: boolean) => void;
   setCropRange: (r: [number | null, number | null]) => void;
   setFitMethod: (m: FitMethod) => void;
   setPeakShape: (s: PeakShape) => void;
@@ -146,7 +148,7 @@ interface AppState {
 type AppStateData = Omit<AppState,
   | "setDataFormat" | "setMaterialName" | "setSampleCoords" | "setBackgroundParams"
   | "setExcludedRegions" | "addExcludedRegion" | "removeExcludedRegion" | "clearExcludedRegions"
-  | "setBackgroundApplied" | "setCropRange" | "setFitMethod" | "setPeakShape" | "setNumPeaks" | "setPeakSelectionMode"
+  | "setBackgroundApplied" | "setCosmicRayRemoval" | "setCropRange" | "setFitMethod" | "setPeakShape" | "setNumPeaks" | "setPeakSelectionMode"
   | "setPeakSensitivity" | "setMinPeakWidth" | "setManualPeaks" | "setSelectedPeaks"
   | "setLiteraturePeaks" | "setUseRigidConstraints" | "setRigidConstraints" | "setGlobalBaseline"
   | "setPublicationLabels" | "setPublicationFonts" | "setPublicationColors" | "setHeatmapParameter"
@@ -165,6 +167,7 @@ const INITIAL: AppStateData = {
   backgroundParams: DEFAULT_BG_PARAMS,
   excludedRegions: [],
   backgroundApplied: false,
+  cosmicRayRemoval: true,
   cropRange: [null, null],
   fitMethod: "lmfit",
   peakShape: "lorentzian",
@@ -229,6 +232,7 @@ export const useAppStore = create<AppState>()(
         set((s) => ({ excludedRegions: s.excludedRegions.filter((_, i) => i !== index) })),
       clearExcludedRegions: () => set({ excludedRegions: [] }),
       setBackgroundApplied: (backgroundApplied) => set({ backgroundApplied }),
+      setCosmicRayRemoval: (cosmicRayRemoval) => set({ cosmicRayRemoval }),
       setCropRange: (cropRange) => set({ cropRange }),
       setFitMethod: (fitMethod) => set({ fitMethod }),
       setPeakShape: (peakShape) => set({ peakShape }),
@@ -300,6 +304,7 @@ export const useAppStore = create<AppState>()(
         // have it so we inject the default explicitly instead of relying on TS default.
         if (version < 2 && persisted && typeof persisted === "object") {
           if (persisted.peakShape === undefined) persisted.peakShape = "lorentzian";
+          if (persisted.cosmicRayRemoval === undefined) persisted.cosmicRayRemoval = true;
         }
         return persisted;
       },

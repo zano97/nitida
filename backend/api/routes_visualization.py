@@ -130,7 +130,8 @@ def _get_working_spectrum(session, x: Optional[float], y: Optional[float], apply
     if not apply_processing:
         return raman_shift, intensity
 
-    raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+    if getattr(session, 'cosmic_ray_removal', True):
+        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     if session.background_subtracted and session.background_params:
         bg = dict(session.background_params)
@@ -228,7 +229,8 @@ async def spectrum_plot(request: Request, body: SpectrumPlotRequest):
 async def background_plot(request: Request, body: BackgroundPlotRequest):
     session = request.state.session
     raman_shift, intensity_original = _get_working_spectrum(session, body.spectrum_x, body.spectrum_y, apply_processing=False)
-    raman_shift, intensity_original = remove_cosmic_rays(raman_shift, intensity_original)
+    if getattr(session, 'cosmic_ray_removal', True):
+        raman_shift, intensity_original = remove_cosmic_rays(raman_shift, intensity_original)
 
     params = body.params.model_dump()
     method = params.pop("method", "polynomial")
@@ -451,7 +453,8 @@ async def fit_plot(request: Request, body: FitPlotRequest):
     if session.background_subtracted and session.background_params:
         # Get raw spectrum at the same sample point (no processing at all)
         orig_rs, orig_int = _get_working_spectrum(session, None, None, apply_processing=False)
-        orig_rs, orig_int = remove_cosmic_rays(orig_rs, orig_int)
+        if getattr(session, 'cosmic_ray_removal', True):
+            orig_rs, orig_int = remove_cosmic_rays(orig_rs, orig_int)
 
         # Recalculate background on the cleaned original (same params)
         bg = dict(session.background_params)
@@ -504,7 +507,8 @@ async def fitted_spectrum_plot(request: Request, body: FittedSpectrumRequest):
     intensity = point["Intensity"].values.astype(float)
 
     if body.mode in ("processed", "fitted"):
-        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+        if getattr(session, 'cosmic_ray_removal', True):
+            raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
         if session.background_subtracted and session.background_params:
             bg = dict(session.background_params)
             method = bg.pop("method", "polynomial")

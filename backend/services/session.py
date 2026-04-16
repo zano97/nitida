@@ -33,10 +33,11 @@ class SessionData:
             'window_size': 50,
             'num_points': 100,
             'smoothing': True,
-            'non_negative': True,
+            'non_negative': False,
         }
         self.background_subtracted: bool = False
         self.excluded_regions: list = []
+        self.cosmic_ray_removal: bool = True
 
         # Fitting
         self.fit_method: str = 'lmfit'
@@ -152,6 +153,8 @@ class SessionData:
             self.fit_method = str(updated['fit_method'])
         if 'peak_shape' in updated:
             self.peak_shape = str(updated['peak_shape'])
+        if 'cosmic_ray_removal' in updated:
+            self.cosmic_ray_removal = bool(updated['cosmic_ray_removal'])
         if 'num_peaks' in updated:
             self.num_peaks = int(updated['num_peaks'] or 0)
         if 'literature_peaks' in updated:

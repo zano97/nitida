@@ -136,6 +136,7 @@ async def apply_background(request: Request, body: BackgroundRequest):
     session.background_params = body.params.model_dump()
     session.excluded_regions = [tuple(r) for r in body.excluded_regions] if body.excluded_regions else []
     session.background_subtracted = True
+    session.cosmic_ray_removal = body.cosmic_ray_removal
 
     # Also compute and cache the subtracted spectrum for the sample point
     data = session.data

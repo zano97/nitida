@@ -581,7 +581,7 @@ export function FitPage() {
               </CardContent>
             </Card>
 
-            <Button size="lg" className="w-full" onClick={() => fitMut.mutate()} disabled={fitMut.isPending}>
+            <Button size="lg" className={"w-full" + (!fitResults?.success ? " guide-glow" : "")} onClick={() => fitMut.mutate()} disabled={fitMut.isPending}>
               {fitMut.isPending ? (
                 <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Fitting…</>
               ) : (

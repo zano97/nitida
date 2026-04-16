@@ -88,3 +88,18 @@
 .js-plotly-plot .main-svg {
   max-width: 100% !important;
 }
+
+/* ── Workflow guide glow ──────────────────────────────────────────────── */
+/* A subtle breathing halo around the next action button the user should
+   click. Non-invasive — disappears the moment the action is taken.      */
+@keyframes guide-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 hsl(var(--primary) / 0.45);
+  }
+  50% {
+    box-shadow: 0 0 14px 5px hsl(var(--primary) / 0.18);
+  }
+}
+.guide-glow {
+  animation: guide-pulse 2.2s ease-in-out infinite;
+}

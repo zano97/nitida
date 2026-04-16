@@ -82,6 +82,7 @@ class BackgroundRequest(BaseModel):
     excluded_regions: List[List[float]] = []
     spectrum_x: Optional[float] = None
     spectrum_y: Optional[float] = None
+    cosmic_ray_removal: bool = True
 
 
 class PeakDetectionRequest(BaseModel):

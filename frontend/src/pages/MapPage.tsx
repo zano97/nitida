@@ -148,7 +148,7 @@ export function MapPage() {
               </Label>
             </div>
             <div className="flex items-center gap-3">
-              <Button size="lg" onClick={() => startMut.mutate()} disabled={running}>
+              <Button size="lg" className={!hasResults && !running ? "guide-glow" : ""} onClick={() => startMut.mutate()} disabled={running}>
                 {running ? (
                   <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Running…</>
                 ) : (

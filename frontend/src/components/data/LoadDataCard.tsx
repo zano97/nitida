@@ -47,8 +47,7 @@ export function LoadDataCard() {
 
   const dataFormat = useAppStore((s) => s.dataFormat);
   const setDataFormat = useAppStore((s) => s.setDataFormat);
-  const materialName = useAppStore((s) => s.materialName);
-  const setMaterialName = useAppStore((s) => s.setMaterialName);
+  // materialName moved to AI Literature page
   const resetPipeline = useAppStore((s) => s.resetPipeline);
 
   // Upload state
@@ -355,21 +354,6 @@ export function LoadDataCard() {
                   </div>
                 </label>
               </RadioGroup>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="material-name" className="text-sm font-medium">
-                Material name <span className="font-normal text-muted-foreground">(optional)</span>
-              </Label>
-              <Input
-                id="material-name"
-                placeholder="e.g., Graphene"
-                value={materialName}
-                onChange={(e) => setMaterialName(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">
-                Used later for AI-assisted literature search.
-              </p>
             </div>
 
             <div className="space-y-3">

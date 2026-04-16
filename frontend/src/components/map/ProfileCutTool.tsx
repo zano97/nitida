@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
@@ -17,6 +18,10 @@ export function ProfileCutTool({ parameters }: { parameters: string[] }) {
   const [xCoord, setXCoord] = useState<number>(0);
   const [yCoord, setYCoord] = useState<number>(0);
   const [plot, setPlot] = useState<PlotlyJSON | null>(null);
+  const [xMin, setXMin] = useState("");
+  const [xMax, setXMax] = useState("");
+  const [yMin, setYMin] = useState("");
+  const [yMax, setYMax] = useState("");
 
   const { data: results } = useQuery({ queryKey: ["map", "results"], queryFn: getMapResults });
 
@@ -54,6 +59,23 @@ export function ProfileCutTool({ parameters }: { parameters: string[] }) {
     },
     onSuccess: (r) => r && setPlot(r),
   });
+
+  // Apply user-specified axis ranges client-side (instant, no refetch).
+  const rangedPlot = useMemo(() => {
+    if (!plot) return null;
+    const fig = structuredClone(plot) as any;
+    const xRange: [number, number] | undefined =
+      xMin !== "" && xMax !== "" ? [parseFloat(xMin), parseFloat(xMax)] : undefined;
+    const yRange: [number, number] | undefined =
+      yMin !== "" && yMax !== "" ? [parseFloat(yMin), parseFloat(yMax)] : undefined;
+    if (xRange && !Number.isNaN(xRange[0]) && !Number.isNaN(xRange[1])) {
+      fig.layout = { ...(fig.layout ?? {}), xaxis: { ...(fig.layout?.xaxis ?? {}), range: xRange } };
+    }
+    if (yRange && !Number.isNaN(yRange[0]) && !Number.isNaN(yRange[1])) {
+      fig.layout = { ...(fig.layout ?? {}), yaxis: { ...(fig.layout?.yaxis ?? {}), range: yRange } };
+    }
+    return fig as PlotlyJSON;
+  }, [plot, xMin, xMax, yMin, yMax]);
 
   const modeDescription: Record<ProfileCutMode, string> = {
     vertical: "Slice along Y at a fixed X — x-axis of the plot shows Y (μm).",
@@ -120,7 +142,27 @@ export function ProfileCutTool({ parameters }: { parameters: string[] }) {
           <p className="mt-1 text-xs text-muted-foreground">{modeDescription[mode]}</p>
         </div>
 
-        <PlotlyChart figure={plot} height={420} />
+        {/* Axis range overrides — applied client-side so no refetch needed */}
+        <div className="grid gap-2 grid-cols-4 text-xs">
+          <div>
+            <Label className="text-[11px]">X min</Label>
+            <Input value={xMin} onChange={(e) => setXMin(e.target.value)} placeholder="auto" className="h-7 text-xs" />
+          </div>
+          <div>
+            <Label className="text-[11px]">X max</Label>
+            <Input value={xMax} onChange={(e) => setXMax(e.target.value)} placeholder="auto" className="h-7 text-xs" />
+          </div>
+          <div>
+            <Label className="text-[11px]">Y min</Label>
+            <Input value={yMin} onChange={(e) => setYMin(e.target.value)} placeholder="auto" className="h-7 text-xs" />
+          </div>
+          <div>
+            <Label className="text-[11px]">Y max</Label>
+            <Input value={yMax} onChange={(e) => setYMax(e.target.value)} placeholder="auto" className="h-7 text-xs" />
+          </div>
+        </div>
+
+        <PlotlyChart figure={rangedPlot} height={420} />
       </CardContent>
     </Card>
   );

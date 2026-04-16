@@ -146,7 +146,9 @@ def width_bounds_for_shape(peak_shape: str, shift_range: float, detected_c: Opti
         # FWHM bounds
         lo, hi = 0.2, min(100.0, max(10.0, shift_range / 3.0))
     else:
-        # Lorentzian γ (HWHM) bounds — cap at 50 to match original behaviour
+        # Lorentzian γ (HWHM) bounds — cap at 50 (FWHM up to 100 cm⁻¹).
+        # This is the original value that prevents the solver from settling on
+        # unphysically wide peaks spanning the entire spectrum.
         lo, hi = 0.2, min(50.0, max(5.0, shift_range / 3.0))
     if detected_c is not None and detected_c > 0:
         lo = max(lo, detected_c * 0.2)
@@ -760,13 +762,19 @@ def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num
         # Detect peaks for validation
         expected_peaks = detect_peaks(raman_shift, intensity, prominence=0.03, adaptive=True)
 
-        # Try different optimization methods
+        # Try different optimization methods.
+        # Suppress lmfit's "keyword argument ftol/xtol does not match" warnings:
+        # we pass ftol/xtol to control the underlying solver, but lmfit's Model
+        # sees them as unknown kwargs and emits noisy UserWarnings on each call.
+        import warnings as _warn
         for idx, config in enumerate(optimization_configs[:max_iterations]):
             try:
                 method = config['method']
                 fit_kws = {k: v for k, v in config.items() if k != 'method'}
 
-                result = model.fit(intensity, params, x=raman_shift, method=method,
+                with _warn.catch_warnings():
+                    _warn.filterwarnings("ignore", message=".*keyword argument.*does not match.*")
+                    result = model.fit(intensity, params, x=raman_shift, method=method,
                                    nan_policy='omit', **fit_kws)
 
                 if result.success or result.errorbars:

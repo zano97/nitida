@@ -148,7 +148,7 @@ export function HeatmapPanel({
                 <Label className="text-xs">Min value</Label>
                 <NumberInput
                   value={min ?? 0}
-                  onChange={(v) => setRange(v, max)}
+                  onChange={(v) => setRange(v, max ?? 0)}
                   step={0.01}
                 />
               </div>
@@ -156,7 +156,7 @@ export function HeatmapPanel({
                 <Label className="text-xs">Max value</Label>
                 <NumberInput
                   value={max ?? 0}
-                  onChange={(v) => setRange(min, v)}
+                  onChange={(v) => setRange(min ?? 0, v)}
                   step={0.01}
                 />
               </div>

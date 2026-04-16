@@ -5,6 +5,7 @@ import { Toaster } from "sonner";
 
 import App from "./App";
 import { MapProgressWidget } from "./components/layout/MapProgressWidget";
+import { NextStepPopup } from "./components/layout/NextStepPopup";
 import { ThemeProvider } from "./providers/ThemeProvider";
 import { SessionProvider } from "./providers/SessionProvider";
 import "./index.css";
@@ -32,6 +33,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         <BrowserRouter>
           <App />
           <MapProgressWidget />
+          <NextStepPopup />
           <Toaster richColors position="bottom-right" />
         </BrowserRouter>
       </SessionProvider>

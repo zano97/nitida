@@ -70,11 +70,12 @@ def _fit_lmfit_worker(args: Tuple) -> Dict[str, Any]:
         return {"x": x, "y": y, **pk, "fit_redchi": 999.0, "r_squared": 0.0,
                 "_popt": None, "_quality": 999.0}
 
-    raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+    if bg_params is None or bg_params.get("cosmic_ray_removal", True):
+        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     if bg_params and bg_params.get("method") not in (None, "None", "none"):
         bg_method = bg_params.get("method")
-        bg_p = {k: v for k, v in bg_params.items() if k != "method"}
+        bg_p = {k: v for k, v in bg_params.items() if k not in ("method", "cosmic_ray_removal")}
         try:
             _, intensity = subtract_background(
                 raman_shift, intensity, bg_method,
@@ -170,13 +171,14 @@ def _process_single_spectrum(args: Tuple) -> Dict[str, Any]:
         return result
 
     try:
-        # 1. Cosmic ray removal
-        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+        # 1. Cosmic ray removal (if enabled — the flag is piggybacked in background_params)
+        if background_params is None or background_params.get("cosmic_ray_removal", True):
+            raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
         # 2. Background subtraction (if requested)
         if background_params and background_params.get("method") not in (None, "None", "none"):
             bg_method = background_params.get("method")
-            bg_params = {k: v for k, v in background_params.items() if k != "method"}
+            bg_params = {k: v for k, v in background_params.items() if k not in ("method", "cosmic_ray_removal")}
             _, intensity = subtract_background(
                 raman_shift, intensity, bg_method,
                 exclude_regions=excluded_regions, **bg_params,

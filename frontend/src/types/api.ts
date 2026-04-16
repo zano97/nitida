@@ -28,7 +28,7 @@ export const DEFAULT_BG_PARAMS: BackgroundParams = {
   window_size: 50,
   num_points: 100,
   smoothing: true,
-  non_negative: true,
+  non_negative: false,
 };
 
 export interface DataInfoResponse {

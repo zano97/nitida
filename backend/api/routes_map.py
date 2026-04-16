@@ -58,6 +58,13 @@ def _run_map_analysis(session, body, job_id):
         elif session.background_subtracted:
             bg_params = session.background_params.copy()
 
+        # Thread cosmic-ray-removal setting into background_params dict so the
+        # multiprocessing map workers (which don't have access to session) can
+        # check it.
+        if bg_params is None:
+            bg_params = {}
+        bg_params['cosmic_ray_removal'] = getattr(session, 'cosmic_ray_removal', True)
+
         excluded_regions = [tuple(r) for r in body.excluded_regions] if body.excluded_regions else session.excluded_regions
 
         # Do NOT pre-crop data here! The analysis functions must apply
@@ -542,7 +549,8 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
         raman_shift = raman_shift[mask]
         intensity = intensity[mask]
 
-    raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+    if getattr(session, 'cosmic_ray_removal', True):
+        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     # If the caller switched peak shape after the initial map fit, don't trust
     # slot 4 of the stored popt — it means something different under a new shape.

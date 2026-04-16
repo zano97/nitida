@@ -6,6 +6,7 @@ export interface BackgroundRequest {
   excluded_regions: [number, number][];
   spectrum_x?: number;
   spectrum_y?: number;
+  cosmic_ray_removal?: boolean;
 }
 
 export interface BackgroundResponse {

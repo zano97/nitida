@@ -40,6 +40,8 @@ export function BackgroundPage() {
   const clearRegions = useAppStore((s) => s.clearExcludedRegions);
   const backgroundApplied = useAppStore((s) => s.backgroundApplied);
   const setBackgroundApplied = useAppStore((s) => s.setBackgroundApplied);
+  const cosmicRayRemoval = useAppStore((s) => s.cosmicRayRemoval);
+  const setCosmicRayRemoval = useAppStore((s) => s.setCosmicRayRemoval);
 
   const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo });
 
@@ -108,6 +110,7 @@ export function BackgroundPage() {
       applyBackground({
         params,
         excluded_regions: excluded,
+        cosmic_ray_removal: cosmicRayRemoval,
       }),
     onSuccess: () => {
       setBackgroundApplied(true);
@@ -152,7 +155,12 @@ export function BackgroundPage() {
             <Button
               onClick={() => applyMut.mutate()}
               disabled={applyMut.isPending}
-              className={backgroundApplied ? "" : "bg-green-600 hover:bg-green-700 text-white"}
+              className={
+                backgroundApplied
+                  ? ""
+                  : "bg-green-600 hover:bg-green-700 text-white" +
+                    (params.method !== "None" && excluded.length > 0 ? " guide-glow" : "")
+              }
             >
               {applyMut.isPending ? (
                 <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> Applying…</>
@@ -165,13 +173,33 @@ export function BackgroundPage() {
       >
         <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
           <div className="space-y-4">
+            {/* Cosmic ray removal */}
+            <Card>
+              <CardContent className="pt-4">
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="cosmic-ray"
+                    checked={cosmicRayRemoval}
+                    onCheckedChange={(v) => setCosmicRayRemoval(v === true)}
+                  />
+                  <Label htmlFor="cosmic-ray" className="font-normal">
+                    Remove cosmic rays
+                  </Label>
+                </div>
+                <p className="mt-1 ml-6 text-xs text-muted-foreground">
+                  Detects and removes sharp spikes caused by cosmic-ray hits.
+                  Applied to every spectrum before background subtraction and fitting.
+                </p>
+              </CardContent>
+            </Card>
+
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Method</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <Select value={params.method} onValueChange={(v) => setParams({ method: v as BackgroundMethod })}>
-                  <SelectTrigger>
+                  <SelectTrigger className={params.method === "None" && !backgroundApplied ? "guide-glow" : ""}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -304,6 +332,36 @@ export function BackgroundPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
+                  {/* Draw exclusion button — primary action, with tooltip */}
+                  <div className="group relative">
+                    <Button
+                      size="sm"
+                      variant={drawMode ? "default" : "outline"}
+                      onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
+                      className={
+                        "w-full " +
+                        (drawMode
+                          ? "bg-red-600 hover:bg-red-700 text-white"
+                          : (!backgroundApplied && excluded.length === 0
+                              ? "guide-glow"
+                              : ""))
+                      }
+                    >
+                      {drawMode
+                        ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel drawing</>
+                        : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Draw exclusion on chart</>}
+                    </Button>
+                    {/* Hover tooltip */}
+                    {!drawMode && (
+                      <div className="pointer-events-none absolute left-0 right-0 -bottom-12 z-10 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                        <div className="rounded-md bg-popover border border-border shadow-md px-3 py-1.5 text-xs text-muted-foreground">
+                          Click this button, then click twice on the chart to mark the start and end of a region to exclude from baseline fitting.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Manual numeric input */}
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <Label className="text-xs">Start (cm⁻¹)</Label>
@@ -369,22 +427,10 @@ export function BackgroundPage() {
 
           <Card>
             <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-base">Live preview</CardTitle>
-                  <CardDescription>
-                    Click on the chart to draw exclusion zones, or use the inputs on the left.
-                  </CardDescription>
-                </div>
-                <Button
-                  size="sm"
-                  variant={drawMode ? "default" : "outline"}
-                  onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
-                  className={drawMode ? "bg-red-600 hover:bg-red-700 text-white" : ""}
-                >
-                  {drawMode ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel</> : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Draw exclusion</>}
-                </Button>
-              </div>
+              <CardTitle className="text-base">Live preview</CardTitle>
+              <CardDescription>
+                Adjust parameters on the left and preview the background fit in real time.
+              </CardDescription>
             </CardHeader>
             <CardContent>
               {drawMode && (
@@ -432,20 +478,7 @@ export function BackgroundPage() {
           </Card>
         </div>
 
-        {backgroundApplied && (
-          <div className="rounded-lg border border-green-300 dark:border-green-700 bg-green-50 dark:bg-green-950/20 p-4 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <CheckCircle className="h-5 w-5 text-green-500" />
-              <div>
-                <p className="font-semibold text-green-900 dark:text-green-100">Background subtracted</p>
-                <p className="text-xs text-green-700 dark:text-green-300">Next: optionally crop the spectrum range, then proceed to peak fitting.</p>
-              </div>
-            </div>
-            <a href="/crop" className="inline-flex items-center gap-1.5 rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 transition-colors">
-              Next: Crop
-            </a>
-          </div>
-        )}
+        {/* NextStepPopup handles the "Next: Fit" hint globally */}
       </Section>
     </div>
   );
