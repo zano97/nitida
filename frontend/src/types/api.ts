@@ -228,29 +228,22 @@ export interface RefitPointRequest {
   rigid_constraints?: Record<string, unknown>;
 }
 
-export interface AIKeysRequest {
-  claude_api_key: string;
-  brave_api_key?: string;
+export interface AIStatusResponse {
+  ollama_available: boolean;
+  ollama_installed: boolean;
+  model_loaded: boolean;
+  model_name: string;
+  model_pulled: boolean;
+  chat_history_length: number;
 }
 
-export interface AIKeysStatusResponse {
-  claude_set: boolean;
-  brave_set: boolean;
-  ai_available: boolean;
-}
-
-export interface AISearchRequest {
-  material_name: string;
-  claude_api_key?: string;
-  brave_api_key?: string;
-}
-
-export interface AIResultResponse {
-  analysis?: string;
-  peaks: PeakInfo[];
-  publications: Array<Record<string, unknown>>;
-  success: boolean;
-  message?: string;
+export interface AIChatRequest {
+  message: string;
+  attach_spectrum?: boolean;
+  attach_heatmap?: boolean;
+  heatmap_parameter?: string;
+  attach_peaks?: boolean;
+  material_name?: string;
 }
 
 export interface SystemStatusResponse {

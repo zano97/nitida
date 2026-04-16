@@ -1,268 +1,592 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Sparkles, Search, BookOpen, Copy, CheckCircle2, AlertTriangle } from "lucide-react";
+import {
+  Bot,
+  Trash2,
+  Search,
+  Activity,
+  BarChart3,
+  Map,
+  Sparkles,
+} from "lucide-react";
 
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import { Input } from "@/components/ui/input";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Section } from "@/components/common/Section";
 import { EmptyState } from "@/components/common/EmptyState";
 
-import { saveAIKeys, getKeysStatus, startLiteratureSearch, getAIStatus, getAIResults, clearAIResults } from "@/api/ai";
+import { ModelLoader } from "@/components/ai/ModelLoader";
+import { ChatMessage, type ChatMsg, type ToolEvent, type SourceInfo, type ChatImage } from "@/components/ai/ChatMessage";
+import { ChatInput } from "@/components/ai/ChatInput";
+import { PDFViewerDialog } from "@/components/ai/PDFViewerDialog";
+import { ImageViewerDialog } from "@/components/ai/ImageViewerDialog";
+import { ParameterSelectorDialog, type HeatmapParameter } from "@/components/ai/ParameterSelector";
+import { MaterialInputDialog } from "@/components/ai/MaterialInputDialog";
+
+import { getAIStatus, sendChatMessage, clearChat, type ChatSSEEvent } from "@/api/ai";
 import { useAppStore } from "@/store/appStore";
-import type { PeakInfo } from "@/types/api";
 import { toast } from "sonner";
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+let messageIdCounter = 0;
+function nextMsgId() {
+  return `msg_${++messageIdCounter}_${Date.now()}`;
+}
+
+// ---------------------------------------------------------------------------
+// Quick Actions
+// ---------------------------------------------------------------------------
+
+interface QuickAction {
+  icon: React.ReactNode;
+  label: string;
+  prompt?: string;
+  /** If set, opens a dialog instead of sending a prompt directly */
+  dialogAction?: "material_input";
+}
+
+function getQuickActions(materialName: string): QuickAction[] {
+  const actions: QuickAction[] = [];
+
+  actions.push({
+    icon: <Search className="h-4 w-4" />,
+    label: "Literature research",
+    dialogAction: "material_input",
+  });
+
+  actions.push({
+    icon: <Activity className="h-4 w-4" />,
+    label: "Identify & assign my peaks",
+    prompt: "Identify and assign my fitted Raman peaks. Get my current peaks, show the spectrum, search the literature for the material, and provide detailed peak assignments with a comparison table.",
+  });
+
+  actions.push({
+    icon: <BarChart3 className="h-4 w-4" />,
+    label: "Full analysis summary & maps",
+    prompt: "Give me a complete summary report of my Raman analysis. Show the fitted spectrum, propose heatmap parameters so I can choose which to visualise, and interpret the results.",
+  });
+
+  actions.push({
+    icon: <Map className="h-4 w-4" />,
+    label: "Interpret spatial distribution",
+    prompt: "Analyse the spatial distribution of my Raman map. Propose the heatmap parameters so I can choose which to visualise. Then describe any spatial patterns, heterogeneity, or regions of interest.",
+  });
+
+  return actions;
+}
+
+// ---------------------------------------------------------------------------
+// Main Page Component
+// ---------------------------------------------------------------------------
 
 export function AIPage() {
   const qc = useQueryClient();
   const materialName = useAppStore((s) => s.materialName);
-  const setMaterialName = useAppStore((s) => s.setMaterialName);
-  const setLiteraturePeaks = useAppStore((s) => s.setLiteraturePeaks);
 
-  const [claudeKey, setClaudeKey] = useState("");
-  const [braveKey, setBraveKey] = useState("");
-  const [jobId, setJobId] = useState<string | null>(null);
+  // Chat state
+  const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [modelReady, setModelReady] = useState(false);
 
-  const { data: keysStatus } = useQuery({ queryKey: ["ai", "keys-status"], queryFn: getKeysStatus });
+  // PDF viewer
+  const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
+  const [pdfSource, setPdfSource] = useState<SourceInfo | null>(null);
 
-  const saveKeysMut = useMutation({
-    mutationFn: () => saveAIKeys({ claude_api_key: claudeKey, brave_api_key: braveKey }),
-    onSuccess: () => {
-      setClaudeKey("");
-      setBraveKey("");
-      qc.invalidateQueries({ queryKey: ["ai", "keys-status"] });
-    },
-  });
+  // Image viewer
+  const [imageDialogOpen, setImageDialogOpen] = useState(false);
+  const [viewingImage, setViewingImage] = useState<ChatImage | null>(null);
 
-  const searchMut = useMutation({
-    mutationFn: () =>
-      startLiteratureSearch({ material_name: materialName }),
-    onSuccess: (r) => {
-      setJobId(r.job_id);
-    },
-  });
+  // Parameter selector dialog
+  const [paramDialogOpen, setParamDialogOpen] = useState(false);
+  const [paramDialogParams, setParamDialogParams] = useState<HeatmapParameter[]>([]);
 
-  const { data: statusData } = useQuery({
-    queryKey: ["ai", "status", jobId],
-    queryFn: () => getAIStatus(jobId!),
-    enabled: !!jobId,
-    refetchInterval: (q) => {
-      const d = q.state.data as any;
-      if (!d) return 2000;
-      return d.status === "running" ? 2000 : false;
-    },
-  });
+  // Material input dialog
+  const [materialDialogOpen, setMaterialDialogOpen] = useState(false);
 
-  const { data: results } = useQuery({
-    queryKey: ["ai", "results"],
-    queryFn: getAIResults,
-    enabled: statusData?.status === "completed",
+  // Scroll ref
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  // Query model status
+  const { data: aiStatus } = useQuery({
+    queryKey: ["ai", "status"],
+    queryFn: getAIStatus,
+    refetchInterval: modelReady ? 30000 : 5000,
   });
 
   useEffect(() => {
-    if (statusData?.status === "completed") {
-    }
-  }, [statusData?.status]);
+    if (aiStatus?.model_loaded) setModelReady(true);
+  }, [aiStatus?.model_loaded]);
+
+  // Scroll to bottom on new messages
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
 
   const clearMut = useMutation({
-    mutationFn: () => clearAIResults(),
+    mutationFn: clearChat,
     onSuccess: () => {
-      setJobId(null);
+      setMessages([]);
       qc.invalidateQueries({ queryKey: ["ai"] });
     },
   });
 
-  const usePeaksForFit = () => {
-    if (results?.peaks?.length) {
-      setLiteraturePeaks(results.peaks);
+  // ---------------------------------------------------------------------------
+  // Send message handler
+  // ---------------------------------------------------------------------------
+  const handleSend = useCallback(
+    async (
+      messageText: string,
+      attachments: { spectrum: boolean; heatmap: boolean; peaks: boolean },
+    ) => {
+      if (isStreaming) return;
+
+      const userMsg: ChatMsg = {
+        id: nextMsgId(),
+        role: "user",
+        content: messageText,
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      setIsStreaming(true);
+
+      const assistantMsgId = nextMsgId();
+      const toolActivityId = nextMsgId();
+      let currentText = "";
+      let toolEvents: ToolEvent[] = [];
+      let sources: SourceInfo[] = [];
+      let images: ChatImage[] = [];
+      let hasToolActivity = false;
+
+      try {
+        await sendChatMessage(
+          {
+            message: messageText,
+            attach_spectrum: attachments.spectrum,
+            attach_heatmap: attachments.heatmap,
+            attach_peaks: attachments.peaks,
+            material_name: materialName || undefined,
+          },
+          (event: ChatSSEEvent) => {
+            switch (event.type) {
+              case "text":
+                currentText += event.content || "";
+                setMessages((prev) => {
+                  const filtered = prev.filter((m) => m.id !== assistantMsgId);
+                  return [
+                    ...filtered,
+                    {
+                      id: assistantMsgId,
+                      role: "assistant",
+                      content: currentText,
+                      sources: sources.length > 0 ? [...sources] : undefined,
+                      images: images.length > 0 ? [...images] : undefined,
+                      isStreaming: true,
+                    },
+                  ];
+                });
+                break;
+
+              case "tool_start":
+                hasToolActivity = true;
+                toolEvents = [
+                  ...toolEvents,
+                  { type: "tool_start", tool: event.tool || "", args: event.args },
+                ];
+                setMessages((prev) => {
+                  const filtered = prev.filter((m) => m.id !== toolActivityId);
+                  const assistantIdx = filtered.findIndex((m) => m.id === assistantMsgId);
+                  const insertAt = assistantIdx >= 0 ? assistantIdx : filtered.length;
+                  const newMsgs = [...filtered];
+                  newMsgs.splice(insertAt, 0, {
+                    id: toolActivityId,
+                    role: "tool_activity",
+                    content: "",
+                    toolEvents: [...toolEvents],
+                  });
+                  return newMsgs;
+                });
+                break;
+
+              case "tool_result":
+                toolEvents = [
+                  ...toolEvents,
+                  { type: "tool_result", tool: event.tool || "", summary: event.summary },
+                ];
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m,
+                  ),
+                );
+                break;
+
+              case "image": {
+                // Image from a tool call — add to the assistant message
+                const b64 = (event as any).image_base64;
+                const label = (event as any).label || "Image";
+                if (b64) {
+                  const newImg: ChatImage = {
+                    src: `data:image/png;base64,${b64}`,
+                    label,
+                    tool: event.tool,
+                  };
+                  images = [...images, newImg];
+                  // Update the assistant message with images (or create it)
+                  setMessages((prev) => {
+                    const existing = prev.find((m) => m.id === assistantMsgId);
+                    if (existing) {
+                      return prev.map((m) =>
+                        m.id === assistantMsgId ? { ...m, images: [...images] } : m,
+                      );
+                    } else {
+                      return [
+                        ...prev,
+                        {
+                          id: assistantMsgId,
+                          role: "assistant" as const,
+                          content: currentText,
+                          images: [...images],
+                          isStreaming: true,
+                        },
+                      ];
+                    }
+                  });
+                }
+                break;
+              }
+
+              case "source":
+                if (event.source) {
+                  const newSource: SourceInfo = {
+                    ...event.source,
+                    index: event.index ?? sources.length,
+                  };
+                  if (!sources.some((s) => s.title === newSource.title)) {
+                    sources = [...sources, newSource];
+                  }
+                }
+                break;
+
+              case "parameter_select": {
+                // Open the parameter selector dialog
+                const params = (event as any).parameters || [];
+                setParamDialogParams(params);
+                setParamDialogOpen(true);
+                break;
+              }
+
+              case "done":
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === assistantMsgId
+                      ? {
+                          ...m,
+                          isStreaming: false,
+                          sources: sources.length > 0 ? [...sources] : undefined,
+                          images: images.length > 0 ? [...images] : undefined,
+                        }
+                      : m,
+                  ),
+                );
+                break;
+
+              case "error":
+                toast.error(event.message || "An error occurred");
+                break;
+            }
+          },
+        );
+      } catch (e: any) {
+        toast.error(e?.message || "Failed to send message");
+      } finally {
+        setIsStreaming(false);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, isStreaming: false } : m,
+          ),
+        );
+      }
+    },
+    [isStreaming, materialName],
+  );
+
+  const handleQuickAction = useCallback(
+    (action: QuickAction) => {
+      if (action.dialogAction === "material_input") {
+        setMaterialDialogOpen(true);
+      } else if (action.prompt) {
+        handleSend(action.prompt, { spectrum: false, heatmap: false, peaks: false });
+      }
+    },
+    [handleSend],
+  );
+
+  const handleMaterialConfirm = useCallback(
+    (name: string) => {
+      handleSend(
+        `Perform a literature research on ${name}. Search for published Raman spectra, identify the known peaks, and compare them with my fitted peaks. Show me the spectrum plot.`,
+        { spectrum: false, heatmap: false, peaks: false },
+      );
+    },
+    [handleSend],
+  );
+
+  // PDF viewer
+  const handleViewPDF = useCallback((sourceIndex: number) => {
+    for (const msg of messages) {
+      if (msg.sources) {
+        const src = msg.sources.find((s) => s.index === sourceIndex);
+        if (src) {
+          setPdfSource(src);
+          setPdfDialogOpen(true);
+          return;
+        }
+      }
     }
-  };
+  }, [messages]);
+
+  // Image viewer
+  const handleViewImage = useCallback((image: ChatImage) => {
+    setViewingImage(image);
+    setImageDialogOpen(true);
+  }, []);
+
+  // Parameter selection confirmed from dialog — send as hidden system message
+  const handleParameterSelect = useCallback(
+    (selectedParams: string[]) => {
+      const lines = selectedParams.map((name) => {
+        const p = paramDialogParams.find((pp) => pp.name === name);
+        return p?.description
+          ? `- ${name}: ${p.description} → use P5 as z_min, P95 as z_max`
+          : `- ${name}`;
+      });
+      const msg = `Generate heatmaps for these selected parameters. For each one, set z_min to the P5 value and z_max to the P95 value:\n${lines.join("\n")}`;
+
+      // Send without showing a user bubble — inject directly as a system-style action
+      handleSendHidden(msg);
+    },
+    [paramDialogParams],
+  );
+
+  // Send a message without showing it as a user bubble (for parameter selection follow-ups)
+  const handleSendHidden = useCallback(
+    async (messageText: string) => {
+      if (isStreaming) return;
+      setIsStreaming(true);
+
+      const assistantMsgId = nextMsgId();
+      const toolActivityId = nextMsgId();
+      let currentText = "";
+      let toolEvents: ToolEvent[] = [];
+      let sources: SourceInfo[] = [];
+      let images: ChatImage[] = [];
+
+      try {
+        await sendChatMessage(
+          { message: messageText, material_name: materialName || undefined },
+          (event: ChatSSEEvent) => {
+            // Same handler logic as handleSend but without adding user message
+            switch (event.type) {
+              case "text":
+                currentText += event.content || "";
+                setMessages((prev) => {
+                  const filtered = prev.filter((m) => m.id !== assistantMsgId);
+                  return [...filtered, {
+                    id: assistantMsgId, role: "assistant" as const, content: currentText,
+                    sources: sources.length > 0 ? [...sources] : undefined,
+                    images: images.length > 0 ? [...images] : undefined,
+                    isStreaming: true,
+                  }];
+                });
+                break;
+              case "tool_start":
+                toolEvents = [...toolEvents, { type: "tool_start", tool: event.tool || "", args: event.args }];
+                setMessages((prev) => {
+                  const filtered = prev.filter((m) => m.id !== toolActivityId);
+                  const aidx = filtered.findIndex((m) => m.id === assistantMsgId);
+                  const at = aidx >= 0 ? aidx : filtered.length;
+                  const n = [...filtered];
+                  n.splice(at, 0, { id: toolActivityId, role: "tool_activity" as const, content: "", toolEvents: [...toolEvents] });
+                  return n;
+                });
+                break;
+              case "tool_result":
+                toolEvents = [...toolEvents, { type: "tool_result", tool: event.tool || "", summary: event.summary }];
+                setMessages((prev) => prev.map((m) => m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m));
+                break;
+              case "image": {
+                const b64 = (event as any).image_base64;
+                const label = (event as any).label || "Image";
+                if (b64) {
+                  images = [...images, { src: `data:image/png;base64,${b64}`, label, tool: event.tool }];
+                  setMessages((prev) => {
+                    const ex = prev.find((m) => m.id === assistantMsgId);
+                    if (ex) return prev.map((m) => m.id === assistantMsgId ? { ...m, images: [...images] } : m);
+                    return [...prev, { id: assistantMsgId, role: "assistant" as const, content: currentText, images: [...images], isStreaming: true }];
+                  });
+                }
+                break;
+              }
+              case "source":
+                if (event.source) {
+                  const ns: SourceInfo = { ...event.source, index: event.index ?? sources.length };
+                  if (!sources.some((s) => s.title === ns.title)) sources = [...sources, ns];
+                }
+                break;
+              case "parameter_select":
+                setParamDialogParams((event as any).parameters || []);
+                setParamDialogOpen(true);
+                break;
+              case "done":
+                setMessages((prev) => prev.map((m) => m.id === assistantMsgId ? { ...m, isStreaming: false, sources: sources.length > 0 ? [...sources] : undefined, images: images.length > 0 ? [...images] : undefined } : m));
+                break;
+              case "error":
+                toast.error(event.message || "An error occurred");
+                break;
+            }
+          },
+        );
+      } catch (e: any) {
+        toast.error(e?.message || "Failed");
+      } finally {
+        setIsStreaming(false);
+        setMessages((prev) => prev.map((m) => m.id === assistantMsgId ? { ...m, isStreaming: false } : m));
+      }
+    },
+    [isStreaming, materialName],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------------
+  const quickActions = getQuickActions(materialName);
 
   return (
-    <div className="space-y-6">
+    <div className="flex flex-col h-full">
       <Section
-        title="AI literature search"
-        description="Use Claude + Google Scholar / Brave Search / Sci-Hub to extract known Raman peaks from the scientific literature for a given material."
+        title="AI Research Assistant"
+        description="Local AI powered by Ollama &mdash; search literature, analyse your data, and get expert guidance on Raman spectroscopy."
+        actions={
+          messages.length > 0 && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => clearMut.mutate()}
+              disabled={clearMut.isPending || isStreaming}
+            >
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+              Clear chat
+            </Button>
+          )
+        }
       >
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <KeyRound className="h-4 w-4" /> API keys
-            </CardTitle>
-            <CardDescription>
-              Needed to run literature searches. Keys are only stored in this browser session
-              (backend memory) and never returned from the server.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {keysStatus && !keysStatus.ai_available && (
-              <div className="flex items-start gap-2 rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
-                <span>
-                  AI libraries are not fully installed on the backend (anthropic, scholarly, PyPDF2, beautifulsoup4).
-                </span>
-              </div>
-            )}
-            <div className="grid gap-3 md:grid-cols-2">
-              <div>
-                <Label className="text-xs">Claude API key</Label>
-                <Input
-                  type="password"
-                  value={claudeKey}
-                  onChange={(e) => setClaudeKey(e.target.value)}
-                  placeholder="sk-ant-…"
-                />
-                {keysStatus?.claude_set && <p className="mt-1 text-xs text-green-600">✓ Saved</p>}
-              </div>
-              <div>
-                <Label className="text-xs">Brave Search API key (optional)</Label>
-                <Input
-                  type="password"
-                  value={braveKey}
-                  onChange={(e) => setBraveKey(e.target.value)}
-                  placeholder="BS…"
-                />
-                {keysStatus?.brave_set && <p className="mt-1 text-xs text-green-600">✓ Saved</p>}
-              </div>
-            </div>
-            <Button
-              onClick={() => saveKeysMut.mutate()}
-              disabled={!claudeKey || saveKeysMut.isPending}
-            >
-              Save keys
-            </Button>
-          </CardContent>
-        </Card>
+        {/* Model Loader */}
+        <ModelLoader
+          onModelLoaded={() => setModelReady(true)}
+          onModelUnloaded={() => setModelReady(false)}
+        />
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Search className="h-4 w-4" /> Search
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div>
-              <Label className="text-xs">Material name</Label>
-              <Input
-                value={materialName}
-                onChange={(e) => setMaterialName(e.target.value)}
-                placeholder="e.g. Graphene, MoS2, Silicon"
-              />
-            </div>
-            <Button
-              onClick={() => searchMut.mutate()}
-              disabled={!materialName || !keysStatus?.claude_set || searchMut.isPending || statusData?.status === "running"}
-            >
-              <Sparkles className="mr-2 h-4 w-4" />
-              {searchMut.isPending || statusData?.status === "running" ? "Searching…" : "Run literature search"}
-            </Button>
-            {statusData?.status === "running" && (
-              <div className="space-y-1">
-                <Progress value={statusData.progress * 100} />
-                <p className="text-xs text-muted-foreground">
-                  {(statusData.progress * 100).toFixed(0)}% — {statusData.message ?? "Working…"}
-                </p>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        {results?.success ? (
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <BookOpen className="h-4 w-4" /> Results
-                </CardTitle>
-                <div className="flex gap-2">
-                  <Button size="sm" onClick={usePeaksForFit} disabled={!results.peaks?.length}>
-                    <Copy className="mr-1.5 h-3.5 w-3.5" /> Use peaks for fitting
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => clearMut.mutate()}>
-                    Clear
-                  </Button>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {results.analysis && (
-                <div>
-                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Analysis
-                  </p>
-                  <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/20 p-3 text-xs">
-                    {results.analysis}
-                  </pre>
-                </div>
-              )}
-              {results.peaks?.length > 0 && (
-                <div>
-                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Peaks ({results.peaks.length})
-                  </p>
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="border-b text-xs uppercase text-muted-foreground">
-                        <tr>
-                          <th className="pb-2 text-right">Position (cm⁻¹)</th>
-                          <th className="pb-2 text-left">Assignment</th>
-                          <th className="pb-2 text-right">Intensity</th>
-                          <th className="pb-2 text-right">Width</th>
-                        </tr>
-                      </thead>
-                      <tbody className="font-mono">
-                        {results.peaks.map((p: PeakInfo, i) => (
-                          <tr key={i} className="border-b border-border/40">
-                            <td className="py-1 text-right">{p.position?.toFixed?.(1) ?? p.position}</td>
-                            <td className="py-1 font-sans">{p.assignment ?? "—"}</td>
-                            <td className="py-1 text-right">{p.height?.toFixed?.(0) ?? "—"}</td>
-                            <td className="py-1 text-right">{p.width?.toFixed?.(1) ?? "—"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+        {/* Chat Interface */}
+        {modelReady ? (
+          <Card className="flex flex-col overflow-hidden" style={{ height: "calc(100vh - 340px)", minHeight: 400 }}>
+            <ScrollArea className="flex-1 min-h-0">
+              <div className="p-4 space-y-4">
+                {messages.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-12 px-4">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
+                      <Sparkles className="h-7 w-7 text-primary" />
+                    </div>
+                    <h3 className="text-lg font-semibold mb-1">
+                      Raman Research Assistant
+                    </h3>
+                    <p className="text-sm text-muted-foreground text-center max-w-md mb-6">
+                      I can search scientific literature, read papers, and help you
+                      interpret your Raman spectra. Try one of these to get started:
+                    </p>
+                    <div className="grid gap-2 w-full max-w-lg">
+                      {quickActions.map((action, i) => (
+                        <button
+                          key={i}
+                          onClick={() => handleQuickAction(action)}
+                          disabled={isStreaming}
+                          className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3 text-left text-sm hover:bg-muted/50 transition-colors disabled:opacity-50"
+                        >
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                            {action.icon}
+                          </div>
+                          <span>{action.label}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-              {results.publications?.length > 0 && (
-                <div>
-                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                    Publications ({results.publications.length})
-                  </p>
-                  <ul className="space-y-1 text-xs">
-                    {results.publications.slice(0, 10).map((pub: any, i) => (
-                      <li key={i} className="rounded border bg-muted/20 p-2">
-                        <p className="font-medium">{String(pub.title ?? "Unknown")}</p>
-                        {pub.authors && <p className="text-muted-foreground">{String(pub.authors)}</p>}
-                        {pub.url && (
-                          <a
-                            href={String(pub.url)}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="text-primary hover:underline"
-                          >
-                            Open →
-                          </a>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </CardContent>
+                ) : (
+                  messages.map((msg) => (
+                    <ChatMessage
+                      key={msg.id}
+                      message={msg}
+                      onViewPDF={handleViewPDF}
+                      onViewImage={handleViewImage}
+                    />
+                  ))
+                )}
+                <div ref={scrollEndRef} />
+              </div>
+            </ScrollArea>
+
+            <ChatInput
+              onSend={handleSend}
+              disabled={!modelReady}
+              isStreaming={isStreaming}
+            />
           </Card>
         ) : (
-          !statusData && (
-            <EmptyState
-              icon={BookOpen}
-              title="No search results yet"
-              description="Save your Claude API key and start a search above."
-            />
-          )
+          <EmptyState
+            icon={Bot}
+            title="Model not loaded"
+            description="Load the AI model above to start chatting. The model runs locally on your machine using Ollama."
+          />
         )}
       </Section>
+
+      {/* PDF Viewer Dialog */}
+      {pdfSource && (
+        <PDFViewerDialog
+          open={pdfDialogOpen}
+          onOpenChange={setPdfDialogOpen}
+          sourceIndex={pdfSource.index}
+          title={pdfSource.title}
+          doi={pdfSource.doi}
+          url={pdfSource.url}
+        />
+      )}
+
+      {/* Image Viewer Dialog */}
+      {viewingImage && (
+        <ImageViewerDialog
+          open={imageDialogOpen}
+          onOpenChange={setImageDialogOpen}
+          imageSrc={viewingImage.src}
+          label={viewingImage.label}
+        />
+      )}
+
+      {/* Heatmap Parameter Selector Dialog */}
+      <ParameterSelectorDialog
+        open={paramDialogOpen}
+        onOpenChange={setParamDialogOpen}
+        parameters={paramDialogParams}
+        onConfirm={handleParameterSelect}
+      />
+
+      {/* Material Name Input Dialog */}
+      <MaterialInputDialog
+        open={materialDialogOpen}
+        onOpenChange={setMaterialDialogOpen}
+        defaultValue={materialName}
+        onConfirm={handleMaterialConfirm}
+      />
     </div>
   );
 }

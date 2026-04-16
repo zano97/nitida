@@ -92,6 +92,57 @@ if [ "$SKIP_INSTALL" -eq 0 ] && [ "$FRONTEND_ONLY" -eq 0 ]; then
   fi
 fi
 
+# --- Check Ollama (optional, for AI features) ---
+if [ "$FRONTEND_ONLY" -eq 0 ]; then
+  if command -v ollama >/dev/null 2>&1; then
+    echo -e "${GREEN}✓ Ollama found${NC}"
+
+    # Optimal Ollama settings for RamanLab
+    # OLLAMA_NUM_PARALLEL: allow only 1 parallel request (saves memory)
+    # OLLAMA_MAX_LOADED_MODELS: keep only 1 model in memory at a time
+    # OLLAMA_KEEP_ALIVE: -1 = keep model loaded until explicitly unloaded (via the Unload button in the UI)
+    # OLLAMA_FLASH_ATTENTION: enable flash attention for faster inference
+    export OLLAMA_NUM_PARALLEL=1
+    export OLLAMA_MAX_LOADED_MODELS=1
+    export OLLAMA_KEEP_ALIVE="-1"
+    export OLLAMA_FLASH_ATTENTION=1
+
+    # Check if ollama server is already running
+    if curl -sf http://localhost:11434/api/tags >/dev/null 2>&1; then
+      echo -e "${GREEN}✓ Ollama server running${NC}"
+    else
+      echo -e "${YELLOW}→ Starting Ollama server...${NC}"
+      # Start ollama serve in background with optimised settings
+      OLLAMA_NUM_PARALLEL=$OLLAMA_NUM_PARALLEL \
+      OLLAMA_MAX_LOADED_MODELS=$OLLAMA_MAX_LOADED_MODELS \
+      OLLAMA_KEEP_ALIVE=$OLLAMA_KEEP_ALIVE \
+      OLLAMA_FLASH_ATTENTION=$OLLAMA_FLASH_ATTENTION \
+      ollama serve &>/dev/null &
+      OLLAMA_PID=$!
+      PIDS+=($OLLAMA_PID)
+      # Wait for Ollama to be ready (up to 15 seconds)
+      OLLAMA_READY=0
+      for _ in $(seq 1 15); do
+        if curl -sf http://localhost:11434/api/tags >/dev/null 2>&1; then
+          echo -e "${GREEN}✓ Ollama server ready${NC}"
+          OLLAMA_READY=1
+          break
+        fi
+        sleep 1
+      done
+      if [ "$OLLAMA_READY" -eq 0 ]; then
+        echo -e "${YELLOW}⚠ Ollama server failed to start. AI features will be unavailable.${NC}"
+      fi
+    fi
+  else
+    echo -e "${YELLOW}⚠ Ollama not found. AI features require Ollama.${NC}"
+    echo -e "${YELLOW}  Install from: https://ollama.com${NC}"
+    echo -e "${YELLOW}    macOS:   brew install ollama${NC}"
+    echo -e "${YELLOW}    Linux:   curl -fsSL https://ollama.com/install.sh | sh${NC}"
+    echo -e "${YELLOW}    Windows: Download from https://ollama.com/download${NC}"
+  fi
+fi
+
 # --- Frontend deps ---
 if [ "$SKIP_INSTALL" -eq 0 ] && [ "$BACKEND_ONLY" -eq 0 ]; then
   if [ ! -d frontend/node_modules ]; then

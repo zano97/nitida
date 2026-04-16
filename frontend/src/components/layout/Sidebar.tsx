@@ -21,7 +21,7 @@ const NAV_ITEMS = [
   { to: "/crop", label: "Crop", icon: Crop, step: "crop" },
   { to: "/fit", label: "Peak Fit", icon: Activity, step: "fit" },
   { to: "/map", label: "Map Analysis", icon: Grid3x3, step: "map" },
-  { to: "/ai", label: "AI Literature", icon: Sparkles, step: null },
+  { to: "/ai", label: "AI Assistant", icon: Sparkles, step: null },
   { to: "/settings", label: "Settings", icon: Settings, step: null },
 ] as const;
 

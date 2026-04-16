@@ -1,31 +1,245 @@
 import { api } from "./client";
-import type {
-  AIKeysRequest,
-  AIKeysStatusResponse,
-  AISearchRequest,
-  AIResultResponse,
-} from "@/types/api";
+import type { AxiosRequestConfig } from "axios";
 
-export function saveAIKeys(body: AIKeysRequest) {
-  return api.post<{ success: boolean; message: string }>("/ai/keys", body);
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export interface AIStatus {
+  ollama_available: boolean;
+  ollama_installed: boolean;
+  model_loaded: boolean;
+  model_name: string;
+  model_pulled: boolean;
+  chat_history_length: number;
 }
 
-export function getKeysStatus() {
-  return api.get<AIKeysStatusResponse>("/ai/keys-status");
+export interface ChatSource {
+  index: number;
+  title: string;
+  authors: string;
+  year: string;
+  doi?: string;
+  url?: string;
+  has_text: boolean;
+  has_pdf: boolean;
 }
 
-export function startLiteratureSearch(body: AISearchRequest) {
-  return api.post<{ job_id: string; message: string }>("/ai/search", body);
+export interface ChatRequest {
+  message: string;
+  attach_spectrum?: boolean;
+  attach_heatmap?: boolean;
+  heatmap_parameter?: string;
+  attach_peaks?: boolean;
+  material_name?: string;
 }
 
-export function getAIStatus(job_id: string) {
-  return api.get<{ status: string; progress: number; message?: string }>(`/ai/status/${job_id}`);
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+export function getAIStatus() {
+  return api.get<AIStatus>("/ai/status");
 }
 
-export function getAIResults() {
-  return api.get<AIResultResponse>("/ai/results");
+// ---------------------------------------------------------------------------
+// Load / Unload model (SSE)
+// ---------------------------------------------------------------------------
+
+interface LoadModelCallbacks {
+  onStatus: (message: string) => void;
+  onPullProgress: (progress: number) => void;
+  onReady: () => void;
+  onError: (message: string) => void;
 }
 
-export function clearAIResults() {
-  return api.del<{ success: boolean; message: string }>("/ai/results");
+export async function loadModel(callbacks: LoadModelCallbacks): Promise<void> {
+  // We use fetch directly for SSE since axios doesn't support streaming well
+  const sessionId = localStorage.getItem("ramanlab.sessionId") || "";
+  const baseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
+
+  const response = await fetch(`${baseUrl}/ai/load-model`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Session-ID": sessionId,
+    },
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ detail: "Failed to load model" }));
+    callbacks.onError(err.detail || "Failed to load model");
+    return;
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    callbacks.onError("No response stream");
+    return;
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    // Parse SSE events from buffer
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || ""; // Keep incomplete line in buffer
+
+    let eventType = "";
+    for (const line of lines) {
+      if (line.startsWith("event: ")) {
+        eventType = line.slice(7).trim();
+      } else if (line.startsWith("data: ")) {
+        const dataStr = line.slice(6);
+        try {
+          const data = JSON.parse(dataStr);
+          switch (eventType) {
+            case "status":
+              callbacks.onStatus(data.message || "");
+              break;
+            case "pull_progress":
+              callbacks.onPullProgress(data.progress ?? 0);
+              callbacks.onStatus(data.status || "Downloading...");
+              break;
+            case "error":
+              callbacks.onError(data.message || "Unknown error");
+              return;
+            case "done":
+              callbacks.onReady();
+              return;
+          }
+        } catch {
+          // skip malformed JSON
+        }
+      }
+    }
+  }
+}
+
+export function unloadModel() {
+  return api.post<{ success: boolean; message: string }>("/ai/unload-model", {});
+}
+
+// ---------------------------------------------------------------------------
+// Chat (SSE stream)
+// ---------------------------------------------------------------------------
+
+export interface ChatSSEEvent {
+  type: "text" | "tool_start" | "tool_result" | "source" | "image" | "parameter_select" | "done" | "error";
+  content?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  summary?: string;
+  source?: {
+    title: string;
+    authors: string;
+    year: string;
+    doi?: string;
+    url?: string;
+  };
+  index?: number;
+  message?: string;
+  // Image events
+  image_base64?: string;
+  label?: string;
+  // Parameter select events
+  parameters?: Array<{ name: string; label: string; description?: string }>;
+}
+
+export async function sendChatMessage(
+  body: ChatRequest,
+  onEvent: (event: ChatSSEEvent) => void,
+): Promise<void> {
+  const sessionId = localStorage.getItem("ramanlab.sessionId") || "";
+  const baseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
+
+  const response = await fetch(`${baseUrl}/ai/chat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Session-ID": sessionId,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ detail: "Chat request failed" }));
+    onEvent({ type: "error", message: err.detail || "Chat request failed" });
+    return;
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    onEvent({ type: "error", message: "No response stream" });
+    return;
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+
+    let eventType = "";
+    for (const line of lines) {
+      if (line.startsWith("event: ")) {
+        eventType = line.slice(7).trim();
+      } else if (line.startsWith("data: ")) {
+        try {
+          const data = JSON.parse(line.slice(6));
+          onEvent({ ...data, type: eventType || data.type });
+        } catch {
+          // skip
+        }
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sources & Papers
+// ---------------------------------------------------------------------------
+
+export function getSources() {
+  return api.get<{ sources: ChatSource[] }>("/ai/sources");
+}
+
+export async function getPaperPDF(sourceIndex: number): Promise<Blob> {
+  const sessionId = localStorage.getItem("ramanlab.sessionId") || "";
+  const baseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
+
+  const response = await fetch(`${baseUrl}/ai/paper-pdf/${sourceIndex}`, {
+    headers: { "X-Session-ID": sessionId },
+  });
+
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ detail: "Failed to get PDF" }));
+    throw new Error(err.detail || "Failed to get PDF");
+  }
+
+  return response.blob();
+}
+
+// ---------------------------------------------------------------------------
+// History & Clear
+// ---------------------------------------------------------------------------
+
+export function getHistory() {
+  return api.get<{ messages: Array<{ role: string; content: string; has_images?: boolean }> }>("/ai/history");
+}
+
+export function clearChat() {
+  return api.del<{ success: boolean; message: string }>("/ai/chat");
 }

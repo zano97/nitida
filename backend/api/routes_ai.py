@@ -1,154 +1,325 @@
 """
-AI / Literature search API routes.
+AI / Ollama chat API routes.
 
-Thin wrapper around ai/literature.py that exposes the literature search
-workflow as a background-threaded job so the frontend can poll progress.
+Provides endpoints for the agentic Raman research assistant powered by
+a local Ollama model (gemma4:e4b). Replaces the previous Claude-based
+literature search with an interactive chat interface.
 """
 
-import threading
-import uuid
+import asyncio
+import json
+import logging
+from typing import Optional
+
 from fastapi import APIRouter, Request, HTTPException
+from fastapi.responses import StreamingResponse, Response
 
-from models.schemas import (
-    AIKeysRequest,
-    AISearchRequest,
-    AIResultResponse,
-    AIKeysStatusResponse,
-    AIStatusResponse,
-)
+from models.schemas import AIChatRequest, AIStatusResponse
 
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Conditional imports
+# ---------------------------------------------------------------------------
 try:
-    from ai.literature import run_literature_analysis
-    LITERATURE_AVAILABLE = True
-except Exception:  # pragma: no cover - optional dep
-    LITERATURE_AVAILABLE = False
-    run_literature_analysis = None  # type: ignore
+    from ai.agent import (
+        RamanAgent,
+        check_ollama_running,
+        check_model_available,
+        pull_model_stream,
+        load_model_into_memory,
+        unload_model,
+        MODEL_NAME,
+        OLLAMA_PKG_AVAILABLE,
+    )
+    AGENT_AVAILABLE = True
+except ImportError as e:
+    logger.warning("AI agent not available: %s", e)
+    AGENT_AVAILABLE = False
+    OLLAMA_PKG_AVAILABLE = False
+    MODEL_NAME = "gemma4:e4b"
 
-try:
-    from anthropic import Anthropic  # noqa: F401
-    ANTHROPIC_AVAILABLE = True
-except ImportError:
-    ANTHROPIC_AVAILABLE = False
+    def check_ollama_running():
+        return False
+
+    def check_model_available():
+        return False
+
 
 router = APIRouter()
 
 
-def _run_search(session, material: str, claude_key: str, brave_key: str, job_id: str):
-    """Run the literature analysis in a background thread and update the session."""
+# ---------------------------------------------------------------------------
+# GET /api/ai/status
+# ---------------------------------------------------------------------------
+@router.get("/status", response_model=AIStatusResponse)
+async def get_ai_status(request: Request):
+    """Return the current AI system status."""
+    session = request.state.session
+
+    ollama_installed = OLLAMA_PKG_AVAILABLE
+    ollama_running = check_ollama_running() if ollama_installed else False
+    model_pulled = check_model_available() if ollama_running else False
+
+    return AIStatusResponse(
+        ollama_available=ollama_running,
+        ollama_installed=ollama_installed,
+        model_loaded=session.model_loaded and ollama_running,
+        model_name=MODEL_NAME,
+        model_pulled=model_pulled,
+        chat_history_length=len(session.chat_history),
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /api/ai/load-model  (SSE stream with pull progress)
+# ---------------------------------------------------------------------------
+@router.post("/load-model")
+async def load_model(request: Request):
+    """Load the AI model. Pulls it first if not available. Returns SSE stream."""
+    if not AGENT_AVAILABLE:
+        raise HTTPException(status_code=503, detail="AI agent not available. Install ollama package.")
+
+    if not check_ollama_running():
+        raise HTTPException(status_code=503, detail="Ollama server is not running. Start it with 'ollama serve'.")
+
+    session = request.state.session
+
+    async def event_stream():
+        try:
+            # Check if model needs to be pulled
+            if not check_model_available():
+                yield _sse("status", {"message": "Downloading model...", "phase": "pull"})
+
+                async for progress in pull_model_stream():
+                    if "error" in progress:
+                        yield _sse("error", {"message": progress["error"]})
+                        return
+                    yield _sse("pull_progress", progress)
+
+            # Load model into memory
+            yield _sse("status", {"message": "Loading model into memory...", "phase": "load"})
+            success = await load_model_into_memory()
+
+            if success:
+                session.model_loaded = True
+                yield _sse("status", {"message": "Model ready", "phase": "ready"})
+            else:
+                yield _sse("error", {"message": "Failed to load model into memory"})
+
+            yield _sse("done", {})
+        except Exception as e:
+            logger.error("load_model error: %s", e)
+            yield _sse("error", {"message": str(e)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /api/ai/unload-model
+# ---------------------------------------------------------------------------
+@router.post("/unload-model")
+async def unload_model_endpoint(request: Request):
+    """Unload the model from Ollama memory."""
+    session = request.state.session
+
+    if AGENT_AVAILABLE:
+        await unload_model()
+
+    session.model_loaded = False
+    return {"success": True, "message": "Model unloaded"}
+
+
+# ---------------------------------------------------------------------------
+# POST /api/ai/chat  (SSE stream)
+# ---------------------------------------------------------------------------
+@router.post("/chat")
+async def chat(request: Request, body: AIChatRequest):
+    """Send a message to the AI agent. Returns SSE stream of events."""
+    if not AGENT_AVAILABLE:
+        raise HTTPException(status_code=503, detail="AI agent not available.")
+
+    session = request.state.session
+
+    if not session.model_loaded:
+        raise HTTPException(status_code=400, detail="Model not loaded. Load the model first.")
+
+    if not check_ollama_running():
+        session.model_loaded = False
+        raise HTTPException(status_code=503, detail="Ollama server is not running.")
+
+    # Store material name in session for system prompt
+    if body.material_name:
+        session._material_name = body.material_name
+
+    agent = RamanAgent(session)
+
+    async def event_stream():
+        try:
+            async for event in agent.chat(
+                user_message=body.message,
+                attach_spectrum=body.attach_spectrum,
+                attach_heatmap=body.attach_heatmap,
+                heatmap_parameter=body.heatmap_parameter,
+                attach_peaks=body.attach_peaks,
+            ):
+                yield _sse(event.get("type", "text"), event)
+        except Exception as e:
+            logger.error("chat stream error: %s", e, exc_info=True)
+            yield _sse("error", {"message": str(e)})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /api/ai/sources
+# ---------------------------------------------------------------------------
+@router.get("/sources")
+async def get_sources(request: Request):
+    """Return all collected paper sources from the chat session."""
+    session = request.state.session
+    sources = []
+    for i, src in enumerate(session.chat_sources):
+        sources.append({
+            "index": i,
+            "title": src.get("title", ""),
+            "authors": src.get("authors", ""),
+            "year": src.get("year", ""),
+            "doi": src.get("doi"),
+            "url": src.get("url"),
+            "has_text": bool(src.get("text")),
+            "has_pdf": bool(src.get("pdf_bytes")),
+        })
+    return {"sources": sources}
+
+
+# ---------------------------------------------------------------------------
+# GET /api/ai/paper-pdf/{source_index}
+# ---------------------------------------------------------------------------
+@router.get("/paper-pdf/{source_index}")
+async def get_paper_pdf(request: Request, source_index: int):
+    """Return PDF bytes for a source, downloading if needed."""
+    session = request.state.session
+
+    if source_index < 0 or source_index >= len(session.chat_sources):
+        raise HTTPException(status_code=404, detail="Source not found")
+
+    src = session.chat_sources[source_index]
+
+    # If we already have the PDF bytes cached, return them
+    if src.get("pdf_bytes"):
+        return Response(
+            content=src["pdf_bytes"],
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'inline; filename="paper_{source_index}.pdf"'},
+        )
+
+    # Try to download the PDF
+    doi = src.get("doi")
+    url = src.get("url")
+
+    if not doi and not url:
+        raise HTTPException(status_code=404, detail="No DOI or URL available for this paper")
+
     try:
-        session.ai_running = True
-        session.ai_progress = 0.0
-        session.ai_message = "Starting literature search..."
+        if AGENT_AVAILABLE:
+            from ai.literature import download_from_scihub, download_and_extract_pdf
+        else:
+            raise HTTPException(status_code=503, detail="Literature module not available")
 
-        def _progress(msg: str, prog: float):
-            session.ai_message = msg
-            if prog >= 0:
-                session.ai_progress = float(prog)
+        pdf_bytes = None
+        sci_hub_mirrors = [
+            "https://sci-hub.se",
+            "https://sci-hub.st",
+            "https://sci-hub.ru",
+            "https://sci-hub.red",
+            "https://sci-hub.box",
+        ]
 
-        analysis, peaks, publications = run_literature_analysis(  # type: ignore[misc]
-            material_name=material,
-            claude_api_key=claude_key,
-            brave_api_key=brave_key or None,
-            progress_callback=_progress,
-        )
+        if doi:
+            from ai.literature import download_from_scihub
+            pdf_bytes = download_from_scihub(doi, sci_hub_mirrors)
 
-        session.literature_analysis = analysis
-        session.literature_peaks = peaks or []
-        session.publications = publications or []
-        session.ai_progress = 1.0
-        session.ai_message = "Completed"
-        session.ai_running = False
-    except Exception as exc:  # pragma: no cover - defensive
-        session.ai_running = False
-        session.ai_message = f"Error: {exc}"
-        session.ai_progress = 0.0
+        if not pdf_bytes and url:
+            import requests
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            }
+            r = requests.get(url, headers=headers, timeout=15, allow_redirects=True)
+            if r.status_code == 200 and "application/pdf" in r.headers.get("Content-Type", ""):
+                pdf_bytes = r.content
+
+        if pdf_bytes:
+            src["pdf_bytes"] = pdf_bytes
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename="paper_{source_index}.pdf"'},
+            )
+        else:
+            raise HTTPException(status_code=404, detail="Could not download PDF for this paper")
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("paper-pdf download error: %s", e)
+        raise HTTPException(status_code=500, detail=f"Error downloading paper: {str(e)}")
 
 
-@router.post("/keys")
-async def save_keys(request: Request, body: AIKeysRequest):
-    """Save Claude + Brave API keys in the session."""
+# ---------------------------------------------------------------------------
+# GET /api/ai/history
+# ---------------------------------------------------------------------------
+@router.get("/history")
+async def get_history(request: Request):
+    """Return the chat history (without images to save bandwidth)."""
     session = request.state.session
-    session.claude_api_key = body.claude_api_key or ""
-    session.brave_api_key = body.brave_api_key or ""
-    session.api_keys_set = bool(session.claude_api_key)
-    return {"success": True, "message": "API keys saved"}
+    messages = []
+    for msg in session.chat_history:
+        m = {
+            "role": msg.get("role", ""),
+            "content": msg.get("content", ""),
+        }
+        if msg.get("images"):
+            m["has_images"] = True
+        messages.append(m)
+    return {"messages": messages}
 
 
-@router.get("/keys-status", response_model=AIKeysStatusResponse)
-async def get_keys_status(request: Request):
-    """Return whether keys are set — never the keys themselves."""
+# ---------------------------------------------------------------------------
+# DELETE /api/ai/chat
+# ---------------------------------------------------------------------------
+@router.delete("/chat")
+async def clear_chat(request: Request):
+    """Clear chat history and collected sources."""
     session = request.state.session
-    return AIKeysStatusResponse(
-        claude_set=bool(session.claude_api_key),
-        brave_set=bool(session.brave_api_key),
-        ai_available=ANTHROPIC_AVAILABLE and LITERATURE_AVAILABLE,
-    )
-
-
-@router.post("/search")
-async def start_search(request: Request, body: AISearchRequest):
-    """Start a literature search in a background thread."""
-    session = request.state.session
-
-    if not (ANTHROPIC_AVAILABLE and LITERATURE_AVAILABLE):
-        raise HTTPException(
-            status_code=503,
-            detail="AI libraries not installed (anthropic, scholarly, PyPDF2, beautifulsoup4)",
-        )
-
-    if session.ai_running:
-        raise HTTPException(status_code=409, detail="A literature search is already running")
-
-    claude_key = (body.claude_api_key or session.claude_api_key).strip()
-    if not claude_key:
-        raise HTTPException(status_code=400, detail="Claude API key is required")
-
-    brave_key = (body.brave_api_key or session.brave_api_key or "").strip()
-
-    job_id = str(uuid.uuid4())
-    session.ai_job_id = job_id
-
-    thread = threading.Thread(
-        target=_run_search,
-        args=(session, body.material_name, claude_key, brave_key, job_id),
-        daemon=True,
-    )
-    thread.start()
-
-    return {"job_id": job_id, "message": "Literature search started"}
-
-
-@router.get("/status/{job_id}", response_model=AIStatusResponse)
-async def get_search_status(request: Request, job_id: str):
-    session = request.state.session
-    if session.ai_job_id != job_id:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if session.ai_running:
-        return AIStatusResponse(status="running", progress=session.ai_progress, message=session.ai_message)
-    if session.literature_analysis is not None or session.literature_peaks:
-        return AIStatusResponse(status="completed", progress=1.0, message=session.ai_message)
-    return AIStatusResponse(status="error", progress=0.0, message=session.ai_message or "No results")
-
-
-@router.get("/results", response_model=AIResultResponse)
-async def get_results(request: Request):
-    session = request.state.session
-    return AIResultResponse(
-        analysis=session.literature_analysis,
-        peaks=session.literature_peaks or [],
-        publications=session.publications or [],
-        success=session.literature_analysis is not None,
-        message=session.ai_message or None,
-    )
-
-
-@router.delete("/results")
-async def clear_results(request: Request):
-    session = request.state.session
+    session.chat_history = []
+    session.chat_sources = []
     session.literature_analysis = None
     session.literature_peaks = []
     session.publications = []
-    session.ai_job_id = None
-    session.ai_progress = 0.0
-    session.ai_message = ""
-    return {"success": True, "message": "Results cleared"}
+    return {"success": True, "message": "Chat cleared"}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _sse(event_type: str, data: dict) -> str:
+    """Format a Server-Sent Event."""
+    return f"event: {event_type}\ndata: {json.dumps(data, default=str)}\n\n"

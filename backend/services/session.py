@@ -65,13 +65,13 @@ class SessionData:
         self.map_progress: float = 0.0
         self.map_running: bool = False
 
-        # AI / Literature
+        # AI / Literature (Ollama-based agentic chat)
         self.literature_analysis: Optional[str] = None
         self.literature_peaks: list = []
         self.publications: list = []
-        self.claude_api_key: str = ""
-        self.brave_api_key: str = ""
-        self.api_keys_set: bool = False
+        self.chat_history: list = []           # [{role, content, images?}]
+        self.chat_sources: list = []           # [{title, authors, doi, url, pdf_bytes?, text?}]
+        self.model_loaded: bool = False
         self.ai_job_id: Optional[str] = None
         self.ai_progress: float = 0.0
         self.ai_message: str = ""
@@ -117,6 +117,9 @@ class SessionData:
         self.literature_analysis = None
         self.literature_peaks = []
         self.publications = []
+        self.chat_history = []
+        self.chat_sources = []
+        self.model_loaded = False
         self.ai_job_id = None
         self.ai_progress = 0.0
         self.ai_message = ""
@@ -180,7 +183,7 @@ class SessionData:
             'map_running': self.map_running,
             'map_progress': self.map_progress,
             'has_literature': self.literature_analysis is not None,
-            'api_keys_set': self.api_keys_set,
+            'model_loaded': self.model_loaded,
             'excluded_regions': self.excluded_regions,
             'custom_sample_coords': self.custom_sample_coords,
         }

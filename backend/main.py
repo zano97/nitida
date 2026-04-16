@@ -25,8 +25,8 @@ except ImportError:
     LMFIT_AVAILABLE = False
 
 try:
-    from anthropic import Anthropic
-    AI_AVAILABLE = True
+    from ai.agent import OLLAMA_PKG_AVAILABLE, check_ollama_running
+    AI_AVAILABLE = OLLAMA_PKG_AVAILABLE
 except ImportError:
     AI_AVAILABLE = False
 
@@ -51,8 +51,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
+        "http://localhost:5175",
         "http://localhost:3000",
         "http://127.0.0.1:5173",
+        "http://127.0.0.1:5175",
         "http://127.0.0.1:3000",
     ],
     allow_credentials=True,

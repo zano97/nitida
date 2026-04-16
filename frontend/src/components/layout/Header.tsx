@@ -1,9 +1,9 @@
-import { Moon, Sun, Monitor, KeyRound, Activity, Menu } from "lucide-react";
+import { Moon, Sun, Monitor, Bot, Activity, Menu } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/providers/ThemeProvider";
 import { useQuery } from "@tanstack/react-query";
 import { getSystemStatus } from "@/api/system";
-import { getKeysStatus } from "@/api/ai";
+import { getAIStatus } from "@/api/ai";
 import { useUiStore } from "@/store/uiStore";
 
 export function Header() {
@@ -16,10 +16,10 @@ export function Header() {
     staleTime: 10 * 60_000, // 10 minutes
   });
 
-  const { data: keysStatus } = useQuery({
-    queryKey: ["ai", "keys-status"],
-    queryFn: getKeysStatus,
-    staleTime: 10 * 60_000,
+  const { data: aiStatus } = useQuery({
+    queryKey: ["ai", "status"],
+    queryFn: getAIStatus,
+    staleTime: 30_000,
   });
 
   const nextTheme = theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
@@ -60,21 +60,29 @@ export function Header() {
           <div className="hidden items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs md:flex">
             <Activity className="h-3 w-3 text-green-500" />
             <span className="text-muted-foreground">
-              lmfit: {status.lmfit_available ? "✓" : "—"} · AI:{" "}
-              {status.ai_available ? "✓" : "—"} · {status.cpu_cores} cores
+              lmfit: {status.lmfit_available ? "\u2713" : "\u2014"} · AI:{" "}
+              {status.ai_available ? "\u2713" : "\u2014"} · {status.cpu_cores} cores
             </span>
           </div>
         )}
-        {keysStatus && (
+        {aiStatus && (
           <div
             className={`hidden items-center gap-1.5 rounded-md px-2.5 py-1 text-xs md:flex ${
-              keysStatus.claude_set
+              aiStatus.model_loaded
                 ? "bg-green-500/10 text-green-700 dark:text-green-300"
-                : "bg-muted text-muted-foreground"
+                : aiStatus.ollama_available
+                  ? "bg-muted text-muted-foreground"
+                  : "bg-muted text-muted-foreground/60"
             }`}
           >
-            <KeyRound className="h-3 w-3" />
-            <span>Claude: {keysStatus.claude_set ? "set" : "—"}</span>
+            <Bot className="h-3 w-3" />
+            <span>
+              {aiStatus.model_loaded
+                ? "AI: ready"
+                : aiStatus.ollama_available
+                  ? "AI: idle"
+                  : "AI: \u2014"}
+            </span>
           </div>
         )}
         <Button

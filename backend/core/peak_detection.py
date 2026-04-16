@@ -8,65 +8,142 @@ from scipy.signal import find_peaks, peak_widths
 
 
 def remove_cosmic_rays(raman_shift: np.ndarray, intensity: np.ndarray,
-                       threshold: float = 8.0, max_width: int = 3) -> Tuple[np.ndarray, np.ndarray]:
-    """Remove cosmic rays from Raman spectrum using Whitaker-Hayes algorithm."""
-    if len(intensity) < 5:
+                       threshold: float = 6.0, max_width: int = 7,
+                       n_passes: int = 2) -> Tuple[np.ndarray, np.ndarray]:
+    """Remove cosmic rays from a Raman spectrum.
+
+    Uses a multi-pass modified Z-score approach on the second derivative
+    (Laplacian) of the intensity, which is much more sensitive to sharp
+    spikes than first-derivative methods. Real Raman peaks are broad and
+    have small second derivatives; cosmic rays are narrow (1-3 points) and
+    produce very large second derivatives.
+
+    Each detected spike and its immediate neighbours are replaced by local
+    linear interpolation from clean points farther away, then a second pass
+    catches any residual artefacts that were partially masked by a nearby
+    spike in the first pass.
+
+    Parameters
+    ----------
+    raman_shift : array
+        Raman shift values (returned unmodified).
+    intensity : array
+        Intensity values to clean.
+    threshold : float
+        Modified Z-score threshold for spike detection. Lower values are
+        more aggressive. Default 6.0 catches most cosmic rays without
+        false-positiving on sharp Raman peaks.
+    max_width : int
+        Maximum width (in Laplacian-Z points) that a cosmic ray region can
+        span. A 3-point cosmic ray in the original data produces ~5 elevated
+        Laplacian points, so the default of 7 covers spikes up to ~4 original
+        points wide. Wider regions are assumed to be real peaks.
+    n_passes : int
+        Number of detection-replacement passes. A second pass catches
+        spikes that were partially hidden by an adjacent spike.
+    """
+    n = len(intensity)
+    if n < 7:
         return raman_shift, intensity
 
-    cleaned_intensity = intensity.copy()
-    cleaned_raman_shift = raman_shift.copy()
+    cleaned = intensity.astype(float).copy()
 
-    diff = np.diff(intensity)
-    median_diff = np.median(diff)
-    mad = np.median(np.abs(diff - median_diff))
+    for _pass in range(n_passes):
+        # --- 1. Second derivative (discrete Laplacian) ---
+        # L[i] = I[i-1] - 2*I[i] + I[i+1]
+        # A sharp upward spike at index i gives a large NEGATIVE L[i] and
+        # large positive L at neighbours — we look at |L|.
+        laplacian = np.zeros(n)
+        laplacian[1:-1] = cleaned[:-2] - 2.0 * cleaned[1:-1] + cleaned[2:]
 
-    if mad == 0:
-        return raman_shift, intensity
+        # --- 2. Robust Z-score of |laplacian| (MAD-based) ---
+        abs_L = np.abs(laplacian)
+        med = np.median(abs_L)
+        mad = np.median(np.abs(abs_L - med))
+        if mad < 1e-10:
+            # Perfectly smooth spectrum (synthetic data or already clean)
+            break
+        z = 0.6745 * (abs_L - med) / mad  # modified Z-score
 
-    modified_z_scores = 0.6745 * np.abs(diff - median_diff) / mad
+        # --- 3. Detect spike regions (connected runs of high Z) ---
+        spike_mask = z > threshold
 
-    spike_candidates = []
-    for i in range(len(modified_z_scores) - 1):
-        if modified_z_scores[i] > threshold:
-            if i + 1 < len(modified_z_scores) and modified_z_scores[i + 1] > threshold:
-                if diff[i] * diff[i + 1] < 0:
-                    spike_candidates.append(i + 1)
+        # Group the core spike mask into connected regions
+        core_regions: List[Tuple[int, int]] = []
+        in_region = False
+        start = 0
+        for i in range(n):
+            if spike_mask[i] and not in_region:
+                start = i
+                in_region = True
+            elif not spike_mask[i] and in_region:
+                core_regions.append((start, i - 1))
+                in_region = False
+        if in_region:
+            core_regions.append((start, n - 1))
 
-    if len(spike_candidates) == 0:
-        return raman_shift, intensity
+        if not core_regions:
+            break  # nothing detected — done
 
-    confirmed_spikes = []
-    for spike_idx in spike_candidates:
-        left_bound = max(0, spike_idx - max_width)
-        right_bound = min(len(intensity) - 1, spike_idx + max_width)
+        # --- 4. Filter: reject regions wider than max_width (real peaks) ---
+        spike_regions = [r for r in core_regions if (r[1] - r[0] + 1) <= max_width]
 
-        baseline_left = intensity[left_bound] if left_bound < spike_idx else intensity[spike_idx]
-        baseline_right = intensity[right_bound] if right_bound > spike_idx else intensity[spike_idx]
-        baseline = (baseline_left + baseline_right) / 2
+        if not spike_regions:
+            break
 
-        spike_height = intensity[spike_idx] - baseline
+        # Build an expanded mask that includes ±1 neighbour of each spike
+        # for replacement (shoulders of the cosmic ray), but use the CORE
+        # region width for the real-peak rejection above.
+        expanded = spike_mask.copy()
+        for lo, hi in spike_regions:
+            if lo > 0:
+                expanded[lo - 1] = True
+            if hi < n - 1:
+                expanded[hi + 1] = True
 
-        elevated_count = 0
-        for j in range(left_bound, right_bound + 1):
-            if intensity[j] > baseline + 0.3 * spike_height:
-                elevated_count += 1
+        # --- 5. Replace each spike region (+shoulders) by linear interpolation ---
+        # Expand lo/hi by 1 on each side for replacement
+        for lo, hi in spike_regions:
+            lo = max(0, lo - 1)
+            hi = min(n - 1, hi + 1)
+            # Find clean anchor points outside the spike.
+            # Use 2 clean points on each side for a more stable baseline.
+            left_anchor = lo - 1
+            while left_anchor >= 0 and expanded[left_anchor]:
+                left_anchor -= 1
+            right_anchor = hi + 1
+            while right_anchor < n and expanded[right_anchor]:
+                right_anchor += 1
 
-        if elevated_count <= max_width and spike_height > 0:
-            confirmed_spikes.append(spike_idx)
+            # Collect up to 2 clean points on each side
+            left_vals = []
+            li = left_anchor
+            while li >= 0 and len(left_vals) < 2:
+                if not expanded[li]:
+                    left_vals.append(cleaned[li])
+                li -= 1
+            right_vals = []
+            ri = right_anchor
+            while ri < n and len(right_vals) < 2:
+                if not expanded[ri]:
+                    right_vals.append(cleaned[ri])
+                ri += 1
 
-    if len(confirmed_spikes) == 0:
-        return raman_shift, intensity
+            if left_vals and right_vals:
+                # Linear interpolation between the mean of left and right anchors
+                left_mean = np.mean(left_vals)
+                right_mean = np.mean(right_vals)
+                span = (hi - lo + 1) + 2  # +2 for the anchor positions
+                for j in range(lo, hi + 1):
+                    t = (j - lo + 1) / span
+                    cleaned[j] = left_mean * (1 - t) + right_mean * t
+            elif left_vals:
+                cleaned[lo:hi + 1] = np.mean(left_vals)
+            elif right_vals:
+                cleaned[lo:hi + 1] = np.mean(right_vals)
+            # else: isolated at both edges — leave as-is (very rare)
 
-    for spike_idx in confirmed_spikes:
-        left_idx = max(0, spike_idx - 2)
-        right_idx = min(len(intensity) - 1, spike_idx + 2)
-
-        left_val = intensity[left_idx] if left_idx not in confirmed_spikes else np.median(intensity)
-        right_val = intensity[right_idx] if right_idx not in confirmed_spikes else np.median(intensity)
-
-        cleaned_intensity[spike_idx] = (left_val + right_val) / 2
-
-    return cleaned_raman_shift, cleaned_intensity
+    return raman_shift, cleaned
 
 
 def detect_peaks(raman_shift: np.ndarray, intensity: np.ndarray,

@@ -306,15 +306,13 @@ class PresetRequest(BaseModel):
     preset_name: str
 
 
-class AISearchRequest(BaseModel):
-    material_name: str
-    claude_api_key: str
-    brave_api_key: Optional[str] = None
-
-
-class AIKeysRequest(BaseModel):
-    claude_api_key: str
-    brave_api_key: Optional[str] = ""
+class AIChatRequest(BaseModel):
+    message: str
+    attach_spectrum: bool = False
+    attach_heatmap: bool = False
+    heatmap_parameter: str = "r_squared"
+    attach_peaks: bool = False
+    material_name: Optional[str] = None
 
 
 # ---- Response Models ----
@@ -435,16 +433,23 @@ class SystemStatusResponse(BaseModel):
     session_id: str
 
 
-class AIKeysStatusResponse(BaseModel):
-    claude_set: bool
-    brave_set: bool
-    ai_available: bool
-
-
 class AIStatusResponse(BaseModel):
-    status: str  # "idle" | "running" | "completed" | "error"
-    progress: float = 0.0
-    message: Optional[str] = None
+    ollama_available: bool = False
+    ollama_installed: bool = False
+    model_loaded: bool = False
+    model_name: str = ""
+    model_pulled: bool = False
+    chat_history_length: int = 0
+
+
+class AISourceResponse(BaseModel):
+    title: str = ""
+    authors: str = ""
+    year: str = ""
+    doi: Optional[str] = None
+    url: Optional[str] = None
+    has_text: bool = False
+    has_pdf: bool = False
 
 
 class FigureJSONResponse(BaseModel):
