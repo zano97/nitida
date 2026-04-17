@@ -13,7 +13,8 @@ import { PlotlyChart } from "@/components/charts/PlotlyChart";
 
 import { useAppStore } from "@/store/appStore";
 import { runPLSDA, getFigure } from "@/api/mva";
-import { getMapResults } from "@/api/map";
+import { getMapResults, getHeatmapRaw } from "@/api/map";
+import { toast } from "sonner";
 import { useMvaJob } from "./useMvaJob";
 
 const DEFAULT_COLORS = ["#2563eb", "#ea580c", "#16a34a", "#9333ea", "#dc2626", "#0891b2"];
@@ -123,25 +124,60 @@ export function SupervisedPanel() {
     }
   };
 
-  const applyThreshold = () => {
-    if (!mapResults || !thresholdParam) return;
-    const values = (mapResults as any)[thresholdParam] as number[] | undefined;
-    if (!values || !Array.isArray(values)) return;
-    const cuts = thresholdCuts.split(",").map((s) => parseFloat(s.trim())).filter((v) => Number.isFinite(v));
-    if (!cuts.length) return;
+  const applyThreshold = async () => {
+    // `mapResults` from /map/results only carries metadata (parameter names,
+    // xy coords). The actual parameter values live in the pivot matrix and
+    // are fetched on demand via /map/heatmap. Previously this function
+    // looked up `(mapResults as any)[thresholdParam]`, which was always
+    // undefined, so the button silently did nothing.
+    if (!thresholdParam) return;
+    const cuts = thresholdCuts
+      .split(",")
+      .map((s) => parseFloat(s.trim()))
+      .filter((v) => Number.isFinite(v));
+    if (!cuts.length) {
+      toast.error("Enter at least one numeric cut point");
+      return;
+    }
     cuts.sort((a, b) => a - b);
-    // Replace existing
+
+    let heatmap: { x: number[]; y: number[]; z: (number | null)[][] };
+    try {
+      heatmap = await getHeatmapRaw({ parameter: thresholdParam, colorscale: "Viridis" });
+    } catch (e: any) {
+      toast.error(e?.message || "Could not fetch parameter values");
+      return;
+    }
+
+    // Flatten the pivot in row-major (y-major) order so indices match the
+    // feature-matrix row ordering used by the MVA pipeline.
+    const flat: number[] = [];
+    for (const row of heatmap.z) {
+      for (const v of row) flat.push(v == null ? NaN : v);
+    }
+    if (flat.length === 0) {
+      toast.error("Parameter has no values");
+      return;
+    }
+
+    // Replace existing classes
     for (const c of [...sup.classes]) removeClass(c.id);
+
     const bands: { lo: number; hi: number }[] = [];
     bands.push({ lo: -Infinity, hi: cuts[0] });
     for (let i = 0; i < cuts.length - 1; i++) bands.push({ lo: cuts[i], hi: cuts[i + 1] });
     bands.push({ lo: cuts[cuts.length - 1], hi: Infinity });
+
+    let total = 0;
     bands.forEach((b, k) => {
       const ids: number[] = [];
-      for (let i = 0; i < values.length; i++) {
-        if (values[i] >= b.lo && values[i] < b.hi) ids.push(i);
+      for (let i = 0; i < flat.length; i++) {
+        const v = flat[i];
+        if (!Number.isFinite(v)) continue;
+        if (v >= b.lo && v < b.hi) ids.push(i);
       }
       if (ids.length === 0) return;
+      total += ids.length;
       const lo = b.lo === -Infinity ? "-∞" : b.lo.toFixed(2);
       const hi = b.hi === Infinity ? "+∞" : b.hi.toFixed(2);
       addClass({
@@ -151,6 +187,10 @@ export function SupervisedPanel() {
         row_ids: ids,
       });
     });
+
+    if (total === 0) {
+      toast.error("No rows fell into any of the cut-point bands — check your cut values.");
+    }
   };
 
   // --- Run ---

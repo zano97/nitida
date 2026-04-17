@@ -1354,12 +1354,11 @@ def _abundance_map(W: np.ndarray, xy, title_prefix: str) -> Optional[go.Figure]:
     if xy is None:
         return _empty_spatial_figure(title_prefix, "No spatial coordinates — cannot draw abundance maps.")
     W = np.asarray(W)
-    # NB: the rest of the app (routes_visualization._build_heatmap_figure)
-    # pivots with `index="y", columns="x"` so the heatmap shows pivot.columns
-    # (x values) along the horizontal axis. To stay visually consistent with
-    # those per-parameter maps we do the same here.
-    xs = np.asarray(xy)[:, 1]   # horizontal axis = data "y" column
-    ys = np.asarray(xy)[:, 0]   # vertical axis   = data "x" column
+    # xy is stored as [x, y] per row (same convention as PCA spatial_score_map
+    # and UMAP spatial_embedding_map), so use column 0 for the horizontal
+    # axis and column 1 for the vertical axis — no swap.
+    xs = np.asarray(xy)[:, 0]
+    ys = np.asarray(xy)[:, 1]
     ux = np.unique(xs); uy = np.unique(ys)
     x_idx = {v: i for i, v in enumerate(ux)}
     y_idx = {v: i for i, v in enumerate(uy)}
@@ -1379,7 +1378,7 @@ def _abundance_map(W: np.ndarray, xy, title_prefix: str) -> Optional[go.Figure]:
                 x=ux, y=uy, z=Z, colorscale="Viridis",
                 showscale=(c == k - 1),
                 colorbar=dict(thickness=12),
-                hovertemplate="col=%{x:.2f}<br>row=%{y:.2f}<br>value=%{z:.3f}<extra></extra>",
+                hovertemplate="x=%{x:.2f}<br>y=%{y:.2f}<br>value=%{z:.3f}<extra></extra>",
             ),
             row=1, col=c + 1,
         )
@@ -1507,11 +1506,10 @@ def _cluster_figure(a: Dict[str, Any], view: str, method: str) -> Optional[go.Fi
         xy = a.get("xy")
         if xy is None:
             return _empty_spatial_figure("Spatial clusters", "No spatial coordinates for this clustering run.")
-        # Match the convention of the main map-analysis heatmap (pivot with
-        # index="y", columns="x"): the data "y" column drives the horizontal
-        # axis and the data "x" column drives the vertical axis.
-        xs = np.asarray(xy)[:, 1]
-        ys = np.asarray(xy)[:, 0]
+        # xy is stored as [x, y] per row (same as PCA / UMAP spatial maps).
+        # Horizontal axis = column 0, vertical axis = column 1 — no swap.
+        xs = np.asarray(xy)[:, 0]
+        ys = np.asarray(xy)[:, 1]
         ux = np.unique(xs); uy = np.unique(ys)
         x_idx = {v: i for i, v in enumerate(ux)}
         y_idx = {v: i for i, v in enumerate(uy)}

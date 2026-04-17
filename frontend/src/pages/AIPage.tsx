@@ -8,6 +8,7 @@ import {
   BarChart3,
   Map,
   Sparkles,
+  Boxes,
 } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
@@ -22,6 +23,10 @@ import { ChatInput } from "@/components/ai/ChatInput";
 import { PDFViewerDialog } from "@/components/ai/PDFViewerDialog";
 import { ImageViewerDialog } from "@/components/ai/ImageViewerDialog";
 import { ParameterSelectorDialog, type HeatmapParameter } from "@/components/ai/ParameterSelector";
+import {
+  MvaFigureSelectorDialog,
+  type MvaFigureOption,
+} from "@/components/ai/MvaFigureSelector";
 import { MaterialInputDialog } from "@/components/ai/MaterialInputDialog";
 import { ThinkingIndicator } from "@/components/ai/ThinkingIndicator";
 
@@ -78,6 +83,17 @@ function getQuickActions(materialName: string): QuickAction[] {
     prompt: "Analyse the spatial distribution of my Raman map. Propose the heatmap parameters so I can choose which to visualise. Then describe any spatial patterns, heterogeneity, or regions of interest.",
   });
 
+  actions.push({
+    icon: <Boxes className="h-4 w-4" />,
+    label: "Interpret multivariate analysis",
+    prompt:
+      "Interpret my multivariate analysis. " +
+      "First call list_mva_models to see what I've run. " +
+      "Then call get_mva_summary for each relevant model. " +
+      "Then ALWAYS call propose_mva_figures and wait for me to choose which figures to render — DO NOT pick figures on your own. " +
+      "After I select, call get_mva_figure_image for each chosen figure and interpret them.",
+  });
+
   return actions;
 }
 
@@ -111,15 +127,24 @@ export function AIPage() {
   const [imageDialogOpen, setImageDialogOpen] = useState(false);
   const [viewingImage, setViewingImage] = useState<ChatImage | null>(null);
 
-  // Parameter selector dialog
+  // Parameter selector dialog (heatmap params)
   const [paramDialogOpen, setParamDialogOpen] = useState(false);
   const [paramDialogParams, setParamDialogParams] = useState<HeatmapParameter[]>([]);
+
+  // MVA figure selector dialog
+  const [mvaDialogOpen, setMvaDialogOpen] = useState(false);
+  const [mvaDialogFigures, setMvaDialogFigures] = useState<MvaFigureOption[]>([]);
 
   // Material input dialog
   const [materialDialogOpen, setMaterialDialogOpen] = useState(false);
 
-  // Scroll ref
+  // Scroll refs — we track whether the user is currently parked at the
+  // bottom of the chat. If so, new messages auto-scroll; if the user has
+  // scrolled up to read earlier content, we DON'T yank them back down on
+  // every streaming delta.
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef<boolean>(true);
 
   // Query model status
   const { data: aiStatus } = useQuery({
@@ -132,9 +157,31 @@ export function AIPage() {
     if (aiStatus?.model_loaded) setModelReady(true);
   }, [aiStatus?.model_loaded]);
 
-  // Scroll to bottom on new messages
+  // Scroll to bottom on new messages ONLY if the user hasn't scrolled up.
+  // Uses the radix ScrollArea viewport element — we look it up lazily
+  // once the component is mounted.
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    // Resolve the actual scrolling element (radix ScrollArea renders a
+    // nested viewport div).
+    const container =
+      scrollContainerRef.current?.querySelector<HTMLElement>(
+        "[data-radix-scroll-area-viewport]",
+      ) || scrollContainerRef.current;
+    if (!container) return;
+
+    const onScroll = () => {
+      const dist = container.scrollHeight - container.clientHeight - container.scrollTop;
+      // 48 px tolerance — user is "at bottom" if within that much of the end
+      stickToBottomRef.current = dist < 48;
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => container.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (stickToBottomRef.current) {
+      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages]);
 
   const clearMut = useMutation({
@@ -183,6 +230,11 @@ export function AIPage() {
           },
           (event: ChatSSEEvent) => {
             switch (event.type) {
+              case "status":
+                // Backend-driven label for the thinking indicator
+                setThinkingStatus(event.message || "Thinking");
+                break;
+
               case "text":
                 setThinkingStatus(null);
                 currentText += event.content || "";
@@ -204,10 +256,24 @@ export function AIPage() {
 
               case "tool_start":
                 hasToolActivity = true;
-                setThinkingStatus(null);
+                setThinkingStatus(
+                  ({
+                    search_literature: "Searching literature",
+                    read_paper: "Reading paper",
+                    get_current_peaks: "Checking peaks",
+                    get_analysis_summary: "Reviewing analysis",
+                    get_spectrum_image: "Generating spectrum plot",
+                    get_heatmap_image: "Generating heatmap",
+                    list_mva_models: "Checking multivariate models",
+                    get_mva_summary: "Reading MVA result",
+                    propose_mva_figures: "Listing MVA visualizations",
+                    get_mva_figure_image: "Rendering MVA figure",
+                    get_feature_matrix_info: "Inspecting feature matrix",
+                  } as Record<string, string>)[event.tool || ""] || null,
+                );
                 toolEvents = [
                   ...toolEvents,
-                  { type: "tool_start", tool: event.tool || "", args: event.args },
+                  { type: "tool_start", tool: event.tool || "", args: event.args, progress: [] },
                 ];
                 setMessages((prev) => {
                   const filtered = prev.filter((m) => m.id !== toolActivityId);
@@ -224,11 +290,63 @@ export function AIPage() {
                 });
                 break;
 
+              case "progress": {
+                // Attach to the currently-open tool_start
+                const step = {
+                  stage: event.stage || "",
+                  status: (event.status || "trying") as "trying" | "ok" | "fail",
+                  detail: event.detail,
+                  index: event.index,
+                  total: event.total,
+                };
+                // Find last tool_start and append the step
+                let lastIdx = -1;
+                for (let i = toolEvents.length - 1; i >= 0; i--) {
+                  if (toolEvents[i].type === "tool_start") {
+                    lastIdx = i;
+                    break;
+                  }
+                }
+                if (lastIdx >= 0) {
+                  const updated = [...toolEvents];
+                  const prev = updated[lastIdx];
+                  updated[lastIdx] = {
+                    ...prev,
+                    progress: [...(prev.progress || []), step],
+                  };
+                  toolEvents = updated;
+                  setMessages((prev2) =>
+                    prev2.map((m) =>
+                      m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m,
+                    ),
+                  );
+                }
+                break;
+              }
+
               case "tool_result":
                 setThinkingStatus("Reasoning");
                 toolEvents = [
                   ...toolEvents,
                   { type: "tool_result", tool: event.tool || "", summary: event.summary },
+                ];
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m,
+                  ),
+                );
+                break;
+
+              case "tool_error":
+                setThinkingStatus("Reasoning");
+                toolEvents = [
+                  ...toolEvents,
+                  {
+                    type: "tool_result",
+                    tool: event.tool || "",
+                    summary: event.message || "Tool failed",
+                    failed: true,
+                  },
                 ];
                 setMessages((prev) =>
                   prev.map((m) =>
@@ -285,10 +403,18 @@ export function AIPage() {
                 break;
 
               case "parameter_select": {
-                // Open the parameter selector dialog
+                // Open the heatmap parameter selector dialog
                 const params = (event as any).parameters || [];
                 setParamDialogParams(params);
                 setParamDialogOpen(true);
+                break;
+              }
+
+              case "mva_select": {
+                // Open the MVA figure selector dialog
+                const figs = (event.figures || []) as MvaFigureOption[];
+                setMvaDialogFigures(figs);
+                setMvaDialogOpen(true);
                 break;
               }
 
@@ -386,6 +512,22 @@ export function AIPage() {
     [paramDialogParams],
   );
 
+  // MVA figure selection confirmed — issue a hidden follow-up telling the
+  // model to call get_mva_figure_image for each chosen pair.
+  const handleMvaFigureSelect = useCallback(
+    (chosen: MvaFigureOption[]) => {
+      if (chosen.length === 0) return;
+      const lines = chosen.map(
+        (f) => `- model_id="${f.model_id}", view="${f.view}" (${f.label})`,
+      );
+      const msg =
+        `Render the following multivariate figures by calling get_mva_figure_image once for each, ` +
+        `then interpret each one in context:\n${lines.join("\n")}`;
+      handleSendHidden(msg);
+    },
+    [],
+  );
+
   // Send a message without showing it as a user bubble (for parameter selection follow-ups)
   const handleSendHidden = useCallback(
     async (messageText: string) => {
@@ -406,6 +548,9 @@ export function AIPage() {
           (event: ChatSSEEvent) => {
             // Same handler logic as handleSend but without adding user message
             switch (event.type) {
+              case "status":
+                setThinkingStatus(event.message || "Thinking");
+                break;
               case "text":
                 setThinkingStatus(null);
                 currentText += event.content || "";
@@ -420,8 +565,22 @@ export function AIPage() {
                 });
                 break;
               case "tool_start":
-                setThinkingStatus(null);
-                toolEvents = [...toolEvents, { type: "tool_start", tool: event.tool || "", args: event.args }];
+                setThinkingStatus(
+                  ({
+                    search_literature: "Searching literature",
+                    read_paper: "Reading paper",
+                    get_current_peaks: "Checking peaks",
+                    get_analysis_summary: "Reviewing analysis",
+                    get_spectrum_image: "Generating spectrum plot",
+                    get_heatmap_image: "Generating heatmap",
+                    list_mva_models: "Checking multivariate models",
+                    get_mva_summary: "Reading MVA result",
+                    propose_mva_figures: "Listing MVA visualizations",
+                    get_mva_figure_image: "Rendering MVA figure",
+                    get_feature_matrix_info: "Inspecting feature matrix",
+                  } as Record<string, string>)[event.tool || ""] || null,
+                );
+                toolEvents = [...toolEvents, { type: "tool_start", tool: event.tool || "", args: event.args, progress: [] }];
                 setMessages((prev) => {
                   const filtered = prev.filter((m) => m.id !== toolActivityId);
                   const aidx = filtered.findIndex((m) => m.id === assistantMsgId);
@@ -431,9 +590,37 @@ export function AIPage() {
                   return n;
                 });
                 break;
+              case "progress": {
+                const step = {
+                  stage: event.stage || "",
+                  status: (event.status || "trying") as "trying" | "ok" | "fail",
+                  detail: event.detail,
+                  index: event.index,
+                  total: event.total,
+                };
+                let lastIdx = -1;
+                for (let i = toolEvents.length - 1; i >= 0; i--) {
+                  if (toolEvents[i].type === "tool_start") { lastIdx = i; break; }
+                }
+                if (lastIdx >= 0) {
+                  const updated = [...toolEvents];
+                  const prev = updated[lastIdx];
+                  updated[lastIdx] = { ...prev, progress: [...(prev.progress || []), step] };
+                  toolEvents = updated;
+                  setMessages((prev2) =>
+                    prev2.map((m) => m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m),
+                  );
+                }
+                break;
+              }
               case "tool_result":
                 setThinkingStatus("Reasoning");
                 toolEvents = [...toolEvents, { type: "tool_result", tool: event.tool || "", summary: event.summary }];
+                setMessages((prev) => prev.map((m) => m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m));
+                break;
+              case "tool_error":
+                setThinkingStatus("Reasoning");
+                toolEvents = [...toolEvents, { type: "tool_result", tool: event.tool || "", summary: event.message || "Tool failed", failed: true }];
                 setMessages((prev) => prev.map((m) => m.id === toolActivityId ? { ...m, toolEvents: [...toolEvents] } : m));
                 break;
               case "image": {
@@ -459,6 +646,12 @@ export function AIPage() {
                 setParamDialogParams((event as any).parameters || []);
                 setParamDialogOpen(true);
                 break;
+              case "mva_select": {
+                const figs = (event.figures || []) as MvaFigureOption[];
+                setMvaDialogFigures(figs);
+                setMvaDialogOpen(true);
+                break;
+              }
               case "done":
                 setMessages((prev) => prev.map((m) => m.id === assistantMsgId ? { ...m, isStreaming: false, sources: sources.length > 0 ? [...sources] : undefined, images: images.length > 0 ? [...images] : undefined } : m));
                 break;
@@ -512,7 +705,7 @@ export function AIPage() {
         {/* Chat Interface */}
         {modelReady ? (
           <Card className="flex flex-col overflow-hidden" style={{ height: "calc(100vh - 340px)", minHeight: 400 }}>
-            <ScrollArea className="flex-1 min-h-0">
+            <ScrollArea ref={scrollContainerRef} className="flex-1 min-h-0">
               <div className="p-4 space-y-4">
                 {messages.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-12 px-4">
@@ -604,6 +797,14 @@ export function AIPage() {
         onOpenChange={setParamDialogOpen}
         parameters={paramDialogParams}
         onConfirm={handleParameterSelect}
+      />
+
+      {/* MVA Figure Selector Dialog */}
+      <MvaFigureSelectorDialog
+        open={mvaDialogOpen}
+        onOpenChange={setMvaDialogOpen}
+        figures={mvaDialogFigures}
+        onConfirm={handleMvaFigureSelect}
       />
 
       {/* Material Name Input Dialog */}

@@ -17,13 +17,28 @@ import {
   ChevronRight,
   Loader2,
   ZoomIn,
+  Database,
+  Layers,
+  Boxes,
+  PieChart,
+  AlertCircle,
 } from "lucide-react";
+
+export interface ProgressStep {
+  stage: string;
+  status: "trying" | "ok" | "fail";
+  detail?: string;
+  index?: number;
+  total?: number;
+}
 
 export interface ToolEvent {
   type: "tool_start" | "tool_result";
   tool: string;
   args?: Record<string, unknown>;
   summary?: string;
+  failed?: boolean;
+  progress?: ProgressStep[];
 }
 
 export interface SourceInfo {
@@ -33,6 +48,8 @@ export interface SourceInfo {
   doi?: string;
   url?: string;
   index: number;
+  /** True if a PDF was successfully downloaded for this source. */
+  has_pdf?: boolean;
 }
 
 export interface ChatImage {
@@ -64,6 +81,12 @@ const TOOL_ICONS: Record<string, React.ReactNode> = {
   get_analysis_summary: <BarChart3 className="h-3.5 w-3.5" />,
   get_spectrum_image: <Image className="h-3.5 w-3.5" />,
   get_heatmap_image: <Map className="h-3.5 w-3.5" />,
+  propose_heatmap_parameters: <Map className="h-3.5 w-3.5" />,
+  list_mva_models: <Database className="h-3.5 w-3.5" />,
+  get_mva_summary: <PieChart className="h-3.5 w-3.5" />,
+  propose_mva_figures: <Layers className="h-3.5 w-3.5" />,
+  get_mva_figure_image: <Boxes className="h-3.5 w-3.5" />,
+  get_feature_matrix_info: <Database className="h-3.5 w-3.5" />,
 };
 
 const TOOL_LABELS: Record<string, string> = {
@@ -73,7 +96,38 @@ const TOOL_LABELS: Record<string, string> = {
   get_analysis_summary: "Reviewing analysis",
   get_spectrum_image: "Generating spectrum plot",
   get_heatmap_image: "Generating heatmap",
+  propose_heatmap_parameters: "Listing heatmap parameters",
+  list_mva_models: "Checking multivariate models",
+  get_mva_summary: "Reading MVA result",
+  propose_mva_figures: "Listing MVA visualizations",
+  get_mva_figure_image: "Rendering MVA figure",
+  get_feature_matrix_info: "Inspecting feature matrix",
 };
+
+// Human-friendly labels for progress stages inside a tool call.
+// We deliberately collapse all PDF-source names (Unpaywall / OpenAlex /
+// arXiv / Sci-Hub / direct URL / disk cache) into a single "Downloading"
+// label — the resolver still tries all 6 Sci-Hub mirrors plus OA sources
+// internally, but the user doesn't need per-source chatter.
+const STAGE_LABELS: Record<string, string> = {
+  search: "Searching",
+  download: "Downloading paper",
+  // The following may still arrive if other call sites (e.g. direct
+  // paper-pdf endpoint) pass them through — keep them readable but
+  // generic, not source-specific.
+  cache: "Downloading paper",
+  unpaywall: "Downloading paper",
+  openalex: "Downloading paper",
+  arxiv: "Downloading paper",
+  "sci-hub": "Downloading paper",
+  direct: "Downloading paper",
+  extract: "Extracting text",
+  render: "Rendering",
+};
+
+function stageDisplay(stage: string): string {
+  return STAGE_LABELS[stage] || stage;
+}
 
 export function ChatMessage({ message, onViewPDF, onViewImage }: ChatMessageProps) {
   if (message.role === "user") {
@@ -151,25 +205,43 @@ export function ChatMessage({ message, onViewPDF, onViewImage }: ChatMessageProp
 
 
 function ToolActivity({ events }: { events: ToolEvent[] }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const lastEvent = events[events.length - 1];
   const isRunning = lastEvent?.type === "tool_start";
+  const anyFailed = events.some((e) => e.failed);
+
+  // The most recent "running" tool_start, if any — used for the progress rows.
+  let liveToolIdx = -1;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].type === "tool_start") {
+      liveToolIdx = i;
+      break;
+    }
+  }
 
   return (
     <div className="ml-9">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="flex items-center gap-1.5 rounded-lg border bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted/50 transition-colors w-full text-left"
+        className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs hover:bg-muted/60 transition-colors w-full text-left ${
+          anyFailed
+            ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400"
+            : "bg-muted/30 text-muted-foreground"
+        }`}
       >
         {isRunning ? (
-          <Loader2 className="h-3 w-3 animate-spin text-blue-500" />
+          <Loader2 className="h-3 w-3 animate-spin text-blue-500 shrink-0" />
+        ) : anyFailed ? (
+          <AlertCircle className="h-3 w-3 text-red-500 shrink-0" />
         ) : (
-          (expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />)
+          (expanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />)
         )}
-        <span className="font-medium">
+        <span className="font-medium truncate">
           {isRunning
             ? TOOL_LABELS[lastEvent.tool] || lastEvent.tool
-            : `${events.filter((e) => e.type === "tool_result").length} tool calls completed`}
+            : `${events.filter((e) => e.type === "tool_result").length} tool call${
+                events.filter((e) => e.type === "tool_result").length === 1 ? "" : "s"
+              } completed`}
         </span>
         {isRunning && lastEvent.args?.query ? (
           <span className="text-muted-foreground/70 truncate">
@@ -181,19 +253,63 @@ function ToolActivity({ events }: { events: ToolEvent[] }) {
       {expanded && (
         <div className="mt-1 ml-2 space-y-1 border-l-2 border-muted pl-3">
           {events.map((ev, i) => (
-            <div key={i} className="flex items-start gap-1.5 text-xs text-muted-foreground">
-              {TOOL_ICONS[ev.tool] || <Activity className="h-3.5 w-3.5 mt-0.5" />}
-              <span>
-                {ev.type === "tool_start" ? (
-                  <>{TOOL_LABELS[ev.tool] || ev.tool}{ev.args?.query ? `: "${String(ev.args.query)}"` : ""}</>
-                ) : (
-                  <span className="text-foreground/70">{ev.summary}</span>
-                )}
-              </span>
+            <div key={i} className="space-y-0.5">
+              <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+                <span className="mt-0.5 shrink-0">
+                  {TOOL_ICONS[ev.tool] || <Activity className="h-3.5 w-3.5" />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  {ev.type === "tool_start" ? (
+                    <>
+                      {TOOL_LABELS[ev.tool] || ev.tool}
+                      {ev.args?.query ? `: "${String(ev.args.query)}"` : ""}
+                    </>
+                  ) : (
+                    <span className={ev.failed ? "text-red-600 dark:text-red-400" : "text-foreground/70"}>
+                      {ev.summary}
+                    </span>
+                  )}
+                </span>
+              </div>
+              {/* Progress sub-events for the in-flight tool */}
+              {i === liveToolIdx && ev.progress && ev.progress.length > 0 && (
+                <div className="ml-5 space-y-0.5">
+                  {ev.progress.slice(-8).map((p, pi) => (
+                    <ProgressRow key={pi} step={p} />
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function ProgressRow({ step }: { step: ProgressStep }) {
+  const dotColor =
+    step.status === "ok"
+      ? "bg-emerald-500"
+      : step.status === "fail"
+      ? "bg-red-500"
+      : "bg-amber-400 animate-pulse";
+  const textColor =
+    step.status === "fail"
+      ? "text-red-600 dark:text-red-400"
+      : "text-muted-foreground";
+  return (
+    <div className="flex items-center gap-1.5 text-[11px]">
+      <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${dotColor}`} />
+      <span className={`${textColor} truncate`}>
+        <span className="font-medium">{stageDisplay(step.stage)}</span>
+        {step.total ? (
+          <span className="text-muted-foreground/60"> {step.index}/{step.total}</span>
+        ) : null}
+        {step.detail ? (
+          <span className="text-muted-foreground/70"> &mdash; {step.detail}</span>
+        ) : null}
+      </span>
     </div>
   );
 }
@@ -235,7 +351,11 @@ function SourcesList({
                   </p>
                 )}
               </div>
-              {(src.doi || src.url) && onViewPDF && (
+              {/* Only show "View PDF" when a PDF was actually downloaded.
+                  If has_pdf is absent (older event), fall back to the
+                  previous behaviour of showing the button when a DOI/URL
+                  exists. */}
+              {(src.has_pdf ?? (src.doi || src.url)) && onViewPDF && (
                 <button
                   onClick={() => onViewPDF(src.index)}
                   className="shrink-0 rounded px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/10 transition-colors"

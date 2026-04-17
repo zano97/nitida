@@ -263,6 +263,68 @@ For each significant difference, explain:
 - Key findings from the comparison
 - Suggestions for further investigation""",
     },
+
+    # ------------------------------------------------------------------
+    # SKILL 6: Multivariate Interpretation
+    # ------------------------------------------------------------------
+    {
+        "name": "multivariate_interpretation",
+        "description": "Interpret PCA / NMF / UMAP / clustering / PLS-DA results",
+        "keywords": [
+            "pca", "nmf", "vca", "mcr", "mcr-als", "umap", "t-sne", "tsne",
+            "cluster", "clustering", "k-means", "kmeans", "gmm", "hdbscan",
+            "plsda", "pls-da", "multivariate", "component", "loadings",
+            "scores", "embedding", "silhouette", "variance explained",
+            "explained variance", "centroid", "abundance", "endmember",
+        ],
+        "workflow": """## SKILL: Multivariate Interpretation
+
+When the user asks about PCA, NMF, UMAP, t-SNE, clustering, or PLS-DA:
+
+**Step 1 — List available models**
+Call `list_mva_models` to see what the user has run.
+If the list is empty, tell the user to run a model from the Multivariate page and stop. Do NOT fabricate results.
+
+**Step 2 — Get numeric summaries**
+For each relevant model, call `get_mva_summary` with its model_id. Use these to anchor your interpretation in real numbers (explained variance, silhouette, cluster sizes, VIP scores, etc.).
+
+**Step 3 — Describe the feature matrix (optional but useful)**
+Call `get_feature_matrix_info` to tell the user what the MVA is operating on (full spectra vs. bands vs. peak params, dimensions, preprocessing).
+
+**Step 4 — MANDATORY: Let the user choose visualizations**
+Call `propose_mva_figures`. This is REQUIRED before any figure rendering.
+The agent loop will PAUSE here — you will stop, a picker dialog opens on the
+user's side, they select, and a follow-up message arrives listing the chosen
+(model_id, view) pairs. Never guess which figures the user wants, never skip
+this step, never call `get_mva_figure_image` before this step has happened
+and a user-selection message has arrived.
+
+**Step 5 — Render ONLY user-chosen figures**
+After the user's selection message arrives, call `get_mva_figure_image` once
+per chosen (model_id, view). Do not render anything that wasn't in the user's
+selection list.
+
+**Step 6 — Write the interpretation**
+
+### Overview
+Which models the user ran, on what feature matrix, with what preprocessing.
+
+### Key results
+- PCA: variance explained per PC, cumulative curve, Kaiser/broken-stick rank.
+- NMF/VCA/MCR: reconstruction quality, top-intensity wavenumbers per endmember.
+- UMAP/t-SNE: cluster separation in the embedding, bounding box size.
+- Clustering: cluster sizes, silhouette/Davies-Bouldin, noise fraction.
+- PLS-DA / classifiers: CV accuracy, VIP features, overfitting risk.
+
+### Physical interpretation
+- Which wavenumbers drive each loading / endmember / VIP feature.
+- If the user has fitted peaks and a material name, correlate top loadings with known vibrational modes (use `search_literature` for the material if needed).
+- Spatial patterns: if a map was run, point out heterogeneity / domains in abundance or cluster spatial maps.
+
+### Caveats
+- Warn if silhouette < 0.25 (weak clustering), if cumulative PCA variance < 70%, or if VIP is concentrated on very few features.
+- Suggest next steps (change k, try VCA if NMF gave dirty endmembers, etc.).""",
+    },
 ]
 
 

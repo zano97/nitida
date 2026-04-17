@@ -227,7 +227,10 @@ async def get_paper_pdf(request: Request, source_index: int):
         return Response(
             content=src["pdf_bytes"],
             media_type="application/pdf",
-            headers={"Content-Disposition": f'inline; filename="paper_{source_index}.pdf"'},
+            headers={
+                "Content-Disposition": f'inline; filename="paper_{source_index}.pdf"',
+                "X-Frame-Options": "SAMEORIGIN",
+            },
         )
 
     # Try to download the PDF
@@ -238,39 +241,31 @@ async def get_paper_pdf(request: Request, source_index: int):
         raise HTTPException(status_code=404, detail="No DOI or URL available for this paper")
 
     try:
-        if AGENT_AVAILABLE:
-            from ai.literature import download_from_scihub, download_and_extract_pdf
-        else:
+        if not AGENT_AVAILABLE:
             raise HTTPException(status_code=503, detail="Literature module not available")
 
-        pdf_bytes = None
-        sci_hub_mirrors = [
-            "https://sci-hub.se",
-            "https://sci-hub.st",
-            "https://sci-hub.ru",
-            "https://sci-hub.red",
-            "https://sci-hub.box",
-        ]
-
-        if doi:
-            from ai.literature import download_from_scihub
-            pdf_bytes = download_from_scihub(doi, sci_hub_mirrors)
-
-        if not pdf_bytes and url:
-            import requests
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            }
-            r = requests.get(url, headers=headers, timeout=15, allow_redirects=True)
-            if r.status_code == 200 and "application/pdf" in r.headers.get("Content-Type", ""):
-                pdf_bytes = r.content
+        # Use the OA-first resolver (Unpaywall → OpenAlex → arXiv → Sci-Hub).
+        # This is much more reliable than Sci-Hub-only and gives legal
+        # access to open-access papers first.
+        from ai.literature import resolve_pdf
+        pdf_bytes = resolve_pdf(
+            doi=doi,
+            url=url,
+            title=src.get("title"),
+            authors=src.get("authors"),
+        )
 
         if pdf_bytes:
             src["pdf_bytes"] = pdf_bytes
             return Response(
                 content=pdf_bytes,
                 media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename="paper_{source_index}.pdf"'},
+                headers={
+                    "Content-Disposition": f'inline; filename="paper_{source_index}.pdf"',
+                    # Explicitly permit iframe rendering from same origin so
+                    # the PDFViewerDialog can show the blob.
+                    "X-Frame-Options": "SAMEORIGIN",
+                },
             )
         else:
             raise HTTPException(status_code=404, detail="Could not download PDF for this paper")

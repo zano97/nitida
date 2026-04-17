@@ -12,16 +12,10 @@ interface ThinkingIndicatorProps {
  */
 export function ThinkingIndicator({ status }: ThinkingIndicatorProps) {
   const [dotCount, setDotCount] = useState(1);
-  const [messageIndex, setMessageIndex] = useState(0);
   const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
     const id = setInterval(() => setDotCount((c) => (c % 3) + 1), 400);
-    return () => clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    const id = setInterval(() => setMessageIndex((i) => i + 1), 3000);
     return () => clearInterval(id);
   }, []);
 
@@ -34,23 +28,11 @@ export function ThinkingIndicator({ status }: ThinkingIndicatorProps) {
     return () => clearInterval(id);
   }, []);
 
-  const cycleMessages = [
-    "Thinking",
-    "Analysing",
-    "Reasoning",
-    "Processing",
-    "Working",
-  ];
-
-  const startIndex = status
-    ? Math.max(
-        0,
-        cycleMessages.findIndex(
-          (m) => m.toLowerCase() === status.toLowerCase(),
-        ),
-      )
-    : 0;
-  const text = cycleMessages[(startIndex + messageIndex) % cycleMessages.length];
+  // Drive the label directly from the backend status (tool labels,
+  // "Reasoning", etc.). If the backend hasn't sent one yet, fall back
+  // to a neutral "Thinking". No more fake rotating strings — what the
+  // user reads is literally what the agent is doing.
+  const text = (status && status.trim()) || "Thinking";
   const dots = ".".repeat(dotCount);
 
   return (

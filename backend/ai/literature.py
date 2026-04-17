@@ -2,17 +2,22 @@
 Literature search and PDF extraction module for Raman spectroscopy application.
 
 Provides functions to search scientific literature (Google Scholar, Brave),
-download and extract PDF content from Sci-Hub and direct URLs.
+download and extract PDF content from open-access sources (Unpaywall,
+OpenAlex, arXiv) and Sci-Hub as a fallback. Results are disk-cached so
+re-queries for the same DOI don't hit the network.
 
 These functions are used as tools by the agentic chat system (ai/agent.py).
 """
 
+import hashlib
 import logging
+import os
 import re
 import time
 import urllib.parse
 from io import BytesIO
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
@@ -316,12 +321,25 @@ def download_from_scihub(doi: str, sci_hub_mirrors: Optional[List[str]] = None) 
 
     Tries each mirror in order and returns the raw PDF bytes on the first
     successful download, or ``None`` if all mirrors fail.
+
+    Also checks the disk cache first — repeat downloads of the same DOI
+    are instant.
     """
     if not doi:
         return None
 
     # Clean DOI
     doi = doi.strip().rstrip('.,;')
+
+    # Disk cache check — avoids hitting mirrors twice for the same paper.
+    try:
+        cached = _cache_get(doi, None)
+        if cached:
+            logger.info("PDF cache hit for %s (%d KB)", doi, len(cached) // 1024)
+            return cached
+    except Exception:
+        pass
+
     mirrors = sci_hub_mirrors or SCI_HUB_MIRRORS
 
     session = requests.Session()
@@ -332,6 +350,10 @@ def download_from_scihub(doi: str, sci_hub_mirrors: Optional[List[str]] = None) 
             data = _try_mirror(mirror, doi, session)
             if data:
                 logger.info("Success from %s (%d KB)", mirror, len(data) // 1024)
+                try:
+                    _cache_put(doi, None, data)
+                except Exception:
+                    pass
                 return data
         except Exception as e:
             logger.debug("Mirror %s failed for %s: %s", mirror, doi, e)
@@ -415,10 +437,9 @@ def download_and_extract_pdf(
         "Referer": "https://scholar.google.com/",
     }
 
-    # First, if we have a DOI, try Sci-Hub
-    if doi:
-        logger.info("Attempting to download paper with DOI: %s via Sci-Hub", doi)
-        pdf_content = download_from_scihub(doi, sci_hub_mirrors)
+    # Try the unified OA-first resolver (Unpaywall → OpenAlex → arXiv → Sci-Hub)
+    if doi or url:
+        pdf_content = resolve_pdf(doi=doi, url=url, sci_hub_mirrors=sci_hub_mirrors)
         if pdf_content:
             return extract_text_from_pdf(pdf_content)
 
@@ -440,5 +461,277 @@ def download_and_extract_pdf(
         logger.warning("Error downloading or processing document: %s", e)
 
     return ""
+
+
+# ---------------------------------------------------------------------------
+# 6. Open-access resolvers (Unpaywall / OpenAlex / arXiv) + unified resolver
+# ---------------------------------------------------------------------------
+
+UNPAYWALL_EMAIL = os.environ.get("UNPAYWALL_EMAIL", "ramanlab@localhost")
+
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0 Safari/537.36"
+    ),
+    "Accept": "application/pdf,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.5",
+}
+
+
+def _pdf_cache_dir() -> Path:
+    """Return the per-user PDF cache directory, creating it on demand."""
+    cache_root = Path(os.environ.get("RAMANLAB_CACHE") or (Path.home() / ".cache" / "ramanlab"))
+    cache_dir = cache_root / "papers"
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        # Fall back to /tmp if the home cache isn't writable
+        cache_dir = Path("/tmp/ramanlab_papers")
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    return cache_dir
+
+
+def _cache_key(doi: Optional[str], url: Optional[str]) -> str:
+    key = (doi or "") + "|" + (url or "")
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()
+
+
+def _cache_get(doi: Optional[str], url: Optional[str]) -> Optional[bytes]:
+    if not doi and not url:
+        return None
+    path = _pdf_cache_dir() / f"{_cache_key(doi, url)}.pdf"
+    if path.is_file():
+        try:
+            data = path.read_bytes()
+            if len(data) > 20_000 and data[:5].startswith(b"%PDF"):
+                return data
+        except Exception:
+            pass
+    return None
+
+
+def _cache_put(doi: Optional[str], url: Optional[str], pdf: bytes) -> None:
+    if not doi and not url:
+        return
+    if not pdf or len(pdf) < 20_000 or not pdf[:5].startswith(b"%PDF"):
+        return
+    try:
+        path = _pdf_cache_dir() / f"{_cache_key(doi, url)}.pdf"
+        path.write_bytes(pdf)
+    except Exception:
+        pass
+
+
+def _fetch_pdf_url(url: str, timeout: int = 25) -> Optional[bytes]:
+    """Fetch a URL and return bytes if it looks like a PDF."""
+    try:
+        r = requests.get(url, headers=_BROWSER_HEADERS, timeout=timeout, allow_redirects=True)
+        if r.status_code != 200:
+            return None
+        ctype = r.headers.get("Content-Type", "").lower()
+        if "pdf" in ctype or r.content[:5].startswith(b"%PDF"):
+            if len(r.content) >= 20_000:
+                return r.content
+    except Exception as e:
+        logger.debug("Fetch %s failed: %s", url, e)
+    return None
+
+
+def resolve_via_unpaywall(doi: str, email: Optional[str] = None) -> Optional[bytes]:
+    """Try Unpaywall (legal open-access). Returns PDF bytes or None."""
+    if not doi:
+        return None
+    em = email or UNPAYWALL_EMAIL
+    api = f"https://api.unpaywall.org/v2/{urllib.parse.quote(doi, safe='')}?email={urllib.parse.quote(em)}"
+    try:
+        r = requests.get(api, timeout=12)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        candidates: List[str] = []
+        best = data.get("best_oa_location") or {}
+        for key in ("url_for_pdf", "url"):
+            if best.get(key):
+                candidates.append(best[key])
+        for loc in data.get("oa_locations", []) or []:
+            for key in ("url_for_pdf", "url"):
+                if loc.get(key):
+                    candidates.append(loc[key])
+        # Dedupe preserving order
+        seen = set()
+        uniq = []
+        for u in candidates:
+            if u not in seen:
+                seen.add(u)
+                uniq.append(u)
+        for u in uniq[:5]:
+            pdf = _fetch_pdf_url(u)
+            if pdf:
+                return pdf
+    except Exception as e:
+        logger.debug("Unpaywall lookup failed for %s: %s", doi, e)
+    return None
+
+
+def resolve_via_openalex(doi: str) -> Optional[bytes]:
+    """Try OpenAlex (legal open-access). Returns PDF bytes or None."""
+    if not doi:
+        return None
+    api = f"https://api.openalex.org/works/doi:{urllib.parse.quote(doi, safe='/:')}"
+    try:
+        r = requests.get(api, timeout=12, headers={"User-Agent": _BROWSER_HEADERS["User-Agent"]})
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        oa = data.get("open_access", {}) or {}
+        candidates = []
+        if oa.get("oa_url"):
+            candidates.append(oa["oa_url"])
+        best = data.get("best_oa_location") or {}
+        if best.get("pdf_url"):
+            candidates.append(best["pdf_url"])
+        for loc in (data.get("locations") or []):
+            if loc.get("pdf_url"):
+                candidates.append(loc["pdf_url"])
+        seen = set()
+        for u in candidates:
+            if u in seen:
+                continue
+            seen.add(u)
+            pdf = _fetch_pdf_url(u)
+            if pdf:
+                return pdf
+    except Exception as e:
+        logger.debug("OpenAlex lookup failed for %s: %s", doi, e)
+    return None
+
+
+def resolve_via_arxiv(title: Optional[str], authors: Optional[str] = None) -> Optional[bytes]:
+    """Try the arXiv API by title (+authors)."""
+    if not title:
+        return None
+    try:
+        # Build a simple title-based query
+        clean_title = re.sub(r"[^\w\s]", " ", title)[:150].strip()
+        q_parts = [f'ti:"{clean_title}"']
+        if authors:
+            first_author = str(authors).split(",")[0].split(" and ")[0].strip()
+            if first_author:
+                q_parts.append(f'au:"{first_author}"')
+        q = "+AND+".join(q_parts)
+        api = f"http://export.arxiv.org/api/query?search_query={q}&max_results=3"
+        r = requests.get(api, timeout=12, headers={"User-Agent": _BROWSER_HEADERS["User-Agent"]})
+        if r.status_code != 200:
+            return None
+        # Parse Atom feed: look for <link title="pdf" href="...">
+        pdf_urls = re.findall(r'<link[^>]*title="pdf"[^>]*href="([^"]+)"', r.text)
+        if not pdf_urls:
+            pdf_urls = re.findall(r'<id>\s*(http[^<]*arxiv\.org/abs/[^<]+)', r.text)
+            pdf_urls = [u.replace("/abs/", "/pdf/") + ".pdf" for u in pdf_urls]
+        for u in pdf_urls[:2]:
+            pdf = _fetch_pdf_url(u)
+            if pdf:
+                return pdf
+    except Exception as e:
+        logger.debug("arXiv lookup failed for '%s': %s", title, e)
+    return None
+
+
+def resolve_pdf(
+    doi: Optional[str] = None,
+    url: Optional[str] = None,
+    title: Optional[str] = None,
+    authors: Optional[str] = None,
+    progress_cb: Optional[Callable[[dict], None]] = None,
+    sci_hub_mirrors: Optional[List[str]] = None,
+) -> Optional[bytes]:
+    """Unified PDF resolver. Tries open-access sources FIRST, then Sci-Hub.
+
+    Order:
+      0. Disk cache hit (instant)
+      1. Unpaywall (legal OA, highest yield for OA papers)
+      2. OpenAlex (complements Unpaywall)
+      3. arXiv (preprints by title/author)
+      4. Sci-Hub mirrors (sequential, short timeout each)
+      5. Direct URL as last resort
+
+    `progress_cb` receives dicts like:
+        {"stage": "unpaywall", "status": "trying"|"ok"|"fail", "detail": "..."}
+    """
+
+    def _pg(stage: str, status: str, detail: str = "") -> None:
+        if progress_cb is None:
+            return
+        try:
+            progress_cb({"stage": stage, "status": status, "detail": detail})
+        except Exception:
+            pass
+
+    # 0. Cache
+    cached = _cache_get(doi, url)
+    if cached:
+        _pg("cache", "ok", f"{len(cached) // 1024} KB (disk)")
+        return cached
+
+    # 1. Unpaywall
+    if doi:
+        _pg("unpaywall", "trying", doi)
+        pdf = resolve_via_unpaywall(doi)
+        if pdf:
+            _pg("unpaywall", "ok", f"{len(pdf) // 1024} KB")
+            _cache_put(doi, url, pdf)
+            return pdf
+        _pg("unpaywall", "fail", "no OA copy")
+
+    # 2. OpenAlex
+    if doi:
+        _pg("openalex", "trying", doi)
+        pdf = resolve_via_openalex(doi)
+        if pdf:
+            _pg("openalex", "ok", f"{len(pdf) // 1024} KB")
+            _cache_put(doi, url, pdf)
+            return pdf
+        _pg("openalex", "fail", "no OA copy")
+
+    # 3. arXiv by title
+    if title:
+        _pg("arxiv", "trying", title[:60])
+        pdf = resolve_via_arxiv(title, authors)
+        if pdf:
+            _pg("arxiv", "ok", f"{len(pdf) // 1024} KB")
+            _cache_put(doi, url, pdf)
+            return pdf
+        _pg("arxiv", "fail", "no arXiv match")
+
+    # 4. Sci-Hub mirrors (sequential with short timeout per mirror).
+    if doi:
+        mirrors = sci_hub_mirrors or SCI_HUB_MIRRORS
+        session = requests.Session()
+        for mirror in mirrors:
+            short = mirror.replace("https://", "").replace("http://", "")
+            _pg("sci-hub", "trying", short)
+            try:
+                data = _try_mirror(mirror, doi, session)
+                if data:
+                    _pg("sci-hub", "ok", f"{short}: {len(data) // 1024} KB")
+                    _cache_put(doi, url, data)
+                    return data
+                _pg("sci-hub", "fail", f"{short}: no PDF")
+            except Exception as e:
+                _pg("sci-hub", "fail", f"{short}: {e}")
+
+    # 5. Direct URL
+    if url:
+        _pg("direct", "trying", url[:80])
+        pdf = _fetch_pdf_url(url)
+        if pdf:
+            _pg("direct", "ok", f"{len(pdf) // 1024} KB")
+            _cache_put(doi, url, pdf)
+            return pdf
+        _pg("direct", "fail", "no PDF at URL")
+
+    return None
 
 

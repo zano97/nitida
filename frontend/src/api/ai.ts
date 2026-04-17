@@ -131,7 +131,19 @@ export function unloadModel() {
 // ---------------------------------------------------------------------------
 
 export interface ChatSSEEvent {
-  type: "text" | "tool_start" | "tool_result" | "source" | "image" | "parameter_select" | "done" | "error";
+  type:
+    | "text"
+    | "status"
+    | "progress"
+    | "tool_start"
+    | "tool_result"
+    | "tool_error"
+    | "source"
+    | "image"
+    | "parameter_select"
+    | "mva_select"
+    | "done"
+    | "error";
   content?: string;
   tool?: string;
   args?: Record<string, unknown>;
@@ -142,14 +154,30 @@ export interface ChatSSEEvent {
     year: string;
     doi?: string;
     url?: string;
+    has_pdf?: boolean;
   };
   index?: number;
   message?: string;
   // Image events
   image_base64?: string;
   label?: string;
-  // Parameter select events
+  // Heatmap parameter select events
   parameters?: Array<{ name: string; label: string; description?: string }>;
+  // MVA figure select events
+  figures?: Array<{
+    name: string; // "model_id::view"
+    model_id: string;
+    method: string;
+    view: string;
+    label: string;
+  }>;
+  // Status event
+  phase?: string;
+  // Progress event (inside a tool call)
+  stage?: string;
+  status?: "trying" | "ok" | "fail";
+  detail?: string;
+  total?: number;
 }
 
 export async function sendChatMessage(

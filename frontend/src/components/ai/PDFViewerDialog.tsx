@@ -52,13 +52,26 @@ export function PDFViewerDialog({
       setError(null);
       try {
         const blob = await getPaperPDF(sourceIndex);
+        // Guard: sometimes the backend returns a PDF with the wrong
+        // content-type, or the blob is too small to be a real PDF. In
+        // either case, showing a blank iframe is worse than a clear
+        // error the user can act on.
+        if (blob.size < 1024) {
+          throw new Error("PDF could not be retrieved");
+        }
+        const pdfBlob =
+          blob.type === "application/pdf"
+            ? blob
+            : new Blob([blob], { type: "application/pdf" });
         if (!cancelled) {
-          const objectUrl = URL.createObjectURL(blob);
+          const objectUrl = URL.createObjectURL(pdfBlob);
           setPdfUrl(objectUrl);
         }
       } catch (e: any) {
         if (!cancelled) {
-          setError(e?.message || "Could not load PDF");
+          // Keep the UI message generic — the user doesn't need to see
+          // the internal resolver source list.
+          setError("Could not download PDF for this paper");
         }
       } finally {
         if (!cancelled) setLoading(false);

@@ -218,6 +218,101 @@ TOOLS = [
             }
         }
     },
+    # ---------------------------------------------------------------------
+    # Multivariate Analysis tools
+    # ---------------------------------------------------------------------
+    {
+        "type": "function",
+        "function": {
+            "name": "list_mva_models",
+            "description": (
+                "List all multivariate analysis models the user has run in this session: "
+                "PCA, NMF, VCA, MCR, UMAP, t-SNE, clustering (K-means, GMM, HDBSCAN, etc.), PLS-DA. "
+                "Returns each model's id, method, number of components/clusters, and when it was created. "
+                "ALWAYS call this FIRST when the user asks anything about multivariate analysis."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_mva_summary",
+            "description": (
+                "Get a compact numerical summary of a specific multivariate model. "
+                "For PCA: explained variance ratio, cumulative variance, Kaiser/broken-stick component counts. "
+                "For NMF/VCA/MCR: reconstruction error, SNR, endmember peak positions. "
+                "For clustering: cluster sizes, silhouette, Davies-Bouldin, noise fraction. "
+                "For UMAP/t-SNE: embedding bounding box, n_samples. "
+                "For PLS-DA: class accuracy, RMSECV, VIP features."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "model_id": {
+                        "type": "string",
+                        "description": "The model_id returned by list_mva_models.",
+                    }
+                },
+                "required": ["model_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_mva_figures",
+            "description": (
+                "Show the user a list of available multivariate visualizations so they can choose which ones to render. "
+                "ALWAYS call this BEFORE generating any MVA figures. "
+                "The user will select which figures to see, and then you should call "
+                "get_mva_figure_image for each selected (model_id, view) pair. "
+                "NEVER auto-render many figures without this selection step."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_mva_figure_image",
+            "description": (
+                "Render a specific multivariate figure (e.g. PCA scree, loadings, scores scatter, "
+                "cluster spatial map, UMAP embedding) as an image. "
+                "Only call this AFTER propose_mva_figures and the user's selection. "
+                "One call per figure."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "model_id": {"type": "string", "description": "Model id."},
+                    "view": {
+                        "type": "string",
+                        "description": (
+                            "View name. PCA: 'scree'|'loadings'|'scores_scatter'|'spatial_score_map'. "
+                            "NMF/VCA/MCR: 'endmembers'|'abundance_map'. "
+                            "UMAP/t-SNE: 'embedding'|'spatial_embedding_map'. "
+                            "Clustering: 'spatial_map'|'source_scatter'|'centroid_spectra'|'k_sweep'. "
+                            "PLS-DA/classifiers: 'rmsecv'|'vip'|'confusion_cv'|'scores'|'permutation'."
+                        ),
+                    },
+                },
+                "required": ["model_id", "view"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_feature_matrix_info",
+            "description": (
+                "Get metadata about the currently built multivariate feature matrix: "
+                "feature kind (full spectra / bands / peak params), dimensions, preprocessing settings. "
+                "Use this to describe what the MVA models are actually operating on."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
 ]
 
 
@@ -225,12 +320,12 @@ TOOLS = [
 # Tool execution
 # ---------------------------------------------------------------------------
 
-def _execute_search_literature(args: dict, session) -> dict:
+def _execute_search_literature(args: dict, session, progress_cb=None) -> dict:
     """Execute the search_literature tool.
 
     Searches Google Scholar, then automatically attempts to download and extract
-    text from each paper found (via Sci-Hub / direct URL). Returns both metadata
-    and extracted text snippets so the model has immediate access to content.
+    text from each paper found. Tries open-access sources (Unpaywall, OpenAlex,
+    arXiv) first, then Sci-Hub. Emits progress events via `progress_cb`.
     """
     if not LITERATURE_AVAILABLE:
         return {"error": "Literature search libraries not installed (scholarly, requests)."}
@@ -239,17 +334,35 @@ def _execute_search_literature(args: dict, session) -> dict:
     if not query:
         return {"error": "No query provided."}
 
+    def _pg(evt: dict) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(evt)
+            except Exception:
+                pass
+
     try:
+        _pg({"stage": "search", "status": "trying"})
         results = search_google_scholar(query, num_results=5)
         if not results:
+            _pg({"stage": "search", "status": "fail", "detail": "no results"})
             return {"papers": [], "message": "No papers found. Try a different query."}
+        _pg({"stage": "search", "status": "ok", "detail": f"{len(results)} candidates"})
 
         summaries = []
         texts_extracted = 0
         import time as _time
         first_download = True
 
-        for pub in results:
+        # Import the new OA-first resolver if available.
+        try:
+            from ai.literature import resolve_pdf
+            _HAS_OA_RESOLVER = True
+        except ImportError:
+            _HAS_OA_RESOLVER = False
+
+        total = len(results)
+        for i, pub in enumerate(results, start=1):
             # Avoid duplicates
             existing_dois = {s.get("doi") for s in session.chat_sources if s.get("doi")}
             existing_titles = {s.get("title", "").lower() for s in session.chat_sources}
@@ -258,10 +371,19 @@ def _execute_search_literature(args: dict, session) -> dict:
             if pub.get("title", "").lower() in existing_titles:
                 continue
 
-            # Polite rate limit between Sci-Hub downloads (same as scarica_papers.py)
+            # Small polite delay between downloads
             if not first_download:
-                _time.sleep(1.5)
+                _time.sleep(0.5)
             first_download = False
+
+            title = pub.get("title", "Unknown")
+            _pg({
+                "stage": "download",
+                "status": "trying",
+                "index": i,
+                "total": total,
+                "detail": title[:80],
+            })
 
             # Attempt to download PDF and extract text
             extracted_text = ""
@@ -269,17 +391,37 @@ def _execute_search_literature(args: dict, session) -> dict:
             try:
                 doi = pub.get("doi")
                 url = pub.get("url", "")
-                if doi:
-                    from ai.literature import download_from_scihub
-                    pdf_bytes = download_from_scihub(doi)
-                    if pdf_bytes:
-                        logger.info("Downloaded PDF for %s (%d KB)", doi, len(pdf_bytes) // 1024)
+                if _HAS_OA_RESOLVER:
+                    # The resolver still tries everything internally
+                    # (cache → Unpaywall → OpenAlex → arXiv → all 6 Sci-Hub
+                    # mirrors → direct URL), but we intentionally DO NOT
+                    # forward its per-source progress to the UI — a batch of 5
+                    # papers × 6 sources produces 30 noisy rows. Users only
+                    # care about "did this paper succeed or fail".
+                    resolved = resolve_pdf(
+                        doi=doi,
+                        url=url,
+                        title=title,
+                        authors=pub.get("authors"),
+                        progress_cb=None,
+                    )
+                    if resolved:
+                        pdf_bytes = resolved
+                else:
+                    # Legacy path
+                    if doi:
+                        from ai.literature import download_from_scihub
+                        pdf_bytes = download_from_scihub(doi)
                 if pdf_bytes:
                     extracted_text = extract_text_from_pdf(pdf_bytes)
                 elif doi or url:
                     extracted_text = download_and_extract_pdf(url=url, doi=doi)
             except Exception as dl_err:
                 logger.warning("Download failed for '%s': %s", pub.get("title", ""), dl_err)
+                _pg({
+                    "stage": "download", "status": "fail",
+                    "index": i, "total": total, "detail": str(dl_err),
+                })
 
             source_entry = {
                 "title": pub.get("title", "Unknown"),
@@ -302,10 +444,20 @@ def _execute_search_literature(args: dict, session) -> dict:
                 s += f" [DOI: {pub['doi']}]"
             if extracted_text:
                 texts_extracted += 1
+                _pg({
+                    "stage": "download", "status": "ok",
+                    "index": i, "total": total,
+                    "detail": f"Extracted {len(extracted_text) // 1024} KB",
+                })
                 # Include a text snippet for the model
                 snippet = extracted_text[:2000].replace("\n", " ").strip()
                 s += f"\n  TEXT EXCERPT: {snippet}..."
             else:
+                _pg({
+                    "stage": "download", "status": "fail",
+                    "index": i, "total": total,
+                    "detail": "No PDF source succeeded",
+                })
                 s += " [could not download full text]"
             summaries.append(s)
 
@@ -593,7 +745,12 @@ def _execute_propose_heatmap_parameters(args: dict, session) -> dict:
 
 
 def _execute_get_heatmap_image(args: dict, session) -> dict:
-    """Generate and return heatmap image as base64."""
+    """Generate and return heatmap image as base64.
+
+    If the model omits (or stringly-types) z_min/z_max, we default to the
+    P5 / P95 percentiles of the non-NaN values — this gives a colorbar that
+    reveals structure instead of being dominated by outliers.
+    """
     parameter = args.get("parameter", "r_squared")
     z_min = args.get("z_min")
     z_max = args.get("z_max")
@@ -611,6 +768,26 @@ def _execute_get_heatmap_image(args: dict, session) -> dict:
         except (ValueError, TypeError):
             z_max = None
 
+    # Backend default: if the model didn't set one of the bounds, use P5/P95
+    # of the parameter. This replicates the old "prima era meglio" behavior
+    # where colorbars were always well-ranged.
+    if (z_min is None or z_max is None) and session.map_results is not None:
+        pivot = session.map_results.get(parameter)
+        if pivot is not None:
+            try:
+                vals = pivot.values.flatten()
+                vals = vals[~np.isnan(vals)]
+                if vals.size >= 2:
+                    if z_min is None:
+                        z_min = float(np.percentile(vals, 5))
+                    if z_max is None:
+                        z_max = float(np.percentile(vals, 95))
+                    # Guard against P5 == P95 (constant map): widen slightly
+                    if z_max <= z_min:
+                        z_max = z_min + max(abs(z_min) * 1e-3, 1e-6)
+            except Exception:
+                pass
+
     img = _generate_heatmap_png(session, parameter, z_min=z_min, z_max=z_max, colorscale=colorscale)
     if img is None:
         # List available parameters to help the model
@@ -619,6 +796,418 @@ def _execute_get_heatmap_image(args: dict, session) -> dict:
             return {"error": f"Parameter '{parameter}' not found. Available: {', '.join(avail)}"}
         return {"error": "No map results available. Run map analysis first."}
     return {"image_base64": base64.b64encode(img).decode(), "description": f"Heatmap: {parameter}"}
+
+
+# ---------------------------------------------------------------------------
+# Multivariate Analysis executors
+# ---------------------------------------------------------------------------
+
+# Map method → list of view names the /figure endpoint supports (mirrors the
+# dispatcher at backend/api/routes_mva.py:get_figure).
+_MVA_VIEWS_BY_METHOD: Dict[str, List[str]] = {
+    "pca": ["scree", "loadings", "scores_scatter", "scores_scatter_3d", "spatial_score_map"],
+    "nmf": ["endmembers", "abundance_map"],
+    "vca": ["endmembers", "abundance_map"],
+    "mcr": ["endmembers", "abundance_map"],
+    "mcr_als": ["endmembers", "abundance_map"],
+    "umap": ["embedding", "embedding_3d", "spatial_embedding_map"],
+    "tsne": ["embedding", "embedding_3d", "spatial_embedding_map"],
+    "cluster_kmeans": ["spatial_map", "source_scatter", "centroid_spectra", "k_sweep"],
+    "cluster_gmm": ["spatial_map", "source_scatter", "centroid_spectra", "k_sweep"],
+    "cluster_agglomerative": ["spatial_map", "source_scatter", "centroid_spectra", "k_sweep"],
+    "cluster_hdbscan": ["spatial_map", "source_scatter", "centroid_spectra"],
+    "cluster_spectral": ["spatial_map", "source_scatter", "centroid_spectra"],
+    "plsda": ["rmsecv", "vip", "confusion_train", "confusion_cv", "scores", "permutation"],
+    "svm": ["confusion_cv", "permutation"],
+    "random_forest": ["confusion_cv", "vip", "permutation"],
+    "logistic_regression": ["confusion_cv", "permutation"],
+    "knn": ["confusion_cv", "permutation"],
+    "gradient_boosting": ["confusion_cv", "vip", "permutation"],
+}
+
+
+def _pretty_method(method: str) -> str:
+    labels = {
+        "pca": "PCA",
+        "nmf": "NMF",
+        "vca": "VCA",
+        "mcr": "MCR-ALS",
+        "mcr_als": "MCR-ALS",
+        "umap": "UMAP",
+        "tsne": "t-SNE",
+        "plsda": "PLS-DA",
+        "cluster_kmeans": "K-Means",
+        "cluster_gmm": "GMM",
+        "cluster_agglomerative": "Agglomerative",
+        "cluster_hdbscan": "HDBSCAN",
+        "cluster_spectral": "Spectral Clustering",
+    }
+    return labels.get(method, method)
+
+
+def _execute_list_mva_models(args: dict, session) -> dict:
+    """List all MVA models the user has run in this session."""
+    try:
+        registry = session.get_mva_registry()
+    except Exception as e:
+        return {"error": f"MVA registry unavailable: {e}"}
+
+    entries = registry.list()
+    if not entries:
+        return {
+            "models": [],
+            "message": "No multivariate models have been run yet. Tell the user to open the Multivariate page and run PCA, clustering, UMAP, etc. first.",
+        }
+
+    models_out = []
+    for e in entries:
+        full = registry.get(e["model_id"]) or {}
+        art = full.get("artifact", {}) or {}
+        method = e.get("method", "?")
+        summary: Dict[str, Any] = {
+            "model_id": e["model_id"],
+            "method": method,
+            "method_label": _pretty_method(method),
+            "created_at": e.get("created_at"),
+        }
+        # Compact per-method hints
+        if method == "pca":
+            evr = art.get("explained_variance_ratio")
+            if evr is not None:
+                summary["n_components"] = int(len(evr))
+        elif method.startswith("cluster_"):
+            labels = art.get("labels")
+            if labels is not None:
+                lbls = np.asarray(labels)
+                uniq = [int(x) for x in np.unique(lbls) if int(x) >= 0]
+                summary["n_clusters"] = len(uniq)
+        elif method in {"umap", "tsne"}:
+            emb = art.get("embedding")
+            if emb is not None:
+                summary["n_samples"] = int(np.asarray(emb).shape[0])
+        elif method in {"nmf", "vca", "mcr", "mcr_als"}:
+            summary["n_components"] = int(art.get("n_components") or 0)
+        models_out.append(summary)
+
+    return {"models": models_out, "count": len(models_out)}
+
+
+def _execute_get_mva_summary(args: dict, session) -> dict:
+    """Produce a compact numerical+text summary of one MVA model."""
+    model_id = args.get("model_id")
+    if not model_id:
+        return {"error": "model_id is required."}
+
+    try:
+        registry = session.get_mva_registry()
+    except Exception as e:
+        return {"error": f"MVA registry unavailable: {e}"}
+
+    entry = registry.get(model_id)
+    if entry is None:
+        return {"error": f"Model '{model_id}' not found. Call list_mva_models to see available ids."}
+
+    method = entry.get("method", "?")
+    art = entry.get("artifact", {}) or {}
+    out: Dict[str, Any] = {"model_id": model_id, "method": method, "method_label": _pretty_method(method)}
+
+    try:
+        if method == "pca":
+            evr = np.asarray(art.get("explained_variance_ratio", []), dtype=float)
+            cumevr = np.asarray(art.get("cumulative_evr", np.cumsum(evr) if evr.size else []), dtype=float)
+            out["n_components"] = int(evr.size)
+            out["explained_variance_ratio"] = [round(float(v), 4) for v in evr[:10]]
+            out["cumulative_explained_variance"] = [round(float(v), 4) for v in cumevr[:10]]
+            if art.get("kaiser_k") is not None:
+                out["kaiser_k"] = int(art["kaiser_k"])
+            if art.get("broken_stick_k") is not None:
+                out["broken_stick_k"] = int(art["broken_stick_k"])
+            # Top-loading wavenumbers for each PC (first 5 PCs)
+            loadings = art.get("loadings")
+            fax = art.get("feature_axis")
+            if loadings is not None and fax is not None:
+                L = np.asarray(loadings)
+                ax = np.asarray(fax)
+                top_by_pc: List[Dict[str, Any]] = []
+                for pc in range(min(5, L.shape[1])):
+                    col = np.abs(L[:, pc])
+                    idx = np.argsort(col)[-5:][::-1]
+                    top = []
+                    for i in idx:
+                        pos = ax[i]
+                        try:
+                            pos = float(pos)
+                        except Exception:
+                            pos = str(pos)
+                        top.append({"feature": pos, "loading": round(float(L[i, pc]), 4)})
+                    top_by_pc.append({"pc": pc + 1, "top_features": top})
+                out["top_loadings_per_pc"] = top_by_pc
+        elif method in {"nmf", "vca", "mcr", "mcr_als"}:
+            out["n_components"] = int(art.get("n_components") or 0)
+            if art.get("reconstruction_error") is not None:
+                out["reconstruction_error"] = round(float(art["reconstruction_error"]), 6)
+            if art.get("snr_db") is not None:
+                out["snr_db"] = round(float(art["snr_db"]), 2)
+            if art.get("lof_percent") is not None:
+                out["lack_of_fit_percent"] = round(float(art["lof_percent"]), 3)
+            H = art.get("H") if "H" in art else art.get("endmembers")
+            fax = art.get("feature_axis")
+            if H is not None and fax is not None:
+                Harr = np.asarray(H)
+                ax = np.asarray(fax)
+                peaks_per_comp: List[Dict[str, Any]] = []
+                for c in range(Harr.shape[0]):
+                    row = Harr[c]
+                    idx = np.argsort(row)[-5:][::-1]
+                    top = []
+                    for i in idx:
+                        pos = ax[i]
+                        try:
+                            pos = float(pos)
+                        except Exception:
+                            pos = str(pos)
+                        top.append({"feature": pos, "intensity": round(float(row[i]), 4)})
+                    peaks_per_comp.append({"component": c + 1, "top_peaks": top})
+                out["top_peaks_per_endmember"] = peaks_per_comp
+        elif method in {"umap", "tsne"}:
+            emb = np.asarray(art.get("embedding", []))
+            if emb.size:
+                out["n_samples"] = int(emb.shape[0])
+                out["n_dimensions"] = int(emb.shape[1])
+                out["bounding_box"] = {
+                    "min": [round(float(emb[:, d].min()), 3) for d in range(emb.shape[1])],
+                    "max": [round(float(emb[:, d].max()), 3) for d in range(emb.shape[1])],
+                }
+        elif method.startswith("cluster_"):
+            labels = np.asarray(art.get("labels", []))
+            if labels.size:
+                uniq, counts = np.unique(labels, return_counts=True)
+                sizes = {int(u): int(c) for u, c in zip(uniq, counts)}
+                n_noise = sizes.pop(-1, 0)
+                out["n_clusters"] = len(sizes)
+                out["cluster_sizes"] = sizes
+                if n_noise:
+                    out["noise_points"] = n_noise
+                    out["noise_fraction"] = round(n_noise / labels.size, 4)
+            metrics = art.get("metrics") or {}
+            for key in ("silhouette", "davies_bouldin", "calinski_harabasz", "inertia"):
+                if key in metrics and metrics[key] is not None:
+                    try:
+                        out[key] = round(float(metrics[key]), 4)
+                    except Exception:
+                        out[key] = metrics[key]
+        elif method in {"plsda", "svm", "random_forest", "logistic_regression", "knn", "gradient_boosting"}:
+            if "classes" in art:
+                out["classes"] = list(art["classes"])
+            if art.get("n_components") is not None:
+                out["n_components"] = int(art["n_components"])
+            rmsecv = art.get("rmsecv_per_k")
+            if rmsecv is not None:
+                out["rmsecv_per_k"] = [round(float(v), 4) for v in np.asarray(rmsecv)[:10]]
+            confusion = art.get("confusion_cv")
+            if confusion is not None:
+                carr = np.asarray(confusion)
+                if carr.ndim == 2 and carr.shape[0] == carr.shape[1]:
+                    diag_acc = float(np.trace(carr)) / max(float(carr.sum()), 1.0)
+                    out["cv_accuracy"] = round(diag_acc, 4)
+            vip = art.get("vip_scores") or art.get("feature_importance")
+            fax = art.get("feature_axis")
+            if vip is not None and fax is not None:
+                v = np.asarray(vip).astype(float)
+                ax = np.asarray(fax)
+                idx = np.argsort(v)[-10:][::-1]
+                top_vip = []
+                for i in idx:
+                    pos = ax[i]
+                    try:
+                        pos = float(pos)
+                    except Exception:
+                        pos = str(pos)
+                    top_vip.append({"feature": pos, "importance": round(float(v[i]), 4)})
+                out["top_important_features"] = top_vip
+    except Exception as e:
+        out["warning"] = f"Partial summary due to: {e}"
+
+    # Feature-matrix context (helps the model reason about wavenumber meaning)
+    out["feature_kind"] = art.get("feature_kind", "unknown")
+    fax = art.get("feature_axis")
+    if fax is not None:
+        try:
+            fax_arr = np.asarray(fax)
+            numeric = all(isinstance(x, (int, float, np.number)) for x in fax_arr[:5])
+            if numeric:
+                out["feature_axis_span"] = [
+                    round(float(np.min(fax_arr)), 2),
+                    round(float(np.max(fax_arr)), 2),
+                ]
+                out["n_features"] = int(fax_arr.size)
+        except Exception:
+            pass
+
+    return out
+
+
+def _execute_propose_mva_figures(args: dict, session) -> dict:
+    """Enumerate all active MVA models and their available views."""
+    try:
+        registry = session.get_mva_registry()
+    except Exception as e:
+        return {"error": f"MVA registry unavailable: {e}"}
+
+    entries = registry.list()
+    if not entries:
+        return {
+            "error": "No multivariate models available. Tell the user to run one from the Multivariate page first.",
+        }
+
+    figures: List[Dict[str, Any]] = []
+    for e in entries:
+        method = e.get("method", "?")
+        model_id = e["model_id"]
+        label_prefix = _pretty_method(method)
+        views = _MVA_VIEWS_BY_METHOD.get(method, [])
+        for v in views:
+            figures.append({
+                "model_id": model_id,
+                "method": method,
+                "view": v,
+                "label": f"{label_prefix} — {v.replace('_', ' ')}",
+                # Composite name the selector will send back so the model can
+                # parse it without juggling two fields.
+                "name": f"{model_id}::{v}",
+            })
+
+    if not figures:
+        return {"error": "No figures available for the current MVA models."}
+
+    return {
+        "figures": figures,
+        "message": "The user will now select which MVA figures to render. Wait for their selection.",
+        "_propose_mva_figures": True,  # Signal for the agent loop
+    }
+
+
+def _render_mva_figure_png(
+    session, model_id: str, view: str,
+    width: int = 900, height: int = 560, scale: int = 2,
+) -> Optional[bytes]:
+    """Render an MVA figure as PNG bytes by calling the same figure builders
+    the /figure endpoint uses. Returns None on failure.
+    """
+    try:
+        # Lazy import to avoid a circular import at module load time.
+        from api.routes_mva import (
+            _pca_figure, _nmf_figure, _endmember_figure,
+            _embedding_figure, _cluster_figure, _plsda_figure,
+            _backfill_artifact_xy,
+        )
+    except Exception as e:
+        logger.error("Could not import MVA figure builders: %s", e)
+        return None
+
+    try:
+        registry = session.get_mva_registry()
+        entry = registry.get(model_id)
+        if entry is None:
+            return None
+        artifact = _backfill_artifact_xy(session, entry["artifact"])
+        method = entry["method"]
+
+        fig = None
+        if method == "pca":
+            fig = _pca_figure(artifact, view)
+        elif method == "nmf":
+            fig = _nmf_figure(artifact, view)
+        elif method in {"vca", "mcr", "mcr_als"}:
+            fig = _endmember_figure(artifact, view)
+        elif method in {"umap", "tsne"}:
+            fig = _embedding_figure(artifact, view)
+        elif method.startswith("cluster_"):
+            fig = _cluster_figure(artifact, view, method)
+        elif method in {"plsda", "svm", "random_forest", "logistic_regression", "knn", "gradient_boosting"}:
+            fig = _plsda_figure(artifact, view)
+
+        if fig is None:
+            return None
+
+        fig.update_layout(width=width, height=height)
+        return fig.to_image(format="png", scale=scale)
+    except Exception as e:
+        logger.error("Failed to render MVA figure %s/%s: %s", model_id, view, e)
+        return None
+
+
+def _execute_get_mva_figure_image(args: dict, session) -> dict:
+    """Render an MVA figure and return base64 PNG."""
+    model_id = args.get("model_id", "")
+    view = args.get("view", "")
+    if not model_id or not view:
+        return {"error": "Both model_id and view are required."}
+
+    img = _render_mva_figure_png(session, model_id, view)
+    if img is None:
+        return {
+            "error": (
+                f"Could not render view '{view}' for model '{model_id}'. "
+                f"Either the model_id is wrong, the view is not supported for this method, "
+                f"or the figure render failed (kaleido missing?)."
+            )
+        }
+
+    # Build a friendly description using method metadata
+    try:
+        entry = session.get_mva_registry().get(model_id)
+        method = entry.get("method", "?") if entry else "?"
+        desc = f"{_pretty_method(method)} — {view.replace('_', ' ')}"
+    except Exception:
+        desc = f"{view}"
+
+    return {
+        "image_base64": base64.b64encode(img).decode(),
+        "description": desc,
+    }
+
+
+def _execute_get_feature_matrix_info(args: dict, session) -> dict:
+    """Return metadata about the currently built MVA feature matrices."""
+    fms = getattr(session, "mva_feature_matrices", {}) or {}
+    if not fms:
+        return {"message": "No feature matrix has been built yet."}
+
+    entries = []
+    for sig, fm in fms.items():
+        info: Dict[str, Any] = {"feature_matrix_sig": sig[:12] + "…"}
+        for attr, key in [
+            ("feature_kind", "feature_kind"),
+            ("n_rows", "n_rows"),
+            ("n_cols", "n_cols"),
+            ("n_nan_rows", "n_nan_rows"),
+        ]:
+            if hasattr(fm, attr):
+                try:
+                    info[key] = getattr(fm, attr)
+                except Exception:
+                    pass
+        try:
+            fax = getattr(fm, "feature_axis", None)
+            if fax is not None:
+                fax_arr = np.asarray(fax)
+                if fax_arr.size and all(isinstance(x, (int, float, np.number)) for x in fax_arr[:5]):
+                    info["feature_axis_span"] = [
+                        round(float(np.min(fax_arr)), 2),
+                        round(float(np.max(fax_arr)), 2),
+                    ]
+        except Exception:
+            pass
+        try:
+            pre = getattr(fm, "preprocessing", None)
+            if pre:
+                info["preprocessing"] = pre
+        except Exception:
+            pass
+        entries.append(info)
+
+    return {"feature_matrices": entries, "count": len(entries)}
 
 
 # Tool dispatcher
@@ -630,6 +1219,12 @@ TOOL_EXECUTORS = {
     "get_spectrum_image": _execute_get_spectrum_image,
     "propose_heatmap_parameters": _execute_propose_heatmap_parameters,
     "get_heatmap_image": _execute_get_heatmap_image,
+    # MVA tools
+    "list_mva_models": _execute_list_mva_models,
+    "get_mva_summary": _execute_get_mva_summary,
+    "propose_mva_figures": _execute_propose_mva_figures,
+    "get_mva_figure_image": _execute_get_mva_figure_image,
+    "get_feature_matrix_info": _execute_get_feature_matrix_info,
 }
 
 
@@ -680,6 +1275,28 @@ def _build_system_prompt(session) -> str:
     else:
         context_lines.append("- Map analysis: Not performed")
 
+    # Multivariate analysis state
+    try:
+        registry = session.get_mva_registry() if hasattr(session, "get_mva_registry") else None
+        mva_entries = registry.list() if registry else []
+    except Exception:
+        mva_entries = []
+    if mva_entries:
+        methods = sorted({e.get("method", "?") for e in mva_entries})
+        context_lines.append(
+            f"- Multivariate analysis: {len(mva_entries)} model(s) available ({', '.join(methods)})"
+        )
+    else:
+        context_lines.append("- Multivariate analysis: No models run yet")
+
+    # Feature matrix (if any)
+    try:
+        n_fms = len(getattr(session, "mva_feature_matrices", {}) or {})
+    except Exception:
+        n_fms = 0
+    if n_fms:
+        context_lines.append(f"- MVA feature matrices built: {n_fms}")
+
     context_block = "\n".join(context_lines)
 
     # Build list of available heatmap parameters
@@ -712,10 +1329,20 @@ You have tools to: search scientific literature (Google Scholar + auto-download 
 - Do NOT write things like "please fit first, I'll wait". Just answer what the user asked, using literature data.
 
 ### Literature search
-- When searching, the tool automatically downloads and extracts text from papers via Sci-Hub
+- When searching, the tool automatically tries open-access sources first (Unpaywall, OpenAlex, arXiv), then Sci-Hub as fallback
 - You'll receive text excerpts directly — use them to cite specific findings
 - Always cite: author, year, and specific wavenumber values mentioned
 - After searching, provide a detailed analysis comparing literature values with the user's peaks
+
+### Multivariate Analysis (PCA/NMF/UMAP/t-SNE/clustering/PLS-DA)
+MANDATORY WORKFLOW — do NOT deviate, do NOT render figures on your own:
+
+1. ALWAYS call `list_mva_models` FIRST. If empty, tell the user to run a model on the Multivariate page and STOP — never fabricate MVA results.
+2. For each relevant model, call `get_mva_summary` with its model_id for numerical context.
+3. BEFORE rendering ANY MVA figure, you MUST call `propose_mva_figures`. This opens a picker dialog; the user selects which figures they want. You CANNOT choose the figures yourself — the user chooses.
+4. The agent loop will PAUSE after `propose_mva_figures`. The user's selection arrives as a follow-up message listing specific (model_id, view) pairs. Only then call `get_mva_figure_image` for each one.
+5. NEVER call `get_mva_figure_image` before step 3 and the user's selection. If you do, the figures shown are wrong and the user will be frustrated.
+6. After all chosen figures are rendered, write an interpretation covering: variance explained, loading peaks vs. known vibrational modes, spatial heterogeneity in abundance/cluster maps, silhouette/Davies-Bouldin for cluster quality.
 
 ### Response format
 - Use markdown: **bold**, bullet lists, ## headers, tables
@@ -899,13 +1526,15 @@ class RamanAgent:
                 content += f"\n\n[Attached peak data: {json.dumps(peaks_data, indent=2)}]"
 
         if attach_spectrum:
-            img_data = _generate_fit_plot_png(self.session)
+            img_data = await asyncio.to_thread(_generate_fit_plot_png, self.session)
             if img_data:
                 images_for_message.append(base64.b64encode(img_data).decode())
                 content += "\n\n[Attached: current fitted spectrum image]"
 
         if attach_heatmap:
-            img_data = _generate_heatmap_png(self.session, heatmap_parameter)
+            img_data = await asyncio.to_thread(
+                _generate_heatmap_png, self.session, heatmap_parameter
+            )
             if img_data:
                 images_for_message.append(base64.b64encode(img_data).decode())
                 content += f"\n\n[Attached: heatmap of {heatmap_parameter}]"
@@ -935,6 +1564,11 @@ class RamanAgent:
             skills_text = "\n\n".join(s["workflow"] for s in relevant_skills)
             system_prompt += f"\n\n# ACTIVE WORKFLOWS\nFollow these step-by-step instructions for the current task:\n\n{skills_text}"
 
+        # Immediate status so the UI shows a real, backend-driven label before
+        # the first Ollama token arrives. Eliminates the silent wait the user
+        # reported where "Thinking…" spun with nothing happening.
+        yield {"type": "status", "phase": "thinking", "message": "Reasoning"}
+
         try:
             client = OllamaAsyncClient(host=OLLAMA_HOST)
 
@@ -945,16 +1579,40 @@ class RamanAgent:
                     *self.session.chat_history,
                 ]
 
-                # Call Ollama
-                response = await client.chat(
+                # Stream Ollama so text appears as it's generated instead of
+                # waiting for the full response. Tool calls arrive on the final
+                # chunk of each iteration.
+                stream = await client.chat(
                     model=MODEL_NAME,
                     messages=messages,
                     tools=TOOLS,
-                    stream=False,
+                    stream=True,
                 )
 
-                msg = response.get("message", {})
-                tool_calls = msg.get("tool_calls")
+                assembled_content = ""
+                tool_calls: List[dict] = []
+                streamed_any_text = False
+                async for chunk in stream:
+                    c_msg = chunk.get("message", {}) or {}
+                    delta = c_msg.get("content", "")
+                    if delta:
+                        if not streamed_any_text:
+                            streamed_any_text = True
+                        assembled_content += delta
+                        yield {"type": "text", "content": delta}
+                    tc = c_msg.get("tool_calls") or []
+                    if tc:
+                        tool_calls.extend(tc)
+                    if chunk.get("done"):
+                        break
+
+                # Reconstruct the assistant message for history
+                msg = {
+                    "role": "assistant",
+                    "content": assembled_content,
+                }
+                if tool_calls:
+                    msg["tool_calls"] = tool_calls
 
                 if tool_calls:
                     # Add assistant message with tool calls to history
@@ -972,10 +1630,46 @@ class RamanAgent:
                             "args": tool_args,
                         }
 
-                        # Execute tool
+                        # Execute tool off the event loop so PDF downloads and
+                        # Plotly PNG renders don't block streaming. Progress
+                        # events from inside the tool are forwarded via a queue.
                         executor = TOOL_EXECUTORS.get(tool_name)
                         if executor:
-                            result = executor(tool_args, self.session)
+                            progress_queue: asyncio.Queue = asyncio.Queue()
+
+                            def _progress_cb(evt: dict, _q=progress_queue) -> None:
+                                try:
+                                    _q.put_nowait(evt)
+                                except Exception:
+                                    pass
+
+                            # Executors accept (args, session) historically.
+                            # New tools accept (args, session, progress_cb).
+                            import inspect
+                            sig = inspect.signature(executor)
+                            if "progress_cb" in sig.parameters:
+                                exec_coro = asyncio.to_thread(
+                                    executor, tool_args, self.session, _progress_cb
+                                )
+                            else:
+                                exec_coro = asyncio.to_thread(
+                                    executor, tool_args, self.session
+                                )
+                            exec_task = asyncio.create_task(exec_coro)
+                            while not exec_task.done():
+                                try:
+                                    evt = await asyncio.wait_for(progress_queue.get(), timeout=0.1)
+                                    yield {"type": "progress", "tool": tool_name, **evt}
+                                except asyncio.TimeoutError:
+                                    continue
+                            result = await exec_task
+                            # Drain any remaining events
+                            while not progress_queue.empty():
+                                try:
+                                    evt = progress_queue.get_nowait()
+                                    yield {"type": "progress", "tool": tool_name, **evt}
+                                except Exception:
+                                    break
                         else:
                             result = {"error": f"Unknown tool: {tool_name}"}
 
@@ -998,6 +1692,29 @@ class RamanAgent:
                             tool_response_msg["images"] = [result["image_base64"]]
 
                         self.session.chat_history.append(tool_response_msg)
+
+                        # If this was propose_mva_figures, emit special event and PAUSE
+                        if result.get("_propose_mva_figures") and "figures" in result:
+                            figs_for_frontend = []
+                            for f in result["figures"]:
+                                figs_for_frontend.append({
+                                    "model_id": f["model_id"],
+                                    "method": f.get("method", ""),
+                                    "view": f["view"],
+                                    "label": f.get("label", f["view"]),
+                                    "name": f.get("name", f"{f['model_id']}::{f['view']}"),
+                                })
+                            yield {
+                                "type": "tool_result",
+                                "tool": tool_name,
+                                "summary": f"{len(figs_for_frontend)} figures available",
+                            }
+                            yield {
+                                "type": "mva_select",
+                                "figures": figs_for_frontend,
+                            }
+                            yield {"type": "done"}
+                            return  # wait for user selection
 
                         # If this was propose_heatmap_parameters, emit special event and PAUSE
                         if result.get("_propose_params") and "parameters" in result:
@@ -1036,6 +1753,9 @@ class RamanAgent:
                                         "year": src.get("year", ""),
                                         "doi": src.get("doi"),
                                         "url": src.get("url"),
+                                        # Frontend uses this to decide whether
+                                        # to render the "View PDF" button.
+                                        "has_pdf": bool(src.get("pdf_bytes")),
                                     },
                                     "index": self.session.chat_sources.index(src),
                                 }
@@ -1064,6 +1784,17 @@ class RamanAgent:
                             summary = "Generated spectrum image"
                         elif tool_name == "get_heatmap_image":
                             summary = f"Generated heatmap"
+                        elif tool_name == "list_mva_models":
+                            n = result.get("count", 0)
+                            summary = f"Found {n} MVA model(s)" if n else "No MVA models"
+                        elif tool_name == "get_mva_summary":
+                            summary = f"Read {result.get('method_label', 'MVA')} summary"
+                        elif tool_name == "get_mva_figure_image":
+                            summary = f"Rendered {result.get('description', 'MVA figure')}"
+                        elif tool_name == "get_feature_matrix_info":
+                            summary = f"Inspected {result.get('count', 0)} feature matrix"
+                        elif tool_name == "propose_mva_figures":
+                            summary = "Listed MVA figures"
 
                         yield {
                             "type": "tool_result",
@@ -1075,8 +1806,12 @@ class RamanAgent:
                     continue
 
                 else:
-                    # No tool calls — model produced a text response
-                    assistant_content = msg.get("content", "")
+                    # No tool calls — text was already streamed above via
+                    # the async-for loop. We just need to post-process the
+                    # assembled content (strip placeholders, possibly
+                    # auto-generate images from bracket patterns) and commit
+                    # to history.
+                    assistant_content = assembled_content
 
                     # Fallback: if model wrote image references in text instead
                     # of calling the tool, detect them and auto-generate images.
@@ -1106,11 +1841,11 @@ class RamanAgent:
                     for pat in _spectrum_patterns:
                         if _re.search(pat, assistant_content, _re.IGNORECASE):
                             assistant_content = _re.sub(pat, '', assistant_content, flags=_re.IGNORECASE)
-                            if not generated_spectrum:
+                            if not generated_spectrum and self.session.fit_params is not None:
                                 generated_spectrum = True
                                 executor = TOOL_EXECUTORS.get("get_spectrum_image")
                                 if executor:
-                                    result = executor({}, self.session)
+                                    result = await asyncio.to_thread(executor, {}, self.session)
                                     if result.get("image_base64"):
                                         yield {
                                             "type": "image",
@@ -1124,36 +1859,42 @@ class RamanAgent:
                             assistant_content = _re.sub(pat, '', assistant_content, flags=_re.IGNORECASE)
                             if not generated_heatmap:
                                 generated_heatmap = True
-                                executor = TOOL_EXECUTORS.get("get_heatmap_image")
-                                if executor:
-                                    result = executor({"parameter": "r_squared"}, self.session)
-                                    if result.get("image_base64"):
-                                        yield {
-                                            "type": "image",
-                                            "image_base64": result["image_base64"],
-                                            "label": result.get("description", "Heatmap"),
-                                            "tool": "get_heatmap_image",
-                                        }
+                                # Only attempt the fallback if a map was
+                                # actually run — avoids the 'no map results'
+                                # error that used to fire on every text response
+                                # the model decorated with a heatmap placeholder.
+                                if self.session.map_results and "r_squared" in self.session.map_results:
+                                    executor = TOOL_EXECUTORS.get("get_heatmap_image")
+                                    if executor:
+                                        result = await asyncio.to_thread(
+                                            executor, {"parameter": "r_squared"}, self.session
+                                        )
+                                        if result.get("image_base64"):
+                                            yield {
+                                                "type": "image",
+                                                "image_base64": result["image_base64"],
+                                                "label": result.get("description", "Heatmap"),
+                                                "tool": "get_heatmap_image",
+                                            }
 
                     # Clean up any remaining bracket placeholders
                     assistant_content = _re.sub(
                         r'\[(?:Image|get_)\s*[^\]]*\]', '', assistant_content, flags=_re.IGNORECASE
                     ).strip()
 
-                    # Add to history
+                    # Add to history (text itself was already streamed to the
+                    # client incrementally during the async-for loop above, so
+                    # we do NOT re-chunk or re-emit).
                     self.session.chat_history.append({
                         "role": "assistant",
                         "content": assistant_content,
                     })
 
-                    # Stream text in chunks for better UX
-                    chunk_size = 80
-                    for i in range(0, len(assistant_content), chunk_size):
-                        yield {
-                            "type": "text",
-                            "content": assistant_content[i:i + chunk_size],
-                        }
-                        await asyncio.sleep(0.01)
+                    # If post-processing stripped placeholders and the model
+                    # didn't emit any text but we generated images as fallback,
+                    # still emit the cleaned text once at the end.
+                    if not streamed_any_text and assistant_content:
+                        yield {"type": "text", "content": assistant_content}
 
                     yield {"type": "done"}
                     return
