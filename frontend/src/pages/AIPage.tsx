@@ -157,31 +157,54 @@ export function AIPage() {
     if (aiStatus?.model_loaded) setModelReady(true);
   }, [aiStatus?.model_loaded]);
 
-  // Scroll to bottom on new messages ONLY if the user hasn't scrolled up.
-  // Uses the radix ScrollArea viewport element — we look it up lazily
-  // once the component is mounted.
+  // Scroll-stickiness: auto-scroll to bottom on new messages ONLY if the
+  // user hasn't scrolled up. We distinguish user-initiated scrolls
+  // (wheel / touchmove / arrow+page keys) from programmatic scrolls so
+  // that our own auto-scroll doesn't fight the user.
   useEffect(() => {
-    // Resolve the actual scrolling element (radix ScrollArea renders a
-    // nested viewport div).
-    const container =
-      scrollContainerRef.current?.querySelector<HTMLElement>(
-        "[data-radix-scroll-area-viewport]",
-      ) || scrollContainerRef.current;
-    if (!container) return;
+    if (!modelReady) return; // ScrollArea isn't mounted yet
+    const viewport = scrollContainerRef.current?.querySelector<HTMLElement>(
+      "[data-radix-scroll-area-viewport]",
+    );
+    if (!viewport) return;
 
-    const onScroll = () => {
-      const dist = container.scrollHeight - container.clientHeight - container.scrollTop;
-      // 48 px tolerance — user is "at bottom" if within that much of the end
-      stickToBottomRef.current = dist < 48;
+    const unstick = () => {
+      stickToBottomRef.current = false;
     };
-    container.addEventListener("scroll", onScroll, { passive: true });
-    return () => container.removeEventListener("scroll", onScroll);
-  }, []);
+    const maybeReStick = () => {
+      const dist =
+        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+      if (dist < 48) stickToBottomRef.current = true;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (["ArrowUp", "PageUp", "Home"].includes(e.key)) unstick();
+      else if (["ArrowDown", "PageDown", "End"].includes(e.key)) maybeReStick();
+    };
 
+    // wheel + touchmove = unambiguous user-initiated scroll intent
+    viewport.addEventListener("wheel", unstick, { passive: true });
+    viewport.addEventListener("touchmove", unstick, { passive: true });
+    viewport.addEventListener("keydown", onKey);
+    // scroll event re-sticks when the user manually returns to bottom
+    viewport.addEventListener("scroll", maybeReStick, { passive: true });
+
+    return () => {
+      viewport.removeEventListener("wheel", unstick);
+      viewport.removeEventListener("touchmove", unstick);
+      viewport.removeEventListener("keydown", onKey);
+      viewport.removeEventListener("scroll", maybeReStick);
+    };
+  }, [modelReady]);
+
+  // Auto-scroll to bottom on new messages — but only if the user is
+  // currently parked at the bottom. Uses direct scrollTop (not the smooth
+  // scrollIntoView) so it doesn't animate against the user's scroll.
   useEffect(() => {
-    if (stickToBottomRef.current) {
-      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
+    if (!stickToBottomRef.current) return;
+    const viewport = scrollContainerRef.current?.querySelector<HTMLElement>(
+      "[data-radix-scroll-area-viewport]",
+    );
+    if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [messages]);
 
   const clearMut = useMutation({

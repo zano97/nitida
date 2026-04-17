@@ -288,8 +288,13 @@ If the list is empty, tell the user to run a model from the Multivariate page an
 **Step 2 — Get numeric summaries**
 For each relevant model, call `get_mva_summary` with its model_id. Use these to anchor your interpretation in real numbers (explained variance, silhouette, cluster sizes, VIP scores, etc.).
 
-**Step 3 — Describe the feature matrix (optional but useful)**
-Call `get_feature_matrix_info` to tell the user what the MVA is operating on (full spectra vs. bands vs. peak params, dimensions, preprocessing).
+**Step 3 — Describe the feature matrix for EACH model individually**
+The `get_mva_summary` result contains `feature_kind_description` for the
+specific model — USE THAT when writing about what was analyzed. Do NOT
+call `get_feature_matrix_info` and use its output to describe a specific
+model: it lists ALL feature matrices the session has built, including
+leftover ones from earlier runs, which leads to wrong statements like
+"PCA was run on peak parameters" when it was actually run on full spectra.
 
 **Step 4 — MANDATORY: Let the user choose visualizations**
 Call `propose_mva_figures`. This is REQUIRED before any figure rendering.

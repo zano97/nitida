@@ -351,11 +351,11 @@ function SourcesList({
                   </p>
                 )}
               </div>
-              {/* Only show "View PDF" when a PDF was actually downloaded.
-                  If has_pdf is absent (older event), fall back to the
-                  previous behaviour of showing the button when a DOI/URL
-                  exists. */}
-              {(src.has_pdf ?? (src.doi || src.url)) && onViewPDF && (
+              {/* Always show the button when a DOI or URL exists — even if
+                  the initial batch download didn't capture bytes, clicking
+                  will retry on demand and the viewer dialog shows a
+                  graceful error if it truly can't be fetched. */}
+              {(src.doi || src.url) && onViewPDF && (
                 <button
                   onClick={() => onViewPDF(src.index)}
                   className="shrink-0 rounded px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/10 transition-colors"

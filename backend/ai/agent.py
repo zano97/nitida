@@ -61,7 +61,9 @@ except ImportError:
 # ---------------------------------------------------------------------------
 MODEL_NAME = "gemma4:e4b"
 OLLAMA_HOST = "http://localhost:11434"
-MAX_TOOL_ROUNDS = 8          # safety: max agentic iterations per message
+# No artificial cap on tool-call iterations per user message — the agent
+# loops until the model stops calling tools. If a request gets stuck, the
+# user can interrupt it from the UI.
 MAX_PAPER_TEXT_CHARS = 8000   # truncate paper text sent to model
 MAX_HISTORY_MESSAGES = 40     # keep conversation manageable
 
@@ -922,9 +924,11 @@ def _execute_get_mva_summary(args: dict, session) -> dict:
                 out["kaiser_k"] = int(art["kaiser_k"])
             if art.get("broken_stick_k") is not None:
                 out["broken_stick_k"] = int(art["broken_stick_k"])
-            # Top-loading wavenumbers for each PC (first 5 PCs)
+            # Top-loading features for each PC (first 5 PCs). Label the units
+            # so the model writes "at 1350 cm^-1" instead of "peak1_fwhm".
             loadings = art.get("loadings")
             fax = art.get("feature_axis")
+            feature_kind = art.get("feature_kind", "unknown")
             if loadings is not None and fax is not None:
                 L = np.asarray(loadings)
                 ax = np.asarray(fax)
@@ -934,12 +938,18 @@ def _execute_get_mva_summary(args: dict, session) -> dict:
                     idx = np.argsort(col)[-5:][::-1]
                     top = []
                     for i in idx:
-                        pos = ax[i]
+                        raw = ax[i]
                         try:
-                            pos = float(pos)
+                            val = float(raw)
+                            if feature_kind == "shift":
+                                feat_label = f"{val:.1f} cm^-1"
+                            elif feature_kind == "band":
+                                feat_label = f"band center {val:.1f} cm^-1"
+                            else:
+                                feat_label = f"{val:.3f}"
                         except Exception:
-                            pos = str(pos)
-                        top.append({"feature": pos, "loading": round(float(L[i, pc]), 4)})
+                            feat_label = str(raw)
+                        top.append({"feature": feat_label, "loading": round(float(L[i, pc]), 4)})
                     top_by_pc.append({"pc": pc + 1, "top_features": top})
                 out["top_loadings_per_pc"] = top_by_pc
         elif method in {"nmf", "vca", "mcr", "mcr_als"}:
@@ -952,6 +962,7 @@ def _execute_get_mva_summary(args: dict, session) -> dict:
                 out["lack_of_fit_percent"] = round(float(art["lof_percent"]), 3)
             H = art.get("H") if "H" in art else art.get("endmembers")
             fax = art.get("feature_axis")
+            feature_kind = art.get("feature_kind", "unknown")
             if H is not None and fax is not None:
                 Harr = np.asarray(H)
                 ax = np.asarray(fax)
@@ -961,12 +972,16 @@ def _execute_get_mva_summary(args: dict, session) -> dict:
                     idx = np.argsort(row)[-5:][::-1]
                     top = []
                     for i in idx:
-                        pos = ax[i]
+                        raw = ax[i]
                         try:
-                            pos = float(pos)
+                            val = float(raw)
+                            feat_label = (
+                                f"{val:.1f} cm^-1" if feature_kind in ("shift", "band")
+                                else f"{val:.3f}"
+                            )
                         except Exception:
-                            pos = str(pos)
-                        top.append({"feature": pos, "intensity": round(float(row[i]), 4)})
+                            feat_label = str(raw)
+                        top.append({"feature": feat_label, "intensity": round(float(row[i]), 4)})
                     peaks_per_comp.append({"component": c + 1, "top_peaks": top})
                 out["top_peaks_per_endmember"] = peaks_per_comp
         elif method in {"umap", "tsne"}:
@@ -1028,18 +1043,44 @@ def _execute_get_mva_summary(args: dict, session) -> dict:
     except Exception as e:
         out["warning"] = f"Partial summary due to: {e}"
 
-    # Feature-matrix context (helps the model reason about wavenumber meaning)
-    out["feature_kind"] = art.get("feature_kind", "unknown")
+    # Feature-matrix context for THIS model (not the session's global list —
+    # the model MUST use these fields, never the output of
+    # get_feature_matrix_info, to describe what was analyzed).
+    kind = art.get("feature_kind", "unknown")
+    out["feature_kind"] = kind
+    # Plain-English description so the model can't misrepresent it in prose
+    if kind == "shift":
+        out["feature_kind_description"] = (
+            "FULL RAMAN SPECTRA — each feature is a wavenumber (cm^-1), not a fitted parameter. "
+            "Do NOT describe this model as 'performed on peak parameters'."
+        )
+    elif kind == "band":
+        out["feature_kind_description"] = (
+            "SPECTRAL BANDS — each feature is an integrated intensity over a wavenumber range."
+        )
+    elif kind == "param":
+        out["feature_kind_description"] = (
+            "FITTED PEAK PARAMETERS — each feature is a fitted parameter (peak_pos, peak_amp, peak_fwhm, etc.)."
+        )
+    else:
+        out["feature_kind_description"] = f"feature_kind={kind}"
+
     fax = art.get("feature_axis")
     if fax is not None:
         try:
             fax_arr = np.asarray(fax)
             numeric = all(isinstance(x, (int, float, np.number)) for x in fax_arr[:5])
             if numeric:
-                out["feature_axis_span"] = [
+                out["feature_axis_span_cm-1"] = [
                     round(float(np.min(fax_arr)), 2),
                     round(float(np.max(fax_arr)), 2),
                 ]
+                out["n_features"] = int(fax_arr.size)
+                # Clear hint that these are wavenumbers
+                out["feature_axis_unit"] = "cm^-1"
+            else:
+                # String feature names (peak_params case)
+                out["feature_axis_names"] = [str(x) for x in fax_arr.tolist()]
                 out["n_features"] = int(fax_arr.size)
         except Exception:
             pass
@@ -1342,7 +1383,13 @@ MANDATORY WORKFLOW — do NOT deviate, do NOT render figures on your own:
 3. BEFORE rendering ANY MVA figure, you MUST call `propose_mva_figures`. This opens a picker dialog; the user selects which figures they want. You CANNOT choose the figures yourself — the user chooses.
 4. The agent loop will PAUSE after `propose_mva_figures`. The user's selection arrives as a follow-up message listing specific (model_id, view) pairs. Only then call `get_mva_figure_image` for each one.
 5. NEVER call `get_mva_figure_image` before step 3 and the user's selection. If you do, the figures shown are wrong and the user will be frustrated.
-6. After all chosen figures are rendered, write an interpretation covering: variance explained, loading peaks vs. known vibrational modes, spatial heterogeneity in abundance/cluster maps, silhouette/Davies-Bouldin for cluster quality.
+6. The images returned by `get_mva_figure_image` ARE passed to you as vision input — look at them carefully and incorporate what you see (cluster shapes, loading peaks, spatial patterns) into your written interpretation.
+7. After all chosen figures are rendered, write an interpretation covering: variance explained, loading peaks vs. known vibrational modes, spatial heterogeneity in abundance/cluster maps, silhouette/Davies-Bouldin for cluster quality.
+
+### CRITICAL — feature-kind attribution
+- To describe WHAT a model was run on (full spectra vs. peak parameters vs. bands), read the `feature_kind_description` field from `get_mva_summary(model_id)`. This is the authoritative source for THAT specific model.
+- NEVER describe a model using the output of `get_feature_matrix_info` — that tool lists ALL feature matrices the session has ever built, including old ones from earlier analyses. Mixing them up causes wrong statements like "PCA was run on peak parameters" when it was actually run on the full spectrum.
+- If the PCA's `feature_kind` is "shift", say "run on the full Raman spectra" and refer to loading peaks by wavenumber (cm^-1), not by peak_param names.
 
 ### Response format
 - Use markdown: **bold**, bullet lists, ## headers, tables
@@ -1572,8 +1619,11 @@ class RamanAgent:
         try:
             client = OllamaAsyncClient(host=OLLAMA_HOST)
 
-            # Agentic loop
-            for round_num in range(MAX_TOOL_ROUNDS):
+            # Agentic loop — unbounded. Terminates only when the model
+            # stops issuing tool_calls (which triggers the text-response
+            # branch's `return`) or when propose_*_parameters pauses for
+            # user input. No artificial round cap.
+            while True:
                 messages = [
                     {"role": "system", "content": system_prompt},
                     *self.session.chat_history,
@@ -1898,13 +1948,6 @@ class RamanAgent:
 
                     yield {"type": "done"}
                     return
-
-            # If we exhausted all rounds
-            yield {
-                "type": "text",
-                "content": "I've reached the maximum number of tool calls for this message. Please ask a follow-up question if you need more information.",
-            }
-            yield {"type": "done"}
 
         except Exception as e:
             logger.error("Agent chat error: %s", e, exc_info=True)
