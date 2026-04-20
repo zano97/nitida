@@ -9,9 +9,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Section } from "@/components/common/Section";
+import { PageHead } from "@/components/ui/PageHead";
 import { NumberInput } from "@/components/common/NumberInput";
 import { PeakShapeCard } from "@/components/fit/PeakShapeCard";
+import { PeakColorPicker } from "@/components/fit/PeakColorPicker";
 import { buildInitialParams } from "@/utils/peakSeed";
 import { SliderWithValue } from "@/components/common/SliderWithValue";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
@@ -55,6 +56,8 @@ export function FitPage() {
   const pubFonts = useAppStore((s) => s.publicationFonts);
   const setPubFonts = useAppStore((s) => s.setPublicationFonts);
   const pubColors = useAppStore((s) => s.publicationColors);
+  const peakColors = useAppStore((s) => s.peakColors);
+  const peakFillOpacity = useAppStore((s) => s.peakFillOpacity);
   const setPubColors = useAppStore((s) => s.setPublicationColors);
   const pubLegends = useAppStore((s) => s.publicationLegends);
   const setPubLegends = useAppStore((s) => s.setPublicationLegends);
@@ -227,7 +230,21 @@ export function FitPage() {
       fig.layout.legend.font = { ...(fig.layout.legend.font ?? {}), size: pubFonts.legend };
     }
 
-    // Colors & legend names — applied to traces by their original name
+    // Colors & legend names — applied to traces by their original name.
+    // Per-peak colors come from the user's palette (or explicit color picker);
+    // fill style controls whether the area under the peak is a flat tint or a
+    // gradient that brightens towards the peak top.
+    const hexToRgb = (hex: string): [number, number, number] => {
+      const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+      if (!m) return [0, 0, 0];
+      return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+    };
+    const rgba = (c: string, a: number): string => {
+      if (c.startsWith("rgb")) return c;
+      const [r, g, b] = hexToRgb(c);
+      return `rgba(${r}, ${g}, ${b}, ${a})`;
+    };
+
     for (const trace of fig.data ?? []) {
       if (trace.name === "Data") {
         if (pubColors.data) {
@@ -244,10 +261,16 @@ export function FitPage() {
       if (trace.name === "Background") {
         if (pubLegends.background) trace.name = pubLegends.background;
       }
-      // Peak assignments — update trace names
+      // Peak assignments — update trace names and apply per-peak color + fill
       const peakMatch = trace.name?.match(/^Peak (\d+)$/);
       if (peakMatch) {
         const idx = parseInt(peakMatch[1], 10) - 1;
+        const customColor = peakColors[idx];
+        if (customColor) {
+          trace.line = { ...(trace.line ?? {}), color: customColor };
+          trace.fill = trace.fill ?? "tozeroy";
+          trace.fillcolor = rgba(customColor, peakFillOpacity);
+        }
         if (peakAssignments[idx]) trace.name = peakAssignments[idx];
       }
     }
@@ -265,7 +288,7 @@ export function FitPage() {
     }
 
     return fig;
-  }, [rawFitPlot, pubLabels, pubFonts, pubColors, pubLegends, peakAssignments]);
+  }, [rawFitPlot, pubLabels, pubFonts, pubColors, pubLegends, peakAssignments, peakColors, peakFillOpacity]);
 
   // Spectrum preview (shown before fitting)
   const { data: previewPlot } = useQuery({
@@ -274,7 +297,7 @@ export function FitPage() {
     enabled: !!info?.loaded,
   });
 
-  // Augment spectrum plot with detected peak markers
+  // Augment spectrum plot with detected peak markers.
   const augmentedPreview = useMemo(() => {
     if (!previewPlot) return undefined;
     if (detectedPeaks.length === 0) return previewPlot;
@@ -381,68 +404,162 @@ export function FitPage() {
 
   return (
     <div className="space-y-6">
-      <Section
+      <PageHead
+        eyebrow="Step 04 · Deconvolution"
         title="Peak fitting"
-        description="Fit Lorentzian, Gaussian, or pseudo-Voigt peaks to the current sample spectrum. Use lmfit for robust convergence or curve_fit for speed."
-      >
+        desc="Fit Lorentzian, Gaussian, or pseudo-Voigt peaks to the current sample spectrum. Use lmfit for robust convergence or curve_fit for speed."
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setMode("auto");
+                detectMut.mutate();
+              }}
+              disabled={detectMut.isPending}
+              title="Auto-detect peaks with the current sensitivity settings"
+            >
+              {detectMut.isPending ? (
+                <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Detecting…</>
+              ) : (
+                <>Auto-detect</>
+              )}
+            </Button>
+            <Button
+              variant="accent"
+              size="sm"
+              onClick={() => fitMut.mutate()}
+              disabled={fitMut.isPending}
+              className={fitResults?.success ? "" : "guide-glow"}
+            >
+              {fitMut.isPending ? (
+                <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Fitting…</>
+              ) : (
+                <>Run fit</>
+              )}
+            </Button>
+          </>
+        }
+      />
         <div className="grid gap-6 lg:grid-cols-[400px_1fr]">
           <div className="space-y-4">
-            {/* Method */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Fitting method</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <RadioGroup
-                  value={fitMethod}
-                  onValueChange={(v) => setFitMethod(v as FitMethod)}
-                  className="space-y-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <RadioGroupItem value="lmfit" id="m-lmfit" disabled={!lmfitAvailable} />
-                    <Label htmlFor="m-lmfit" className="font-normal">
-                      Enhanced (lmfit) {!lmfitAvailable && <span className="text-xs text-muted-foreground">— not installed</span>}
-                    </Label>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <RadioGroupItem value="curve_fit" id="m-curve" />
-                    <Label htmlFor="m-curve" className="font-normal">
-                      Standard (scipy curve_fit)
-                    </Label>
-                  </div>
-                </RadioGroup>
-              </CardContent>
-            </Card>
+            {/* Method — radio cards, matches Background Method panel */}
+            <section className="panel">
+              <header>
+                <h3>Fitting method</h3>
+                <span className="panel-sub">Engine</span>
+              </header>
+              <div className="panel-body space-y-2">
+                {[
+                  { v: "lmfit" as FitMethod, name: "Enhanced (lmfit)", hint: lmfitAvailable ? "Robust convergence, preferred" : "— not installed", disabled: !lmfitAvailable },
+                  { v: "curve_fit" as FitMethod, name: "Standard (scipy curve_fit)", hint: "Fast, no extra deps" },
+                ].map((o) => {
+                  const active = fitMethod === o.v;
+                  return (
+                    <button
+                      key={o.v}
+                      type="button"
+                      onClick={() => !o.disabled && setFitMethod(o.v)}
+                      disabled={o.disabled}
+                      className="w-full text-left cursor-pointer transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{
+                        padding: "10px 12px",
+                        borderRadius: "var(--radius-sm)",
+                        border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`,
+                        background: active ? "color-mix(in oklch, var(--accent) 10%, var(--panel-bg))" : "var(--panel-bg)",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 14,
+                          height: 14,
+                          borderRadius: "50%",
+                          border: `2px solid ${active ? "var(--accent)" : "var(--line-strong)"}`,
+                          position: "relative",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {active && (
+                          <span
+                            style={{ position: "absolute", inset: 2, background: "var(--accent)", borderRadius: "50%" }}
+                          />
+                        )}
+                      </span>
+                      <span className="flex-1">
+                        <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: "var(--ink)" }}>{o.name}</span>
+                        <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.04em" }}>
+                          {o.hint}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
 
             {/* Peak shape */}
             <PeakShapeCard value={peakShape} onChange={setPeakShape} />
 
-            {/* Mode */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Peak selection</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <RadioGroup
-                  value={mode}
-                  onValueChange={(v) => setMode(v as PeakSelectionMode)}
-                  className="space-y-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <RadioGroupItem value="auto" id="s-auto" />
-                    <Label htmlFor="s-auto" className="font-normal">Auto-detect from spectrum</Label>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <RadioGroupItem value="manual" id="s-manual" />
-                    <Label htmlFor="s-manual" className="font-normal">Manual input</Label>
-                  </div>
-                  {literaturePeaks.length > 0 && (
-                    <div className="flex items-center gap-2">
-                      <RadioGroupItem value="literature" id="s-lit" />
-                      <Label htmlFor="s-lit" className="font-normal">Literature ({literaturePeaks.length})</Label>
-                    </div>
-                  )}
-                </RadioGroup>
+            {/* Peak selection mode — radio cards */}
+            <section className="panel">
+              <header>
+                <h3>Peak selection</h3>
+                <span className="panel-sub">Source</span>
+              </header>
+              <div className="panel-body space-y-4">
+                <div className="space-y-2">
+                  {([
+                    { v: "auto" as PeakSelectionMode, name: "Auto-detect from spectrum", hint: "prominence-based" },
+                    { v: "manual" as PeakSelectionMode, name: "Manual input", hint: "set position & width" },
+                    ...(literaturePeaks.length > 0 ? [{ v: "literature" as PeakSelectionMode, name: `Literature (${literaturePeaks.length})`, hint: "from AI assistant" }] : []),
+                  ]).map((o) => {
+                    const active = mode === o.v;
+                    return (
+                      <button
+                        key={o.v}
+                        type="button"
+                        onClick={() => setMode(o.v)}
+                        className="w-full text-left cursor-pointer transition-all"
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "var(--radius-sm)",
+                          border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`,
+                          background: active ? "color-mix(in oklch, var(--accent) 10%, var(--panel-bg))" : "var(--panel-bg)",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: "50%",
+                            border: `2px solid ${active ? "var(--accent)" : "var(--line-strong)"}`,
+                            position: "relative",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {active && (
+                            <span
+                              style={{ position: "absolute", inset: 2, background: "var(--accent)", borderRadius: "50%" }}
+                            />
+                          )}
+                        </span>
+                        <span className="flex-1">
+                          <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: "var(--ink)" }}>{o.name}</span>
+                          <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.04em" }}>
+                            {o.hint}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
 
                 <div>
                   <Label className="text-xs">Number of peaks</Label>
@@ -499,8 +616,8 @@ export function FitPage() {
                     ))}
                   </div>
                 )}
-              </CardContent>
-            </Card>
+              </div>
+            </section>
 
             {/* Rigid constraints */}
             <Card>
@@ -782,6 +899,9 @@ export function FitPage() {
                       </div>
                     </details>
 
+                    {/* Peak colors + fill style — palette presets & per-peak picker */}
+                    <PeakColorPicker numPeaks={fitResults?.peaks?.length ?? numPeaks} />
+
                     {/* Peak assignments */}
                     {fitResults?.peaks?.length > 0 && (
                       <details className="rounded-md border bg-muted/10 p-3">
@@ -983,7 +1103,6 @@ export function FitPage() {
             )}
           </div>
         </div>
-      </Section>
     </div>
   );
 }

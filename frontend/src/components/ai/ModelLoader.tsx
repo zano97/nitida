@@ -1,10 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Download, Loader2, Power, PowerOff, AlertCircle, CheckCircle2, Cpu } from "lucide-react";
+import { Loader2, AlertCircle, Download } from "lucide-react";
 
-import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
 import { getAIStatus, loadModel, unloadModel } from "@/api/ai";
 
 interface ModelLoaderProps {
@@ -12,13 +10,22 @@ interface ModelLoaderProps {
   onModelUnloaded: () => void;
 }
 
+/**
+ * Compact status-row rendered above the AI chat when the model isn't ready
+ * yet. Mirrors the PageHead's chip + button pattern, so the visual grammar
+ * stays consistent whether the model is loaded (chip + Unload in PageHead) or
+ * not (chip + Load here).
+ *
+ * When the model becomes ready this component returns null — AIPage already
+ * moves the state into the PageHead.
+ */
 export function ModelLoader({ onModelLoaded, onModelUnloaded }: ModelLoaderProps) {
   const qc = useQueryClient();
   const [loadProgress, setLoadProgress] = useState<number | null>(null);
   const [loadMessage, setLoadMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
-  const { data: status, isLoading: statusLoading } = useQuery({
+  const { data: status } = useQuery({
     queryKey: ["ai", "status"],
     queryFn: getAIStatus,
     refetchInterval: isLoading ? 3000 : 10000,
@@ -27,7 +34,7 @@ export function ModelLoader({ onModelLoaded, onModelUnloaded }: ModelLoaderProps
   const handleLoad = async () => {
     setIsLoading(true);
     setLoadProgress(0);
-    setLoadMessage("Connecting...");
+    setLoadMessage("Connecting…");
 
     try {
       await loadModel({
@@ -65,106 +72,90 @@ export function ModelLoader({ onModelLoaded, onModelUnloaded }: ModelLoaderProps
   const ollamaRunning = status?.ollama_available ?? false;
   const modelPulled = status?.model_pulled ?? false;
   const modelLoaded = status?.model_loaded ?? false;
-  const modelName = status?.model_name ?? "gemma4:e4b";
 
-  // Determine state
-  let stateIcon: React.ReactNode;
-  let stateText: string;
-  let stateColor: string;
+  // When the model is ready, AIPage takes over with a PageHead chip — nothing
+  // needs to render here.
+  if (modelLoaded) return null;
+
+  // Pick chip tone + action button based on the current state.
+  let chipTone: "warn" | "muted" | "accent" = "muted";
+  let chipLabel = "Model not loaded";
+  let actionLabel: string | null = null;
+  let onAction: (() => void) | null = null;
+  let icon: React.ReactNode = null;
 
   if (!ollamaInstalled) {
-    stateIcon = <AlertCircle className="h-4 w-4 text-amber-500" />;
-    stateText = "Ollama package not installed";
-    stateColor = "text-amber-500";
+    chipTone = "warn";
+    chipLabel = "Ollama not installed";
+    icon = <AlertCircle className="h-3 w-3" />;
   } else if (!ollamaRunning) {
-    stateIcon = <AlertCircle className="h-4 w-4 text-amber-500" />;
-    stateText = "Ollama server not running";
-    stateColor = "text-amber-500";
+    chipTone = "warn";
+    chipLabel = "Ollama not running";
+    icon = <AlertCircle className="h-3 w-3" />;
   } else if (isLoading) {
-    stateIcon = <Loader2 className="h-4 w-4 animate-spin text-blue-500" />;
-    stateText = loadMessage || "Loading...";
-    stateColor = "text-blue-500";
-  } else if (modelLoaded) {
-    stateIcon = <CheckCircle2 className="h-4 w-4 text-green-500" />;
-    stateText = "Model ready";
-    stateColor = "text-green-500";
-  } else if (modelPulled) {
-    stateIcon = <Cpu className="h-4 w-4 text-muted-foreground" />;
-    stateText = "Model available (not loaded)";
-    stateColor = "text-muted-foreground";
+    chipTone = "accent";
+    chipLabel = loadMessage || "Loading…";
+    icon = <Loader2 className="h-3 w-3 animate-spin" />;
+  } else if (!modelPulled) {
+    chipLabel = "Model not downloaded";
+    actionLabel = "Download & Load";
+    onAction = handleLoad;
+    icon = <Download className="h-3 w-3" />;
   } else {
-    stateIcon = <Download className="h-4 w-4 text-muted-foreground" />;
-    stateText = "Model not downloaded yet";
-    stateColor = "text-muted-foreground";
+    chipLabel = "Model available";
+    actionLabel = "Load model";
+    onAction = handleLoad;
   }
 
   return (
-    <Card>
-      <CardContent className="py-4">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-              <Bot className="h-5 w-5 text-primary" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <p className="text-sm font-medium">AI Engine</p>
-                <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  LOCAL
-                </span>
-              </div>
-              <div className={`flex items-center gap-1.5 text-xs ${stateColor}`}>
-                {stateIcon}
-                <span className="truncate">{stateText}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="shrink-0">
-            {!ollamaInstalled || !ollamaRunning ? (
-              <div className="text-right">
-                <p className="text-[10px] text-muted-foreground max-w-[160px]">
-                  {!ollamaInstalled
-                    ? "Install ollama pip package and Ollama app"
-                    : "Start Ollama with 'ollama serve'"}
-                </p>
-              </div>
-            ) : modelLoaded ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => unloadMut.mutate()}
-                disabled={unloadMut.isPending}
-              >
-                <PowerOff className="mr-1.5 h-3.5 w-3.5" />
-                Unload
-              </Button>
+    <div
+      className="panel flex flex-col gap-3"
+      style={{ padding: "10px 14px" }}
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <span className={`chip ${chipTone}`} style={{ gap: 6 }}>
+          {icon}
+          {chipLabel}
+        </span>
+        <div style={{ flex: 1 }} />
+        {!ollamaInstalled || !ollamaRunning ? (
+          <span className="mono" style={{ fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+            {!ollamaInstalled ? "pip install ollama · install ollama.app" : "run `ollama serve`"}
+          </span>
+        ) : actionLabel && onAction ? (
+          <Button size="sm" variant="accent" onClick={onAction} disabled={isLoading}>
+            {isLoading ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Button
-                size="sm"
-                onClick={handleLoad}
-                disabled={isLoading}
-              >
-                {isLoading ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Power className="mr-1.5 h-3.5 w-3.5" />
-                )}
-                {!modelPulled ? "Download & Load" : "Load Model"}
-              </Button>
+              <Download className="mr-1.5 h-3.5 w-3.5" />
             )}
-          </div>
-        </div>
-
-        {isLoading && loadProgress !== null && loadProgress < 100 && (
-          <div className="mt-3 space-y-1">
-            <Progress value={loadProgress} />
-            <p className="text-[10px] text-muted-foreground text-right">
-              {loadProgress.toFixed(0)}%
-            </p>
-          </div>
+            {actionLabel}
+          </Button>
+        ) : null}
+        {modelLoaded && (
+          <Button size="sm" variant="outline" onClick={() => unloadMut.mutate()} disabled={unloadMut.isPending}>
+            Unload
+          </Button>
         )}
-      </CardContent>
-    </Card>
+      </div>
+
+      {isLoading && loadProgress !== null && loadProgress < 100 && (
+        <div>
+          <div style={{ height: 4, borderRadius: 2, background: "var(--bg-sunken)", overflow: "hidden" }}>
+            <div
+              style={{
+                width: `${loadProgress}%`,
+                height: "100%",
+                background: "var(--accent)",
+                transition: "width 300ms var(--ease)",
+              }}
+            />
+          </div>
+          <p className="mono text-right" style={{ fontSize: 10, color: "var(--ink-muted)", marginTop: 4 }}>
+            {loadProgress.toFixed(0)}%
+          </p>
+        </div>
+      )}
+    </div>
   );
 }

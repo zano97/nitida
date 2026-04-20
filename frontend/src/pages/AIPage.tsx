@@ -14,8 +14,10 @@ import {
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Section } from "@/components/common/Section";
+import { PageHead } from "@/components/ui/PageHead";
+import { Panel } from "@/components/ui/Panel";
 import { EmptyState } from "@/components/common/EmptyState";
+import { Logo } from "@/components/brand/Logo";
 
 import { ModelLoader } from "@/components/ai/ModelLoader";
 import { ChatMessage, type ChatMsg, type ToolEvent, type SourceInfo, type ChatImage } from "@/components/ai/ChatMessage";
@@ -30,7 +32,7 @@ import {
 import { MaterialInputDialog } from "@/components/ai/MaterialInputDialog";
 import { ThinkingIndicator } from "@/components/ai/ThinkingIndicator";
 
-import { getAIStatus, sendChatMessage, clearChat, type ChatSSEEvent } from "@/api/ai";
+import { getAIStatus, sendChatMessage, clearChat, unloadModel, type ChatSSEEvent } from "@/api/ai";
 import { useAppStore } from "@/store/appStore";
 import { useChatStore } from "@/store/chatStore";
 import { toast } from "sonner";
@@ -700,97 +702,264 @@ export function AIPage() {
   // ---------------------------------------------------------------------------
   const quickActions = getQuickActions(materialName);
 
+  const unloadMut = useMutation({
+    mutationFn: unloadModel,
+    onSuccess: () => {
+      setModelReady(false);
+      qc.invalidateQueries({ queryKey: ["ai", "status"] });
+    },
+  });
+
   return (
     <div className="flex flex-col h-full">
-      <Section
+      <PageHead
+        eyebrow="Tool · Local AI"
         title="AI Research Assistant"
-        description="Local AI powered by Ollama &mdash; search literature, analyse your data, and get expert guidance on Raman spectroscopy."
+        desc="Local LLM via Ollama — searches literature, compares peaks and interprets your spatial maps. No API keys."
         actions={
-          messages.length > 0 && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => clearMut.mutate()}
-              disabled={clearMut.isPending || isStreaming}
-            >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-              Clear chat
-            </Button>
-          )
+          <>
+            {modelReady && (
+              <span className="chip ok">
+                <span className="badge-dot" style={{ background: "var(--viz-ok)", marginRight: 0 }} />
+                Model loaded
+              </span>
+            )}
+            {modelReady && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => unloadMut.mutate()}
+                disabled={unloadMut.isPending}
+              >
+                Unload
+              </Button>
+            )}
+            {messages.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => clearMut.mutate()}
+                disabled={clearMut.isPending || isStreaming}
+              >
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                Clear chat
+              </Button>
+            )}
+          </>
         }
-      >
-        {/* Model Loader */}
-        <ModelLoader
-          onModelLoaded={() => setModelReady(true)}
-          onModelUnloaded={() => setModelReady(false)}
-        />
-
-        {/* Chat Interface */}
-        {modelReady ? (
-          <Card className="flex flex-col overflow-hidden" style={{ height: "calc(100vh - 340px)", minHeight: 400 }}>
-            <ScrollArea ref={scrollContainerRef} className="flex-1 min-h-0">
-              <div className="p-4 space-y-4">
-                {messages.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-12 px-4">
-                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 mb-4">
-                      <Sparkles className="h-7 w-7 text-primary" />
-                    </div>
-                    <h3 className="text-lg font-semibold mb-1">
-                      Raman Research Assistant
-                    </h3>
-                    <p className="text-sm text-muted-foreground text-center max-w-md mb-6">
-                      I can search scientific literature, read papers, and help you
-                      interpret your Raman spectra. Try one of these to get started:
-                    </p>
-                    <div className="grid gap-2 w-full max-w-lg">
-                      {quickActions.map((action, i) => (
-                        <button
-                          key={i}
-                          onClick={() => handleQuickAction(action)}
-                          disabled={isStreaming}
-                          className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3 text-left text-sm hover:bg-muted/50 transition-colors disabled:opacity-50"
-                        >
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                            {action.icon}
-                          </div>
-                          <span>{action.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {messages.map((msg) => (
-                      <ChatMessage
-                        key={msg.id}
-                        message={msg}
-                        onViewPDF={handleViewPDF}
-                        onViewImage={handleViewImage}
-                      />
-                    ))}
-                    {isStreaming && thinkingStatus && (
-                      <ThinkingIndicator status={thinkingStatus} />
-                    )}
-                  </>
-                )}
-                <div ref={scrollEndRef} />
-              </div>
-            </ScrollArea>
-
-            <ChatInput
-              onSend={handleSend}
-              disabled={!modelReady}
-              isStreaming={isStreaming}
-            />
-          </Card>
-        ) : (
-          <EmptyState
-            icon={Bot}
-            title="Model not loaded"
-            description="Load the AI model above to start chatting. The model runs locally on your machine using Ollama."
+      />
+        {/* Model Loader — only visible while the model isn't ready yet.
+            Once loaded, state/unload moves into the PageHead actions above. */}
+        {!modelReady && (
+          <ModelLoader
+            onModelLoaded={() => setModelReady(true)}
+            onModelUnloaded={() => setModelReady(false)}
           />
         )}
-      </Section>
+
+        {/* 2-col workbench: Quick actions + Chat (matches Spectra design) */}
+        {modelReady ? (
+          <div
+            className="grid gap-5"
+            style={{ gridTemplateColumns: "260px 1fr" }}
+          >
+            {/* ── left: Quick actions + session memory ─────────────────── */}
+            <Panel title="Quick actions" sub="Prompts">
+              <div className="space-y-2">
+                {quickActions.map((action, i) => (
+                  <button
+                    key={i}
+                    onClick={() => handleQuickAction(action)}
+                    disabled={isStreaming}
+                    className="panel w-full text-left cursor-pointer transition-colors disabled:opacity-50"
+                    style={{ padding: 10 }}
+                    type="button"
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 500, color: "var(--ink)" }}>
+                      {action.label}
+                    </div>
+                    {action.prompt && (
+                      <div className="mono" style={{ fontSize: 10, color: "var(--ink-muted)", marginTop: 2, letterSpacing: "0.04em" }}>
+                        {action.prompt.slice(0, 40)}…
+                      </div>
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="divider-h my-4" />
+              <div className="eyebrow mb-2">Session memory</div>
+              <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", lineHeight: 1.7 }}>
+                · {messages.length} messages<br />
+                · {messages.filter(m => m.role === "user").length} user prompts<br />
+                · Local · No telemetry
+              </div>
+            </Panel>
+
+            {/* ── right: chat area ─────────────────────────────────────── */}
+            <div
+              className="panel relative overflow-hidden flex flex-col"
+              style={{ height: "calc(100vh - 280px)", minHeight: 500 }}
+            >
+              {/* Brand powder aurora — very soft, matches splash DNA */}
+              <div
+                aria-hidden
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  background: "var(--aurora)",
+                  opacity: 0.18,
+                  filter: "blur(38px)",
+                  pointerEvents: "none",
+                }}
+              />
+              {/* Header pill */}
+              <header
+                style={{
+                  position: "relative",
+                  padding: "10px 14px",
+                  borderBottom: "1px solid var(--line)",
+                  background: "color-mix(in oklch, var(--bg-elev) 92%, transparent)",
+                  backdropFilter: "blur(8px)",
+                }}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className="inline-flex items-center gap-2"
+                    style={{
+                      padding: "5px 12px 5px 6px",
+                      borderRadius: 999,
+                      background: "var(--bg-sunken)",
+                      border: "1px solid var(--line)",
+                    }}
+                  >
+                    <Logo variant="d" size={18} withWordmark={false} />
+                    <span className="wordmark" style={{ fontSize: 14 }}>Spectra</span>
+                    <span style={{ width: 1, height: 11, background: "var(--line)" }} />
+                    <span
+                      className="mono"
+                      style={{ fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.22em", textTransform: "uppercase", fontWeight: 500 }}
+                    >
+                      Assistant
+                    </span>
+                  </div>
+                  <div style={{ flex: 1 }} />
+                  <div
+                    className="flex items-center gap-2 mono"
+                    style={{ fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.05em", textTransform: "uppercase" }}
+                  >
+                    <span className="badge-dot pulse" style={{ background: "var(--viz-ok)", marginRight: 0 }} />
+                    local · private
+                  </div>
+                </div>
+              </header>
+
+              <ScrollArea ref={scrollContainerRef} className="flex-1 min-h-0 relative">
+                <div className="p-4 space-y-4">
+                  {messages.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-12 px-4">
+                      <div
+                        className="inline-flex items-center justify-center mb-4"
+                        style={{
+                          width: 56,
+                          height: 56,
+                          borderRadius: 14,
+                          background: "var(--bg-elev)",
+                          border: "1px solid var(--line)",
+                          color: "var(--accent-ink)",
+                          boxShadow: "var(--shadow-sm)",
+                        }}
+                      >
+                        <Sparkles className="h-6 w-6" />
+                      </div>
+                      <h3
+                        className="serif mb-2"
+                        style={{ fontSize: 22, fontWeight: 400, letterSpacing: "-0.01em", color: "var(--ink)" }}
+                      >
+                        How can I help with your spectra?
+                      </h3>
+                      <p style={{ fontSize: 13, color: "var(--ink-muted)", textAlign: "center", maxWidth: 460 }}>
+                        I can search literature, compare your fitted peaks with published values, and interpret spatial maps. Start with a quick action on the left — or type a question below.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {messages.map((msg) => (
+                        <ChatMessage
+                          key={msg.id}
+                          message={msg}
+                          onViewPDF={handleViewPDF}
+                          onViewImage={handleViewImage}
+                        />
+                      ))}
+                      {isStreaming && thinkingStatus && (
+                        <ThinkingIndicator status={thinkingStatus} />
+                      )}
+                    </>
+                  )}
+                  <div ref={scrollEndRef} />
+                </div>
+              </ScrollArea>
+
+              <div
+                style={{
+                  position: "relative",
+                  borderTop: "1px solid var(--line)",
+                  padding: 14,
+                  background: "color-mix(in oklch, var(--bg-elev) 92%, transparent)",
+                  backdropFilter: "blur(8px)",
+                }}
+              >
+                <ChatInput
+                  onSend={handleSend}
+                  disabled={!modelReady}
+                  isStreaming={isStreaming}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            className="panel relative overflow-hidden flex flex-col items-center justify-center text-center"
+            style={{ padding: "56px 32px", minHeight: 360 }}
+          >
+            {/* Brand powder aurora behind the idle state — same DNA as splash */}
+            <div
+              aria-hidden
+              style={{
+                position: "absolute",
+                inset: 0,
+                background: "var(--aurora)",
+                opacity: 0.18,
+                filter: "blur(38px)",
+                pointerEvents: "none",
+              }}
+            />
+            <div style={{ position: "relative" }}>
+              <div
+                className="inline-flex items-center justify-center mb-5"
+                style={{
+                  width: 64,
+                  height: 64,
+                  borderRadius: 16,
+                  background: "var(--bg-elev)",
+                  border: "1px solid var(--line)",
+                  boxShadow: "var(--shadow-sm)",
+                }}
+              >
+                <Logo variant="d" size={30} withWordmark={false} />
+              </div>
+              <h3
+                className="serif"
+                style={{ fontSize: 22, fontWeight: 400, letterSpacing: "-0.01em", color: "var(--ink)", margin: 0 }}
+              >
+                Spectra<span style={{ color: "var(--accent)" }}>.</span> assistant idle
+              </h3>
+              <p className="mono mt-3" style={{ fontSize: 11, color: "var(--ink-muted)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                Use the action above to load the model
+              </p>
+            </div>
+          </div>
+        )}
 
       {/* PDF Viewer Dialog */}
       {pdfSource && (

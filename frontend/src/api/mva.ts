@@ -175,9 +175,12 @@ export function deleteModel(modelId: string) {
 }
 
 export function getFigure(modelId: string, view: string) {
+  // `silent: true` — it's normal for some view/method combinations to 404
+  // while the user is navigating tabs; surfacing a toast for each one is noise.
   return api.get<{ data: unknown[]; layout: Record<string, unknown>; config?: Record<string, unknown> }>(
     `/mva/figure/${modelId}`,
     { view },
+    { silent: true },
   );
 }
 

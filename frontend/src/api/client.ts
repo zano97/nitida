@@ -78,9 +78,14 @@ apiClient.interceptors.response.use(
 
 /** Type-safe helpers on top of axios. */
 export const api = {
-  get: <T = unknown>(url: string, params?: Record<string, unknown>) =>
-    apiClient.get<T>(url, { params }).then((r) => r.data),
-  post: <T = unknown>(url: string, body?: unknown) => apiClient.post<T>(url, body).then((r) => r.data),
+  get: <T = unknown>(url: string, params?: Record<string, unknown>, opts?: { silent?: boolean }) =>
+    apiClient
+      .get<T>(url, { params, ...(opts?.silent ? { skipErrorToast: true } : {}) } as any)
+      .then((r) => r.data),
+  post: <T = unknown>(url: string, body?: unknown, opts?: { silent?: boolean }) =>
+    apiClient
+      .post<T>(url, body, opts?.silent ? ({ skipErrorToast: true } as any) : undefined)
+      .then((r) => r.data),
   put: <T = unknown>(url: string, body?: unknown) => apiClient.put<T>(url, body).then((r) => r.data),
   del: <T = unknown>(url: string) => apiClient.delete<T>(url).then((r) => r.data),
   /** Send multipart form data — used for file uploads. */

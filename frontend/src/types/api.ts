@@ -211,6 +211,12 @@ export interface ProfileCutPlotRequest {
   title?: string;
   x_label?: string;
   y_label?: string;
+  /** Restrict the mean to a rectangular ROI; ignored by `vertical`/`horizontal`. */
+  x_range?: [number, number];
+  y_range?: [number, number];
+  /** Drop pixels whose value falls outside these thresholds before averaging. */
+  value_min?: number;
+  value_max?: number;
 }
 
 export interface CustomParameterRequest {

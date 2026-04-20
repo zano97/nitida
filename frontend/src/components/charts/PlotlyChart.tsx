@@ -3,6 +3,7 @@ import Plot from "react-plotly.js";
 import { Loader2 } from "lucide-react";
 import type { PlotlyJSON } from "@/types/api";
 import { cn } from "@/lib/utils";
+import { mergeSpectraLayout } from "@/lib/plotly-theme";
 
 export interface PlotlyPointEvent {
   x: number;
@@ -53,25 +54,110 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
     );
   }
 
+  // Force Plotly to render at exactly the requested height. Without this,
+  // re-renders (e.g. flipping fill opacity, entering draw-mode in Crop)
+  // caused Plotly to recompute its own layout and grow the SVG beyond the
+  // wrapper, which showed up as the chart spilling out of the Card.
+  const numericHeight = typeof height === "number" ? height : undefined;
   const layout = {
-    ...(figure.layout ?? {}),
+    ...mergeSpectraLayout(figure.layout as any),
     autosize: true,
-    font: { family: "Inter, Arial, sans-serif", ...((figure.layout as any)?.font ?? {}) },
+    ...(numericHeight ? { height: numericHeight } : {}),
   };
 
+  // Click-handling strategy:
+  //   1. `plotly_click` (via react-plotly's `onClick`) — fires on real data
+  //      points. We keep this because it carries `pointIndex` / `customdata`
+  //      which MVA scatter panels use to identify the clicked row.
+  //   2. DOM `click` on the graph-div — covers the common case where the
+  //      user clicks on empty plot area (Background exclusion, Crop,
+  //      MVA custom bins were unusable without this because the line is too
+  //      thin to hit reliably).
+  // A ref-guarded flag prevents the DOM handler from firing a second event
+  // when `plotly_click` already did the work.
+  const handlerRef = React.useRef<((ev: MouseEvent) => void) | null>(null);
+  const justHandledRef = React.useRef(false);
+
+  const attachDomClick = React.useCallback((gd: any) => {
+    if (!onPointClick || !gd) return;
+
+    // Remove any previous handler so swapping figures doesn't accumulate
+    // listeners across re-renders.
+    if (handlerRef.current) {
+      gd.removeEventListener?.("click", handlerRef.current);
+      handlerRef.current = null;
+    }
+
+    const handler = (ev: MouseEvent) => {
+      // `plotly_click` already routed this click — don't double-fire.
+      if (justHandledRef.current) return;
+
+      const full = gd._fullLayout;
+      if (!full?.xaxis?.p2c || !full?.yaxis?.p2c) return;
+
+      const rect = gd.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+      const marginL = full.margin?.l ?? 0;
+      const marginT = full.margin?.t ?? 0;
+      const marginR = full.margin?.r ?? 0;
+      const marginB = full.margin?.b ?? 0;
+      const boxW = full.width ?? rect.width;
+      const boxH = full.height ?? rect.height;
+
+      // Position of the click relative to the plot area origin.
+      const px = ev.clientX - rect.left - marginL;
+      const py = ev.clientY - rect.top - marginT;
+
+      // Ignore clicks on axes / legend / modebar / margins.
+      const plotW = boxW - marginL - marginR;
+      const plotH = boxH - marginT - marginB;
+      if (px < 0 || py < 0 || px > plotW || py > plotH) return;
+
+      try {
+        const x = full.xaxis.p2c(px);
+        const y = full.yaxis.p2c(py);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          onPointClick({ x: x as number, y: y as number });
+        }
+      } catch {
+        /* internal Plotly API may shift across versions */
+      }
+    };
+
+    gd.addEventListener("click", handler);
+    handlerRef.current = handler;
+  }, [onPointClick]);
+
+  React.useEffect(() => {
+    return () => {
+      handlerRef.current = null;
+    };
+  }, []);
+
   return (
-    <div className={cn("w-full min-w-0 animate-fade-in", className)} style={{ minHeight: height }}>
+    <div
+      className={cn("w-full min-w-0 animate-fade-in", className)}
+      // `height` is fixed (not `minHeight`) so Plotly gets a bounded box
+      // to render into and can't push the surrounding Card downwards.
+      // `overflow: visible` keeps the heatmap colorbar readable even when
+      // high-resolution mode extends the plot area to the right.
+      style={{ height, overflow: "visible" }}
+    >
       <Plot
         data={figure.data as any}
         layout={layout}
         config={{ ...DEFAULT_CONFIG, ...((figure.config as any) ?? {}) }}
         style={{ width: "100%", height }}
         useResizeHandler
+        onInitialized={(_, gd) => attachDomClick(gd)}
+        onUpdate={(_, gd) => attachDomClick(gd)}
         onClick={
           onPointClick
             ? (event: any) => {
                 if (event.points?.length > 0) {
                   const pt = event.points[0];
+                  // Signal the DOM handler to skip this click cycle.
+                  justHandledRef.current = true;
+                  setTimeout(() => { justHandledRef.current = false; }, 50);
                   onPointClick({
                     x: pt.x as number,
                     y: pt.y as number,

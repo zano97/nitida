@@ -23,6 +23,7 @@ import {
   PieChart,
   AlertCircle,
 } from "lucide-react";
+import { Logo } from "@/components/brand/Logo";
 
 export interface ProgressStep {
   stage: string;
@@ -150,8 +151,17 @@ export function ChatMessage({ message, onViewPDF, onViewImage }: ChatMessageProp
   // Assistant message
   return (
     <div className="flex gap-2">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10">
-        <Bot className="h-3.5 w-3.5 text-primary" />
+      <div
+        className="shrink-0 flex items-center justify-center"
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: "50%",
+          background: "var(--bg-elev)",
+          border: "1px solid var(--line)",
+        }}
+      >
+        <Logo variant="d" size={16} withWordmark={false} />
       </div>
       <div className="max-w-[85%] space-y-2">
         {/* Text content with markdown + LaTeX */}

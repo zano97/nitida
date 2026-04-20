@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
-import { Section } from "@/components/common/Section";
+import { PageHead } from "@/components/ui/PageHead";
 import { EmptyState } from "@/components/common/EmptyState";
 
 import { HeatmapPanel } from "@/components/map/HeatmapPanel";
@@ -138,10 +138,18 @@ export function MapPage() {
 
   return (
     <div className="space-y-6">
-      <Section
+      <PageHead
+        eyebrow="Step 05 · Spatial"
         title="Map analysis"
-        description="Fit every spectrum of the loaded Raman map using the parameters configured in the Fit page."
-      >
+        desc="Fit every spectrum of the loaded Raman map using the parameters configured in the Fit page."
+        actions={
+          hasResults ? (
+            <span className="chip ok">
+              <CheckCircle2 className="h-3 w-3" /> {mapResults?.num_points ?? 0} pts · {mapResults?.available_parameters?.length ?? 0} params
+            </span>
+          ) : undefined
+        }
+      />
         <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <Card>
           <CardHeader>
@@ -178,20 +186,39 @@ export function MapPage() {
               )}
             </div>
             {running && (
-              <div className="rounded-lg border border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/20 p-4 space-y-3">
+              <div
+                className="relative overflow-hidden space-y-3 slide-up"
+                style={{
+                  border: "1px solid color-mix(in oklch, var(--accent) 45%, var(--line))",
+                  background: "color-mix(in oklch, var(--accent) 8%, var(--bg-elev))",
+                  borderRadius: "var(--radius-md)",
+                  padding: 16,
+                }}
+              >
+                <div className="laser-line pulse" style={{ top: 0 }} />
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <Loader2 className="h-5 w-5 text-blue-500 animate-spin" />
-                    <span className="font-semibold text-blue-900 dark:text-blue-100">
+                    <Loader2 className="h-4 w-4 animate-spin" style={{ color: "var(--accent-ink)" }} />
+                    <span className="eyebrow" style={{ color: "var(--accent-ink)" }}>
                       Map analysis in progress
                     </span>
                   </div>
-                  <span className="text-lg font-mono font-bold text-blue-700 dark:text-blue-300">
+                  <span className="num" style={{ fontSize: 20, color: "var(--accent-ink)", letterSpacing: "-0.01em" }}>
                     {((statusData?.progress ?? 0) * 100).toFixed(0)}%
                   </span>
                 </div>
-                <Progress value={(statusData?.progress ?? 0) * 100} className="h-2.5" />
-                <p className="text-xs text-blue-700 dark:text-blue-300">
+                <div style={{ height: 4, borderRadius: 2, background: "var(--bg-sunken)", overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${(statusData?.progress ?? 0) * 100}%`,
+                      height: "100%",
+                      background: "var(--accent)",
+                      boxShadow: "0 0 12px var(--glow-a)",
+                      transition: "width 600ms var(--ease)",
+                    }}
+                  />
+                </div>
+                <p className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", letterSpacing: "0.04em" }}>
                   {statusData?.message || "Processing spectra across the map…"}
                 </p>
               </div>
@@ -230,7 +257,6 @@ export function MapPage() {
             </TabsContent>
           </Tabs>
         )}
-      </Section>
 
       <RefitSheet
         open={sheetOpen}

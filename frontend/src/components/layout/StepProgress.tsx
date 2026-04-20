@@ -1,50 +1,55 @@
-import { Check } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate, useLocation } from "react-router-dom";
 import { getDataInfo } from "@/api/data";
 import { cn } from "@/lib/utils";
 
-const STEPS = ["Data", "Background", "Fit", "Map"] as const;
+type Step = { idx: string; label: string; to: string; key: "data" | "background" | "crop" | "fit" | "map" | null };
+
+const STEPS: Step[] = [
+  { idx: "01", label: "Data",         to: "/",             key: "data" },
+  { idx: "02", label: "Background",   to: "/background",   key: "background" },
+  { idx: "03", label: "Crop",         to: "/crop",         key: "crop" },
+  { idx: "04", label: "Peak Fit",     to: "/fit",          key: "fit" },
+  { idx: "05", label: "Map",          to: "/map",          key: "map" },
+  { idx: "06", label: "Multivariate", to: "/multivariate", key: null },
+];
 
 export function StepProgress() {
+  const nav = useNavigate();
+  const loc = useLocation();
   const { data: info } = useQuery({
     queryKey: ["data", "info"],
     queryFn: getDataInfo,
-    staleTime: 5_000, // 5 seconds — keeps stepper responsive
+    staleTime: 5_000,
   });
 
-  const completed = {
-    Data: !!info?.loaded,
-    Background: !!info?.background_subtracted,
-    Fit: !!info?.has_fit,
-    Map: !!info?.has_map_results,
+  const completed: Record<string, boolean> = {
+    data: !!info?.loaded,
+    background: !!info?.background_subtracted,
+    crop: !!info?.has_crop,
+    fit: !!info?.has_fit,
+    map: !!info?.has_map_results,
   };
 
+  const activePath = loc.pathname;
+
   return (
-    <div className="hidden items-center gap-3 rounded-lg bg-muted/30 px-4 py-2 md:flex">
-      {STEPS.map((step, i) => {
-        const done = completed[step];
+    <div className="step-rail">
+      {STEPS.map((s) => {
+        const done = s.key ? completed[s.key] : false;
+        const active = s.to === "/" ? activePath === "/" : activePath.startsWith(s.to);
         return (
-          <div key={step} className="flex items-center gap-2">
-            <div
-              className={cn(
-                "flex h-6 w-6 items-center justify-center rounded-full border-2 text-xs font-semibold transition-all duration-300",
-                done
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-muted-foreground/30 text-muted-foreground",
-              )}
-            >
-              {done ? <Check className="h-3 w-3 animate-fade-in" /> : i + 1}
-            </div>
-            <span
-              className={cn(
-                "text-xs font-medium",
-                done ? "text-foreground" : "text-muted-foreground",
-              )}
-            >
-              {step}
+          <button
+            key={s.idx}
+            className={cn("step", done && "done", active && "active")}
+            onClick={() => nav(s.to)}
+            type="button"
+          >
+            <span className="dot" />
+            <span>
+              {s.idx} · {s.label}
             </span>
-            {i < STEPS.length - 1 && <div className="h-px w-6 bg-border" />}
-          </div>
+          </button>
         );
       })}
     </div>

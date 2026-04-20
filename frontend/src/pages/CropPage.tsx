@@ -5,7 +5,7 @@ import { Crop, RefreshCw, MousePointer2, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Section } from "@/components/common/Section";
+import { PageHead } from "@/components/ui/PageHead";
 import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -148,59 +148,56 @@ export function CropPage() {
 
   return (
     <div className="space-y-6">
-      <Section
+      <PageHead
+        eyebrow="Step 03"
         title="Spectrum cropping"
-        description="Select the Raman-shift range to analyze. Click on the chart or use the inputs below."
-      >
+        desc="Select the Raman-shift range to analyze. Click on the chart or use the inputs below — the click-based selection works by tapping two points on the plot."
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant={drawMode ? "accent" : "outline"}
+              onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
+              className={!drawMode && !isCropped ? "guide-glow" : ""}
+            >
+              {drawMode ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel</> : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Select on chart</>}
+            </Button>
+            {isCropped && (
+              <Button size="sm" variant="outline" onClick={() => clearMut.mutate()}>
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Reset
+              </Button>
+            )}
+            <Button
+              variant="accent"
+              size="sm"
+              disabled={minInput >= maxInput || applyMut.isPending}
+              onClick={() => applyMut.mutate()}
+              className={!isCropped ? "guide-glow" : ""}
+            >
+              <Crop className="mr-1.5 h-3.5 w-3.5" /> Apply crop
+            </Button>
+          </>
+        }
+      />
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle className="text-base">
-                  {isCropped
-                    ? `Crop: ${cropRange[0]!.toFixed(0)} – ${cropRange[1]!.toFixed(0)} cm⁻¹`
-                    : `Full range: ${shiftMin.toFixed(0)} – ${shiftMax.toFixed(0)} cm⁻¹`}
-                </CardTitle>
-                <CardDescription>
-                  {drawMode
-                    ? pendingStart === null
-                      ? "Click on the spectrum to set the START of the crop range"
-                      : `Start: ${pendingStart.toFixed(0)} cm⁻¹ — click to set the END`
-                    : "Click 'Select on chart' to define the range visually, or use the inputs below."}
-                </CardDescription>
-              </div>
-              <div className="flex gap-2">
-                <div className="group relative">
-                  <Button
-                    size="sm"
-                    variant={drawMode ? "default" : "outline"}
-                    onClick={() => { setDrawMode(!drawMode); setPendingStart(null); }}
-                    className={
-                      drawMode
-                        ? "bg-green-600 hover:bg-green-700 text-white"
-                        : (!isCropped ? "guide-glow" : "")
-                    }
-                  >
-                    {drawMode ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel</> : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Select on chart</>}
-                  </Button>
-                  {!drawMode && !isCropped && (
-                    <div className="pointer-events-none absolute right-0 top-full mt-1 z-10 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                      <div className="rounded-md bg-popover border border-border shadow-md px-3 py-1.5 text-xs text-muted-foreground whitespace-nowrap">
-                        Click here, then click twice on the chart to set the crop range.
-                      </div>
-                    </div>
-                  )}
-                </div>
-                {isCropped && (
-                  <Button size="sm" variant="outline" onClick={() => clearMut.mutate()}>
-                    <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Reset
-                  </Button>
-                )}
-              </div>
+            <div>
+              <CardTitle className="text-base">
+                {isCropped
+                  ? `Crop: ${cropRange[0]!.toFixed(0)} – ${cropRange[1]!.toFixed(0)} cm⁻¹`
+                  : `Full range: ${shiftMin.toFixed(0)} – ${shiftMax.toFixed(0)} cm⁻¹`}
+              </CardTitle>
+              <CardDescription>
+                {drawMode
+                  ? pendingStart === null
+                    ? "Click on the spectrum to set the START of the crop range"
+                    : `Start: ${pendingStart.toFixed(0)} cm⁻¹ — click to set the END`
+                  : "Use 'Select on chart' (top-right) to define the range visually, or set min/max below."}
+              </CardDescription>
             </div>
 
-            {/* Min/Max inputs + Apply — above the chart so they never get covered */}
-            <div className="grid gap-3 md:grid-cols-[1fr_1fr_auto_auto] items-end pt-2">
+            {/* Min/Max inputs — above the chart so they never get covered */}
+            <div className="grid gap-3 md:grid-cols-2 items-end pt-2">
               <div>
                 <Label className="text-xs">Min (cm⁻¹)</Label>
                 <NumberInput value={minInput} onChange={setMinInput} min={shiftMin} max={shiftMax} step={1} />
@@ -209,14 +206,6 @@ export function CropPage() {
                 <Label className="text-xs">Max (cm⁻¹)</Label>
                 <NumberInput value={maxInput} onChange={setMaxInput} min={shiftMin} max={shiftMax} step={1} />
               </div>
-              <Button
-                disabled={minInput >= maxInput || applyMut.isPending}
-                onClick={() => applyMut.mutate()}
-                className={"bg-green-600 hover:bg-green-700 text-white" + (!isCropped ? " guide-glow" : "")}
-              >
-                <Crop className="mr-1.5 h-3.5 w-3.5" />
-                Apply crop
-              </Button>
             </div>
           </CardHeader>
           <CardContent className="px-0 pb-0 overflow-hidden">
@@ -229,7 +218,6 @@ export function CropPage() {
         </Card>
 
         {/* NextStepPopup handles the "Next: Fit" hint globally */}
-      </Section>
     </div>
   );
 }

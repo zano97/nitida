@@ -1,4 +1,4 @@
-import { NavLink } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   Upload,
@@ -9,25 +9,39 @@ import {
   Sigma,
   Sparkles,
   Settings,
-  Check,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useUiStore } from "@/store/uiStore";
 import { getDataInfo } from "@/api/data";
+import { useUiStore } from "@/store/uiStore";
 import { QuickSpectrumViewer } from "./QuickSpectrumViewer";
 
-const NAV_ITEMS = [
-  { to: "/", label: "Data", icon: Upload, exact: true, step: "data" },
-  { to: "/background", label: "Background", icon: SlidersHorizontal, step: "background" },
-  { to: "/crop", label: "Crop", icon: Crop, step: "crop" },
-  { to: "/fit", label: "Peak Fit", icon: Activity, step: "fit" },
-  { to: "/map", label: "Map Analysis", icon: Grid3x3, step: "map" },
-  { to: "/multivariate", label: "Multivariate", icon: Sigma, step: null },
-  { to: "/ai", label: "AI Assistant", icon: Sparkles, step: null },
-  { to: "/settings", label: "Settings", icon: Settings, step: null },
-] as const;
+type NavStep = {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+  exact?: boolean;
+  step?: "data" | "background" | "crop" | "fit" | "map";
+  idx?: string;
+};
+
+const PIPELINE: NavStep[] = [
+  { to: "/",             label: "Data",         icon: Upload,            exact: true, step: "data",       idx: "01" },
+  { to: "/background",   label: "Background",   icon: SlidersHorizontal,              step: "background", idx: "02" },
+  { to: "/crop",         label: "Crop",         icon: Crop,                            step: "crop",       idx: "03" },
+  { to: "/fit",          label: "Peak Fit",     icon: Activity,                        step: "fit",        idx: "04" },
+  { to: "/map",          label: "Map Analysis", icon: Grid3x3,                         step: "map",        idx: "05" },
+  { to: "/multivariate", label: "Multivariate", icon: Sigma,                                               idx: "06" },
+];
+
+const TOOLS: NavStep[] = [
+  { to: "/ai",       label: "AI Assistant", icon: Sparkles },
+  { to: "/settings", label: "Settings",     icon: Settings },
+];
 
 export function Sidebar() {
+  const nav = useNavigate();
+  const loc = useLocation();
   const collapsed = useUiStore((s) => s.sidebarCollapsed);
   const { data: info } = useQuery({
     queryKey: ["data", "info"],
@@ -43,58 +57,41 @@ export function Sidebar() {
     map: !!info?.has_map_results,
   };
 
-  return (
-    <aside
-      className={cn(
-        "sticky top-16 hidden h-[calc(100vh-4rem)] flex-col border-r border-border bg-card/40 backdrop-blur-sm transition-all duration-300 lg:flex",
-        collapsed ? "w-16" : "w-64",
-      )}
-    >
-      <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto">
-        {NAV_ITEMS.map(({ to, label, icon: Icon, step, ...rest }) => {
-          const exact = "exact" in rest ? rest.exact : false;
-          const done = step ? completed[step] : false;
-          const isMapDisabled = step === "map" && info?.loaded && info.data_mode !== "map";
-          return (
-            <NavLink
-              key={to}
-              to={to}
-              end={exact}
-              className={({ isActive }) =>
-                cn(
-                  "group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all duration-150 relative",
-                  "hover:bg-primary/8 hover:text-foreground hover:shadow-sm hover:translate-x-0.5",
-                  isActive && "bg-primary/10 text-primary shadow-sm border-l-2 border-primary",
-                  isMapDisabled && "opacity-40",
-                )
-              }
-              title={isMapDisabled ? "Requires 2D map data" : undefined}
-            >
-              <div className="relative flex-shrink-0">
-                <Icon className="h-4 w-4" />
-                {done && (
-                  <div className="absolute -top-1 -right-1 flex h-3 w-3 items-center justify-center rounded-full bg-green-500">
-                    <Check className="h-2 w-2 text-white" />
-                  </div>
-                )}
-              </div>
-              {!collapsed && (
-                <>
-                  <span className="flex-1">{label}</span>
-                  {done && (
-                    <span className="flex h-5 items-center rounded-full bg-green-100 dark:bg-green-900/30 px-1.5 text-[10px] font-semibold text-green-700 dark:text-green-300">
-                      Done
-                    </span>
-                  )}
-                </>
-              )}
-            </NavLink>
-          );
-        })}
-      </nav>
+  const isActive = (item: NavStep) =>
+    item.exact ? loc.pathname === item.to : loc.pathname.startsWith(item.to);
 
+  const renderItem = (item: NavStep, tool = false) => {
+    const Icon = item.icon;
+    const active = isActive(item);
+    const done = item.step ? completed[item.step] : false;
+    const disabled = item.step === "map" && info?.loaded && info.data_mode !== "map";
+    return (
+      <button
+        key={item.to}
+        className={cn("nav-item", active && "active", disabled && "disabled")}
+        onClick={() => !disabled && nav(item.to)}
+        title={disabled ? "Requires 2D map data" : item.label}
+        type="button"
+      >
+        <span className="nav-index">{tool ? "·" : (item.idx ?? "")}</span>
+        <Icon className="nav-ic" />
+        <span className="nav-label">{item.label}</span>
+        {item.step && <span className={cn("nav-check", done && "done")} />}
+      </button>
+    );
+  };
+
+  return (
+    <aside className="app-sidebar">
+      <div className="side-aurora" aria-hidden />
+      <div className="side-scroll">
+        <div className="nav-section-label">Pipeline</div>
+        {PIPELINE.map((x) => renderItem(x))}
+        <div className="nav-section-label">Tools</div>
+        {TOOLS.map((x) => renderItem(x, true))}
+      </div>
       {!collapsed && (
-        <div className="border-t border-border p-3">
+        <div style={{ padding: "10px 14px", borderTop: "1px solid var(--line)", minWidth: 0, position: "relative" }}>
           <QuickSpectrumViewer />
         </div>
       )}

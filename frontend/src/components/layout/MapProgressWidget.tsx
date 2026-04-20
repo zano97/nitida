@@ -21,39 +21,49 @@ export function MapProgressWidget() {
   return (
     <button
       onClick={() => navigate("/map")}
-      className="z-50 flex items-center gap-3 rounded-full bg-card border border-border shadow-lg px-4 py-2.5 hover:shadow-xl transition-shadow cursor-pointer animate-slide-in"
-      style={{ position: "fixed", bottom: 24, right: 24 }}
+      className="slide-up flex items-center gap-3 rounded-full cursor-pointer"
+      style={{
+        position: "fixed",
+        bottom: 24,
+        right: 24,
+        zIndex: 50,
+        background: "var(--bg-elev)",
+        border: "1px solid var(--line-strong)",
+        padding: "8px 14px 8px 8px",
+        boxShadow: "var(--shadow-lg)",
+      }}
       title="Map analysis in progress — click to view"
     >
-      {/* Circular progress ring */}
+      {/* Circular progress ring with accent + aurora glow */}
       <div className="relative flex items-center justify-center">
         <svg width="52" height="52" className="-rotate-90">
-          {/* Background circle */}
           <circle
             cx="26" cy="26" r={radius}
             fill="none"
-            stroke="hsl(var(--muted))"
-            strokeWidth="4"
+            stroke="var(--line-strong)"
+            strokeWidth="3.5"
           />
-          {/* Progress arc */}
           <circle
             cx="26" cy="26" r={radius}
             fill="none"
-            stroke="hsl(var(--primary))"
-            strokeWidth="4"
+            stroke="var(--accent)"
+            strokeWidth="3.5"
             strokeLinecap="round"
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
-            className="transition-all duration-500 ease-out"
+            style={{ transition: "stroke-dashoffset 500ms var(--ease)" }}
           />
         </svg>
-        <span className="absolute text-xs font-bold text-primary">
+        <span
+          className="num"
+          style={{ position: "absolute", fontSize: 11, fontWeight: 600, color: "var(--accent-ink)" }}
+        >
           {pct}%
         </span>
       </div>
-      <div className="pr-1">
-        <p className="text-sm font-semibold leading-none">Map analysis</p>
-        <p className="text-xs text-muted-foreground mt-0.5">
+      <div className="pr-1 text-left">
+        <p style={{ fontSize: 13, fontWeight: 600, lineHeight: 1, margin: 0, color: "var(--ink)" }}>Map analysis</p>
+        <p className="mono" style={{ fontSize: 10, color: "var(--ink-muted)", marginTop: 3, letterSpacing: "0.08em", textTransform: "uppercase" }}>
           {pct < 100 ? "Processing…" : "Finishing…"}
         </p>
       </div>

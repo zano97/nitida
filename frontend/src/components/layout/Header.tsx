@@ -1,19 +1,23 @@
-import { Moon, Sun, Monitor, Bot, Activity, Menu } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { useTheme } from "@/providers/ThemeProvider";
+import { Moon, Sun, Monitor, Menu } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
+import { useTheme } from "@/providers/ThemeProvider";
 import { getSystemStatus } from "@/api/system";
 import { getAIStatus } from "@/api/ai";
+import { getDataInfo } from "@/api/data";
 import { useUiStore } from "@/store/uiStore";
+import { Logo } from "@/components/brand/Logo";
+
+const PIPELINE_STEP_KEYS = ["data", "background", "crop", "fit", "map"] as const;
 
 export function Header() {
   const { theme, setTheme } = useTheme();
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
+  const collapsed = useUiStore((s) => s.sidebarCollapsed);
 
   const { data: status } = useQuery({
     queryKey: ["system", "status"],
     queryFn: getSystemStatus,
-    staleTime: 10 * 60_000, // 10 minutes
+    staleTime: 10 * 60_000,
   });
 
   const { data: aiStatus } = useQuery({
@@ -22,77 +26,80 @@ export function Header() {
     staleTime: 30_000,
   });
 
+  const { data: info } = useQuery({
+    queryKey: ["data", "info"],
+    queryFn: getDataInfo,
+    staleTime: 10_000,
+  });
+
+  const completedCount = info
+    ? [
+        info.loaded,
+        info.background_subtracted,
+        info.has_crop,
+        info.has_fit,
+        info.has_map_results,
+      ].filter(Boolean).length
+    : 0;
+
   const nextTheme = theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
   const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
 
   return (
-    <header className="sticky top-0 z-40 flex h-16 items-center gap-4 border-b border-border bg-background/80 px-4 backdrop-blur-md lg:px-6">
-      <Button
-        variant="ghost"
-        size="icon"
-        className="lg:hidden"
-        onClick={toggleSidebar}
-        aria-label="Toggle sidebar"
+    <header className="app-header">
+      <div className="header-aurora" aria-hidden />
+      <div
+        className="brand-row"
+        style={collapsed ? { justifyContent: "center", padding: 0, gap: 0 } : undefined}
       >
-        <Menu className="h-5 w-5" />
-      </Button>
-
-      <div className="flex items-center gap-2">
-        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-purple-500 shadow-lg">
-          <svg className="h-5 w-5 text-white" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M3 18 Q6 8, 9 18 T15 18 T21 18"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
-        <div className="hidden flex-col sm:flex">
-          <h1 className="text-sm font-semibold leading-none">RamanLab Pro</h1>
-          <p className="text-xs text-muted-foreground">v{import.meta.env.VITE_APP_VERSION}</p>
-        </div>
+        <button
+          className="btn icon sm ghost"
+          onClick={toggleSidebar}
+          aria-label="Toggle sidebar"
+          title="Toggle sidebar"
+          type="button"
+        >
+          <Menu className="h-4 w-4" />
+        </button>
+        {!collapsed && <Logo variant="d" size={22} withWordmark showTag />}
       </div>
-
-      <div className="ml-auto flex items-center gap-2">
+      <div className="header-right">
+        <span className="chip accent">
+          <span className="badge-dot pulse" style={{ background: "var(--accent)", marginRight: 0 }} />
+          Session · ramanlab_001
+        </span>
+        <span className="chip muted" style={{ fontVariantNumeric: "tabular-nums" }}>
+          {completedCount}/{PIPELINE_STEP_KEYS.length} steps
+        </span>
         {status && (
-          <div className="hidden items-center gap-1.5 rounded-md bg-muted px-2.5 py-1 text-xs md:flex">
-            <Activity className="h-3 w-3 text-green-500" />
-            <span className="text-muted-foreground">
-              lmfit: {status.lmfit_available ? "\u2713" : "\u2014"} · AI:{" "}
-              {status.ai_available ? "\u2713" : "\u2014"} · {status.cpu_cores} cores
-            </span>
-          </div>
+          <span
+            className="chip"
+            title={`lmfit ${status.lmfit_available ? "available" : "not installed"} · ${status.cpu_cores} cores`}
+          >
+            lmfit {status.lmfit_available ? "✓" : "—"} · {status.cpu_cores}c
+          </span>
         )}
         {aiStatus && (
-          <div
-            className={`hidden items-center gap-1.5 rounded-md px-2.5 py-1 text-xs md:flex ${
-              aiStatus.model_loaded
-                ? "bg-green-500/10 text-green-700 dark:text-green-300"
-                : aiStatus.ollama_available
-                  ? "bg-muted text-muted-foreground"
-                  : "bg-muted text-muted-foreground/60"
-            }`}
+          <span
+            className={
+              "chip " +
+              (aiStatus.model_loaded ? "ok" : aiStatus.ollama_available ? "muted" : "muted")
+            }
+            title="Local AI status"
           >
-            <Bot className="h-3 w-3" />
-            <span>
-              {aiStatus.model_loaded
-                ? "AI: ready"
-                : aiStatus.ollama_available
-                  ? "AI: idle"
-                  : "AI: \u2014"}
-            </span>
-          </div>
+            AI {aiStatus.model_loaded ? "ready" : aiStatus.ollama_available ? "idle" : "—"}
+          </span>
         )}
-        <Button
-          variant="ghost"
-          size="icon"
+        <span className="divider-v" style={{ height: 18 }} />
+        <button
+          className="btn icon sm ghost"
           onClick={() => setTheme(nextTheme)}
           aria-label={`Switch to ${nextTheme} theme`}
+          title={`Theme: ${theme}`}
+          type="button"
         >
           <ThemeIcon className="h-4 w-4" />
-        </Button>
+        </button>
       </div>
     </header>
   );

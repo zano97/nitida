@@ -273,6 +273,15 @@ class ProfileCutPlotRequest(BaseModel):
     x_label: Optional[str] = None
     y_label: Optional[str] = None
 
+    # --- Region of interest / noise exclusion ----------------------------
+    # Restrict the mean (mean_x / mean_y) to a rectangular sub-region of the
+    # map and/or clip outlier values. All fields are optional: leaving them
+    # None preserves today's behaviour (average the full map).
+    x_range: Optional[List[float]] = None       # [x_min, x_max] in μm
+    y_range: Optional[List[float]] = None       # [y_min, y_max] in μm
+    value_min: Optional[float] = None           # drop pixels below this value
+    value_max: Optional[float] = None           # drop pixels above this value
+
 
 class FittedSpectrumRequest(BaseModel):
     x: float

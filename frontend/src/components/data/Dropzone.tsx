@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useDropzone, type FileRejection } from "react-dropzone";
-import { UploadCloud, FileWarning } from "lucide-react";
+import { UploadCloud } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export type DropzoneState = "idle" | "uploading" | "disabled";
@@ -74,7 +74,7 @@ export function Dropzone({
     [onFileAccepted, onFileRejected],
   );
 
-  const { getRootProps, getInputProps, isDragActive, isDragReject, isFocused } = useDropzone({
+  const { getRootProps, getInputProps, isDragActive, isFocused } = useDropzone({
     onDrop,
     multiple: false,
     maxFiles: 1,
@@ -82,78 +82,79 @@ export function Dropzone({
     validator,
     // Don't pass `accept` to react-dropzone's native filter — our validator
     // handles extension matching without relying on MIME types.
+    // `isDragReject` is intentionally not used here: browsers don't expose the
+    // filename during drag-over (only the MIME type), so the validator can't
+    // confirm extension at that stage. We rely on `onDrop` to reject instead,
+    // which surfaces a toast/error via `onFileRejected`.
   });
 
   return (
     <div
       {...getRootProps({
         className: cn(
-          "group relative flex min-h-[220px] cursor-pointer select-none flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-all duration-200 motion-safe:animate-in motion-safe:fade-in",
-          // Base palette
-          !isDragActive && !isDragReject && "border-primary/30 bg-gradient-to-b from-primary/5 to-primary/10 hover:border-primary/60 hover:from-primary/10 hover:to-primary/15 hover:shadow-sm",
-          // Drag accept
-          isDragActive && !isDragReject && "border-primary bg-primary/15 scale-[1.01] shadow-md",
-          // Drag reject
-          isDragReject && "border-destructive bg-destructive/10",
-          // Focus-visible ring for keyboard users
-          isFocused && "ring-2 ring-primary/50 ring-offset-2 ring-offset-background",
-          // Disabled
+          "group relative flex cursor-pointer select-none flex-col items-center justify-center overflow-hidden text-center transition-all duration-200",
           disabled && "pointer-events-none opacity-60",
           className,
         ),
+        style: {
+          padding: "28px 24px",
+          borderRadius: "var(--radius-lg)",
+          border: `1.5px dashed ${isDragActive ? "var(--accent)" : "var(--line-strong)"}`,
+          background: isDragActive
+            ? "color-mix(in oklch, var(--accent) 10%, var(--bg-sunken))"
+            : "var(--bg-sunken)",
+          transition: "all 180ms var(--ease)",
+        },
         "aria-label": "Upload a Raman data file",
       })}
     >
       <input {...getInputProps()} data-testid="dropzone-input" />
 
-      {/* Decorative gradient ring that pulses gently while idle */}
+      {/* Powder aurora — signature brand texture behind the drop surface */}
       <div
         aria-hidden
-        className={cn(
-          "pointer-events-none absolute inset-0 rounded-2xl opacity-0 transition-opacity duration-300",
-          !isDragActive && !disabled && "group-hover:opacity-100",
-        )}
         style={{
-          background:
-            "radial-gradient(600px circle at var(--x, 50%) var(--y, 50%), hsl(var(--primary) / 0.08), transparent 40%)",
+          position: "absolute",
+          inset: 0,
+          background: "var(--aurora)",
+          opacity: isDragActive ? 0.55 : 0.35,
+          filter: "blur(30px)",
+          pointerEvents: "none",
+          transition: "opacity 200ms var(--ease)",
         }}
       />
+      <div
+        aria-hidden
+        className="grid-bg-fine"
+        style={{ position: "absolute", inset: 0, opacity: 0.35, pointerEvents: "none" }}
+      />
 
-      {isDragReject ? (
-        <>
-          <FileWarning className="mb-3 h-10 w-10 text-destructive" />
-          <p className="text-base font-semibold text-destructive">Unsupported file type</p>
-          <p className="mt-1 text-xs text-destructive/80">
-            Only {accept.join(", ")} files are accepted
-          </p>
-        </>
-      ) : (
-        <>
-          <div
-            className={cn(
-              "mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-primary/10 transition-all duration-200",
-              isDragActive ? "scale-110 bg-primary/20" : "group-hover:scale-105 motion-safe:animate-[pulse_3s_ease-in-out_infinite]",
-            )}
-          >
-            <UploadCloud
-              className={cn(
-                "h-7 w-7 text-primary transition-transform duration-200",
-                isDragActive && "scale-110",
-              )}
-              strokeWidth={1.8}
-            />
-          </div>
-          <p className="text-base font-semibold tracking-tight">
-            {isDragActive ? "Drop the file here" : "Drag & drop your file here"}
-          </p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            or <span className="font-medium text-primary underline-offset-4 group-hover:underline">click to browse</span> your computer
-          </p>
-          <p className="mt-4 text-xs text-muted-foreground/80">
-            Supports {accept.join(" · ")} · any file size
-          </p>
-        </>
-      )}
+      <div style={{ position: "relative" }}>
+        <div
+          className={cn("inline-flex items-center justify-center transition-transform duration-200", isDragActive && "scale-110")}
+          style={{
+            width: 52,
+            height: 52,
+            borderRadius: 12,
+            background: "var(--bg-elev)",
+            border: "1px solid var(--line)",
+            color: "var(--accent-ink)",
+            marginBottom: 14,
+            boxShadow: "var(--shadow-sm)",
+          }}
+        >
+          <UploadCloud className="h-5 w-5" strokeWidth={1.6} />
+        </div>
+        <p style={{ fontSize: 15, fontWeight: 500, letterSpacing: "-0.005em", color: "var(--ink)", margin: 0 }}>
+          {isDragActive ? "Drop the file here" : "Drop Raman data here"}
+        </p>
+        <p className="mono mt-2" style={{ fontSize: 11, color: "var(--ink-muted)", letterSpacing: "0.08em", textTransform: "uppercase", margin: "6px 0 0" }}>
+          or click to browse · max 2 GB
+        </p>
+        <p className="mono mt-2" style={{ fontSize: 10, color: "var(--ink-dim)", letterSpacing: "0.08em", textTransform: "uppercase", margin: "6px 0 0" }}>
+          {accept.join(" · ")}
+        </p>
+      </div>
     </div>
   );
 }

@@ -116,7 +116,9 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
     buildMut.mutate(body);
   };
 
-  // Reference spectrum figure with overlays for custom bins / keypoints / pending
+  // Reference spectrum figure with overlays for custom bins / keypoints / pending.
+  // Colors use Spectra tokens so the chart stays in sync with light/dark mode
+  // and the rest of the app.
   const refFigure = useMemo(() => {
     if (!refSpec) return null;
     const fig: any = {
@@ -127,17 +129,19 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
           mode: "lines",
           type: "scattergl",
           name: refSpec.kind,
-          line: { color: "#2563eb", width: 1.5 },
+          line: { color: "oklch(0.72 0.11 185)", width: 1.4 },
+          hoverinfo: "x+y",
         },
       ],
       layout: {
         title: "",
         xaxis: { title: "Raman shift (cm⁻¹)" },
         yaxis: { title: "Intensity (preprocessed)" },
-        margin: { t: 10, b: 40, l: 50, r: 10 },
+        margin: { t: 12, b: 44, l: 56, r: 16 },
         shapes: [] as any[],
       },
     };
+    // Custom bins — rendered as accent-tinted rectangles.
     for (const b of feature.bands.custom) {
       fig.layout.shapes.push({
         type: "rect",
@@ -147,10 +151,11 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
         x1: b.max,
         y0: 0,
         y1: 1,
-        fillcolor: "rgba(59,130,246,0.18)",
-        line: { color: "rgba(59,130,246,0.6)", width: 1 },
+        fillcolor: "oklch(0.78 0.16 25 / 0.16)",
+        line: { color: "oklch(0.78 0.16 25 / 0.6)", width: 1 },
       });
     }
+    // Keypoints — thin amber dotted lines.
     for (const kp of feature.bands.keypoints) {
       fig.layout.shapes.push({
         type: "line",
@@ -160,9 +165,10 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
         x1: kp.shift,
         y0: 0,
         y1: 1,
-        line: { color: "rgba(234,88,12,0.8)", width: 1.5, dash: "dot" },
+        line: { color: "oklch(0.75 0.12 70 / 0.85)", width: 1.5, dash: "dot" },
       });
     }
+    // First-click marker while drawing — dashed accent.
     if (draw.pendingStart !== null) {
       fig.layout.shapes.push({
         type: "line",
@@ -172,7 +178,7 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
         x1: draw.pendingStart,
         y0: 0,
         y1: 1,
-        line: { color: "rgba(239,68,68,0.9)", width: 2, dash: "dash" },
+        line: { color: "oklch(0.78 0.16 25)", width: 2, dash: "dash" },
       });
     }
     return fig;

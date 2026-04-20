@@ -1,14 +1,37 @@
-import { Card, CardHeader, CardTitle, CardContent, CardDescription } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import type { PeakShape } from "@/types/api";
 
+type Option = {
+  value: PeakShape;
+  name: React.ReactNode;
+  hint: string;
+};
+
+const OPTIONS: Option[] = [
+  {
+    value: "lorentzian",
+    name: "Lorentzian",
+    hint: "Sharp natural-linewidth profile — standard for most Raman peaks.",
+  },
+  {
+    value: "gaussian",
+    name: "Gaussian",
+    hint: "Faster drop in the wings — good for instrumentally broadened peaks.",
+  },
+  {
+    value: "voigt",
+    name: (
+      <>
+        Pseudo-Voigt <span style={{ color: "var(--ink-muted)", fontWeight: 400 }}>(η·L + (1−η)·G)</span>
+      </>
+    ),
+    hint: "Mix of Lorentzian and Gaussian with a fitted mixing η ∈ [0,1].",
+  },
+];
+
 /**
- * Compact card for picking the peak lineshape used by the fit.
- *
- * The same component is rendered on FitPage and MapPage — both pages read from
- * (and write to) the same `appStore.peakShape`, so changing it in one place
- * updates the other automatically.
+ * Peak-lineshape picker rendered as Spectra radio-cards, matching the
+ * Background Method panel. Same component is used on FitPage and MapPage so
+ * changing it in one place propagates automatically via `appStore.peakShape`.
  */
 export function PeakShapeCard({
   value,
@@ -18,71 +41,67 @@ export function PeakShapeCard({
   onChange: (s: PeakShape) => void;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Peak shape</CardTitle>
-        <CardDescription>Lineshape used by both single-fit and map fit.</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <RadioGroup
-          value={value}
-          onValueChange={(v) => onChange(v as PeakShape)}
-          className="space-y-2"
-        >
-          <ShapeOption
-            id="ps-lor"
-            value="lorentzian"
-            current={value}
-            label="Lorentzian"
-            hint="Sharp natural-linewidth profile — standard for most Raman peaks."
-          />
-          <ShapeOption
-            id="ps-gau"
-            value="gaussian"
-            current={value}
-            label="Gaussian"
-            hint="Faster drop in the wings — good for instrumentally broadened peaks."
-          />
-          <ShapeOption
-            id="ps-voi"
-            value="voigt"
-            current={value}
-            label={<>Pseudo-Voigt <span className="text-xs text-muted-foreground">(η·L + (1−η)·G)</span></>}
-            hint="Mix of Lorentzian and Gaussian with a fitted mixing η ∈ [0,1]."
-          />
-        </RadioGroup>
-      </CardContent>
-    </Card>
-  );
-}
-
-function ShapeOption({
-  id,
-  value,
-  current,
-  label,
-  hint,
-}: {
-  id: string;
-  value: PeakShape;
-  current: PeakShape;
-  label: React.ReactNode;
-  hint: string;
-}) {
-  const selected = current === value;
-  return (
-    <label
-      htmlFor={id}
-      className={
-        "flex cursor-pointer items-start gap-2 rounded-md border px-2.5 py-2 transition-colors " +
-        (selected ? "border-primary bg-primary/5" : "border-input hover:bg-accent")
-      }
-    >
-      <RadioGroupItem value={value} id={id} className="mt-0.5" />
-      <div className="flex-1">
-        <Label htmlFor={id} className="font-normal cursor-pointer">{label}</Label>
-        <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
+    <section className="panel">
+      <header>
+        <h3>Peak shape</h3>
+        <span className="panel-sub">Lineshape</span>
+      </header>
+      <div className="panel-body space-y-2">
+        <p className="mono" style={{ fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.04em", marginTop: -2, marginBottom: 6 }}>
+          Used by both single-fit and map fit.
+        </p>
+        {OPTIONS.map((opt) => {
+          const active = value === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => onChange(opt.value)}
+              className="w-full text-left cursor-pointer transition-all"
+              style={{
+                padding: "10px 12px",
+                borderRadius: "var(--radius-sm)",
+                border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`,
+                background: active ? "color-mix(in oklch, var(--accent) 10%, var(--panel-bg))" : "var(--panel-bg)",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 10,
+              }}
+            >
+              <span
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: "50%",
+                  border: `2px solid ${active ? "var(--accent)" : "var(--line-strong)"}`,
+                  position: "relative",
+                  flexShrink: 0,
+                  marginTop: 2,
+                }}
+              >
+                {active && (
+                  <span
+                    style={{
+                      position: "absolute",
+                      inset: 2,
+                      background: "var(--accent)",
+                      borderRadius: "50%",
+                    }}
+                  />
+                )}
+              </span>
+              <span className="flex-1">
+                <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: "var(--ink)" }}>
+                  {opt.name}
+                </span>
+                <span style={{ display: "block", fontSize: 11, color: "var(--ink-muted)", lineHeight: 1.5, marginTop: 2 }}>
+                  {opt.hint}
+                </span>
+              </span>
+            </button>
+          );
+        })}
       </div>
-    </label>
+    </section>
   );
 }

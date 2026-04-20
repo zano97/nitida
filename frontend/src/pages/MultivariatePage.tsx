@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Sigma, ArrowRight, AlertTriangle } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PageHead } from "@/components/ui/PageHead";
 import { Section } from "@/components/common/Section";
 import { EmptyState } from "@/components/common/EmptyState";
 
@@ -42,10 +43,21 @@ export function MultivariatePage() {
     staleTime: 60_000,
   });
 
-  // Invalidate runtime state when the upstream preprocess signature changes.
+  // Invalidate runtime state ONLY when the upstream preprocess signature
+  // actually changes (i.e. user re-applied background / crop etc.).
+  // We skip the first render so state persists across page navigations
+  // within the same session.
   const mvaVersion = (info as any)?.mva_version ?? 0;
+  const lastSeenVersion = useRef<number | null>(null);
   useEffect(() => {
-    clearRuntime();
+    if (lastSeenVersion.current === null) {
+      lastSeenVersion.current = mvaVersion;
+      return;
+    }
+    if (lastSeenVersion.current !== mvaVersion) {
+      lastSeenVersion.current = mvaVersion;
+      clearRuntime();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mvaVersion]);
 
@@ -105,10 +117,12 @@ export function MultivariatePage() {
   }
 
   return (
-    <Section
-      title="Multivariate analysis"
-      description="Build a feature matrix, apply preprocessing, and run decompositions / clustering / correlation / PLS-DA on your spectra."
-    >
+    <div className="space-y-6">
+      <PageHead
+        eyebrow="Tool"
+        title="Multivariate analysis"
+        desc="Build a feature matrix, apply preprocessing, and run decompositions, clustering, correlation or PLS-DA on your spectra."
+      />
       {/* Scope banner */}
       <Card>
         <CardContent className="py-3">
@@ -142,6 +156,6 @@ export function MultivariatePage() {
         <TabsContent value="correlation"><CorrelationPanel /></TabsContent>
         <TabsContent value="supervised"><SupervisedPanel /></TabsContent>
       </Tabs>
-    </Section>
+    </div>
   );
 }

@@ -163,6 +163,12 @@ interface AppState {
   publicationLabels: { title: string; xLabel: string; yLabel: string };
   publicationFonts: FontSizes;
   publicationColors: { data: string; fit: string };
+  /** Per-peak colors. Index maps to peak number; extra slots are ignored. */
+  peakColors: string[];
+  /** Opacity of the translucent area under each peak, 0..1.
+   *  Plotly.js has no native vertical gradient for scatter fills, so
+   *  instead of faking one we let the user dial the intensity directly. */
+  peakFillOpacity: number;
 
   // Heatmap
   heatmapParameter: string | null;
@@ -225,6 +231,10 @@ interface AppState {
   setPublicationLabels: (l: Partial<AppState["publicationLabels"]>) => void;
   setPublicationFonts: (f: Partial<FontSizes>) => void;
   setPublicationColors: (c: Partial<AppState["publicationColors"]>) => void;
+  setPeakColor: (index: number, color: string) => void;
+  setPeakColors: (colors: string[]) => void;
+  setPeakFillOpacity: (opacity: number) => void;
+  applyPeakPalette: (palette: string[]) => void;
   setHeatmapParameter: (p: string | null) => void;
   setHeatmapColorscale: (c: string) => void;
   setHeatmapLabels: (l: Partial<AppState["heatmapLabels"]>) => void;
@@ -337,6 +347,8 @@ const INITIAL: AppStateData = {
   publicationLabels: { title: "", xLabel: "Raman shift (cm^-1)", yLabel: "Intensity (a.u.)" },
   publicationFonts: { ...DEFAULT_FONTS },
   publicationColors: { data: "#1f77b4", fit: "#d62728" },
+  peakColors: [],              // empty = use palette / Plotly default
+  peakFillOpacity: 0.22,       // default matches the old "solid" fill
   heatmapParameter: null,
   heatmapColorscale: "Viridis",
   heatmapLabels: { title: "", xLabel: "X Position (μm)", yLabel: "Y Position (μm)", colorbarLabel: "" },
@@ -476,6 +488,17 @@ export const useAppStore = create<AppState>()(
         set((s) => ({ publicationFonts: { ...s.publicationFonts, ...f } })),
       setPublicationColors: (c) =>
         set((s) => ({ publicationColors: { ...s.publicationColors, ...c } })),
+      setPeakColor: (index, color) =>
+        set((s) => {
+          const next = [...s.peakColors];
+          while (next.length <= index) next.push("");
+          next[index] = color;
+          return { peakColors: next };
+        }),
+      setPeakColors: (colors) => set({ peakColors: colors }),
+      setPeakFillOpacity: (opacity) =>
+        set({ peakFillOpacity: Math.max(0, Math.min(1, opacity)) }),
+      applyPeakPalette: (palette) => set({ peakColors: [...palette] }),
       setHeatmapParameter: (heatmapParameter) => set({ heatmapParameter }),
       setHeatmapColorscale: (heatmapColorscale) => set({ heatmapColorscale }),
       setHeatmapLabels: (l) =>
@@ -518,6 +541,8 @@ export const useAppStore = create<AppState>()(
           heatmapFonts: s.heatmapFonts,
           surfaceFonts: s.surfaceFonts,
           publicationColors: s.publicationColors,
+          peakColors: s.peakColors,
+          peakFillOpacity: s.peakFillOpacity,
         })),
 
       // ---------------- Multivariate setters ----------------

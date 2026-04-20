@@ -1,25 +1,44 @@
+import { useState, useEffect } from "react";
 import { Outlet } from "react-router-dom";
 import { Header } from "./Header";
 import { Sidebar } from "./Sidebar";
 import { StepProgress } from "./StepProgress";
+import { SplashPage } from "./SplashPage";
 import { LoadingOverlay } from "@/components/common/LoadingOverlay";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { useUiStore } from "@/store/uiStore";
+import { cn } from "@/lib/utils";
+
+const SPLASH_FLAG = "spectra_splash_shown";
 
 export function AppShell() {
+  const collapsed = useUiStore((s) => s.sidebarCollapsed);
+  const [splashDone, setSplashDone] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return sessionStorage.getItem(SPLASH_FLAG) === "1";
+  });
+
+  useEffect(() => {
+    if (splashDone) sessionStorage.setItem(SPLASH_FLAG, "1");
+  }, [splashDone]);
+
+  if (!splashDone) {
+    return <SplashPage onEnter={() => setSplashDone(true)} />;
+  }
+
   return (
-    <div className="relative min-h-screen bg-background text-foreground">
+    <div className={cn("app-shell", collapsed && "compact")}>
       <Header />
-      <div className="flex">
-        <Sidebar />
-        <main className="flex-1 px-4 py-6 lg:px-8 lg:py-8 max-w-[1500px] mx-auto w-full">
-          <div className="mb-6">
-            <StepProgress />
-          </div>
+      <Sidebar />
+      <main className="app-main">
+        <StepProgress />
+        <div className="page fade-in-brand">
+          <div className="page-aurora" />
           <ErrorBoundary>
             <Outlet />
           </ErrorBoundary>
-        </main>
-      </div>
+        </div>
+      </main>
       <LoadingOverlay />
     </div>
   );

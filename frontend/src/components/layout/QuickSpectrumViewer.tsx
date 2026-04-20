@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, MapPin, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -63,10 +64,10 @@ export function QuickSpectrumViewer() {
 
   return (
     <div className="space-y-2">
-      <h4 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+      <div className="eyebrow flex items-center gap-1.5">
         <MapPin className="h-3 w-3" />
         Quick viewer
-      </h4>
+      </div>
 
       {dataMode === "collection" ? (
         <div>
@@ -118,30 +119,47 @@ export function QuickSpectrumViewer() {
         </Button>
       </div>
 
-      {/* Floating popover — escapes sidebar, appears to the right */}
-      {expanded && previewPlot && (
+      {/* Floating popover — rendered via portal so it escapes the sidebar's
+          stacking context and sits above every page element. */}
+      {expanded && previewPlot && createPortal(
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setExpanded(false)} />
           <div
-            className="fixed z-50 w-[420px] rounded-xl border bg-background shadow-2xl animate-zoom-in"
+            onClick={() => setExpanded(false)}
             style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 9998,
+              background: "transparent",
+            }}
+          />
+          <div
+            className="panel slide-up"
+            style={{
+              position: "fixed",
+              zIndex: 9999,
+              width: 440,
               bottom: 16,
               left: (anchorRef.current?.getBoundingClientRect().right ?? 270) + 8,
+              boxShadow: "var(--shadow-lg)",
             }}
           >
-            <div className="flex items-center justify-between px-3 py-2 border-b">
-              <span className="text-sm font-medium">
-                {popoverLabel}
-              </span>
-              <button onClick={() => setExpanded(false)} className="rounded-md p-1 hover:bg-muted transition-colors">
-                <X className="h-4 w-4" />
+            <header>
+              <h3>{popoverLabel}</h3>
+              <button
+                onClick={() => setExpanded(false)}
+                className="btn icon xs ghost ml-auto"
+                aria-label="Close quick viewer"
+                type="button"
+              >
+                <X className="h-3 w-3" />
               </button>
-            </div>
-            <div className="p-2">
+            </header>
+            <div className="panel-body" style={{ padding: 10 }}>
               <PlotlyChart figure={previewPlot} height={250} />
             </div>
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </div>
   );

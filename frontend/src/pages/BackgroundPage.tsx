@@ -8,7 +8,8 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Section } from "@/components/common/Section";
+import { PageHead } from "@/components/ui/PageHead";
+import { cn } from "@/lib/utils";
 import { SliderWithValue } from "@/components/common/SliderWithValue";
 import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
@@ -130,27 +131,42 @@ export function BackgroundPage() {
 
   return (
     <div className="space-y-6">
-      <Section
+      <PageHead
+        eyebrow="Step 02"
         title="Background subtraction"
-        description="Choose a method, tune its parameters, and preview the effect live. Excluded regions are skipped when fitting the baseline."
+        desc="Choose a method, tune its parameters, and preview the effect live. Excluded regions are skipped when fitting the baseline."
         actions={
-          <div className="flex gap-2">
+          <>
             {backgroundApplied && (
-              <div className="flex items-center gap-1.5 rounded-md border border-green-400 bg-green-100 dark:bg-green-900/30 px-3 py-1.5 text-xs font-semibold text-green-700 dark:text-green-300">
-                <CheckCircle className="h-3.5 w-3.5" /> Background subtracted
-              </div>
+              <span className="chip ok">
+                <CheckCircle className="h-3 w-3" /> Applied
+              </span>
+            )}
+            {params.method !== "None" && (
+              <Button
+                size="sm"
+                variant={drawMode ? "accent" : "outline"}
+                onClick={() => { setDrawMode(!drawMode); draw.reset(); }}
+                title="Click this, then click twice on the chart to mark an excluded region"
+                className={!drawMode && !backgroundApplied && excluded.length === 0 ? "guide-glow" : ""}
+              >
+                {drawMode ? (
+                  <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel</>
+                ) : (
+                  <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Draw exclusion</>
+                )}
+              </Button>
             )}
             <Button variant="outline" size="sm" onClick={resetBg}>
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" /> Reset
             </Button>
             <Button
+              variant="accent"
+              size="sm"
               onClick={() => applyMut.mutate()}
               disabled={applyMut.isPending}
               className={
-                backgroundApplied
-                  ? ""
-                  : "bg-green-600 hover:bg-green-700 text-white" +
-                    (params.method !== "None" && excluded.length > 0 ? " guide-glow" : "")
+                !backgroundApplied && params.method !== "None" && excluded.length > 0 ? "guide-glow" : ""
               }
             >
               {applyMut.isPending ? (
@@ -159,9 +175,9 @@ export function BackgroundPage() {
                 <><CheckCircle className="mr-1.5 h-4 w-4" /> Apply subtraction</>
               )}
             </Button>
-          </div>
+          </>
         }
-      >
+      />
         <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
           <div className="space-y-4">
             {/* Cosmic ray removal */}
@@ -184,24 +200,77 @@ export function BackgroundPage() {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Method</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <Select value={params.method} onValueChange={(v) => setParams({ method: v as BackgroundMethod })}>
-                  <SelectTrigger className={params.method === "None" && !backgroundApplied ? "guide-glow" : ""}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(Object.keys(METHOD_LABELS) as BackgroundMethod[]).map((m) => (
-                      <SelectItem key={m} value={m}>
-                        {METHOD_LABELS[m]}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
+            <section className="panel">
+              <header>
+                <h3>Method</h3>
+                <span className="panel-sub">Choose one</span>
+              </header>
+              <div className="panel-body space-y-3">
+                {(() => {
+                  const METHOD_HINTS: Record<BackgroundMethod, { name: string; hint: string }> = {
+                    None:         { name: "None",         hint: "no subtraction" },
+                    polynomial:   { name: "Polynomial",   hint: "smooth baselines" },
+                    arPLS:        { name: "arPLS",        hint: "fluorescence" },
+                    rolling_ball: { name: "Rolling Ball", hint: "broad curves" },
+                    rubberband:   { name: "Rubberband",   hint: "convex hull" },
+                    SNIP:         { name: "SNIP",         hint: "multi-component" },
+                  };
+                  return (Object.keys(METHOD_HINTS) as BackgroundMethod[]).map((m) => {
+                    const active = params.method === m;
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setParams({ method: m })}
+                        className={cn("w-full flex items-center gap-3 text-left cursor-pointer transition-all", !active && params.method === "None" && m !== "None" && !backgroundApplied && "hover:border-accent-ink")}
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "var(--radius-sm)",
+                          border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`,
+                          background: active ? "color-mix(in oklch, var(--accent) 10%, var(--panel-bg))" : "var(--panel-bg)",
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: "50%",
+                            border: `2px solid ${active ? "var(--accent)" : "var(--line-strong)"}`,
+                            position: "relative",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {active && (
+                            <span
+                              style={{
+                                position: "absolute",
+                                inset: 2,
+                                background: "var(--accent)",
+                                borderRadius: "50%",
+                              }}
+                            />
+                          )}
+                        </span>
+                        <span className="flex-1">
+                          <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: "var(--ink)" }}>
+                            {METHOD_HINTS[m].name}
+                          </span>
+                          <span className="mono" style={{ display: "block", fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.04em" }}>
+                            {METHOD_HINTS[m].hint}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            </section>
+            <section className="panel">
+              <header>
+                <h3>Parameters</h3>
+                <span className="panel-sub">{params.method.toUpperCase()}</span>
+              </header>
+              <div className="panel-body space-y-4">
                 {params.method === "polynomial" && (
                   <SliderWithValue
                     label="Polynomial degree"
@@ -311,8 +380,8 @@ export function BackgroundPage() {
                     <Label htmlFor="non-neg">Force non-negative result</Label>
                   </div>
                 )}
-              </CardContent>
-            </Card>
+              </div>
+            </section>
 
             {params.method !== "None" && (
               <Card>
@@ -323,34 +392,14 @@ export function BackgroundPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  {/* Draw exclusion button — primary action, with tooltip */}
-                  <div className="group relative">
-                    <Button
-                      size="sm"
-                      variant={drawMode ? "default" : "outline"}
-                      onClick={() => { setDrawMode(!drawMode); draw.reset(); }}
-                      className={
-                        "w-full " +
-                        (drawMode
-                          ? "bg-red-600 hover:bg-red-700 text-white"
-                          : (!backgroundApplied && excluded.length === 0
-                              ? "guide-glow"
-                              : ""))
-                      }
-                    >
-                      {drawMode
-                        ? <><X className="mr-1.5 h-3.5 w-3.5" /> Cancel drawing</>
-                        : <><MousePointer2 className="mr-1.5 h-3.5 w-3.5" /> Draw exclusion on chart</>}
-                    </Button>
-                    {/* Hover tooltip */}
-                    {!drawMode && (
-                      <div className="pointer-events-none absolute left-0 right-0 -bottom-12 z-10 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                        <div className="rounded-md bg-popover border border-border shadow-md px-3 py-1.5 text-xs text-muted-foreground">
-                          Click this button, then click twice on the chart to mark the start and end of a region to exclude from baseline fitting.
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  {/* Hint — drawMode is triggered from the PageHead action */}
+                  {drawMode && (
+                    <p className="mono" style={{ fontSize: 11, color: "var(--accent-ink)", letterSpacing: "0.04em" }}>
+                      {draw.pendingStart === null
+                        ? "Click on the chart to set the START of the excluded region"
+                        : `Start ${draw.pendingStart.toFixed(0)} cm⁻¹ — now click to set the END`}
+                    </p>
+                  )}
 
                   {/* Manual numeric input */}
                   <div className="grid grid-cols-2 gap-2">
@@ -470,7 +519,6 @@ export function BackgroundPage() {
         </div>
 
         {/* NextStepPopup handles the "Next: Fit" hint globally */}
-      </Section>
     </div>
   );
 }

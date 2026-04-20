@@ -808,21 +808,48 @@ async def profile_cut_plot(request: Request, body: ProfileCutPlotRequest):
             axis_coord = x_samples
             axis_label = "X Position (μm)"
 
-    elif mode == "mean_x":
-        # Profile as a function of Y: for each Y, average across all X.
-        # axis=1 in the pivot collapses the X (columns) dimension.
-        with np.errstate(all="ignore"):
-            values = np.nanmean(z_sorted, axis=1)
-        axis_coord = y_vals_s
-        axis_label = "Y Position (μm)"
+    elif mode in ("mean_x", "mean_y"):
+        # Build a mask of pixels to include in the mean. Start with all-True
+        # and progressively exclude anything that falls outside the optional
+        # ROI / value thresholds. This lets the user trim noisy borders or
+        # outlier hot-spots without touching the underlying map data.
+        mask = np.ones_like(z_sorted, dtype=bool)
 
-    elif mode == "mean_y":
-        # Profile as a function of X: for each X, average across all Y.
-        # axis=0 collapses the Y (index) dimension.
+        if body.x_range is not None and len(body.x_range) == 2:
+            xlo, xhi = float(body.x_range[0]), float(body.x_range[1])
+            if xlo > xhi:
+                xlo, xhi = xhi, xlo
+            x_keep = (x_vals_s >= xlo) & (x_vals_s <= xhi)
+            mask &= x_keep[np.newaxis, :]
+
+        if body.y_range is not None and len(body.y_range) == 2:
+            ylo, yhi = float(body.y_range[0]), float(body.y_range[1])
+            if ylo > yhi:
+                ylo, yhi = yhi, ylo
+            y_keep = (y_vals_s >= ylo) & (y_vals_s <= yhi)
+            mask &= y_keep[:, np.newaxis]
+
+        if body.value_min is not None:
+            mask &= ~(z_sorted < float(body.value_min))
+        if body.value_max is not None:
+            mask &= ~(z_sorted > float(body.value_max))
+
+        # NaNs are always excluded (nanmean already ignores them, but an
+        # explicit mask makes the axis-length short-circuit below correct).
+        mask &= ~np.isnan(z_sorted)
+
+        z_masked = np.where(mask, z_sorted, np.nan)
+
         with np.errstate(all="ignore"):
-            values = np.nanmean(z_sorted, axis=0)
-        axis_coord = x_vals_s
-        axis_label = "X Position (μm)"
+            if mode == "mean_x":
+                # Profile as a function of Y: for each Y, average across X.
+                values = np.nanmean(z_masked, axis=1)
+                axis_coord = y_vals_s
+                axis_label = "Y Position (μm)"
+            else:  # mean_y
+                values = np.nanmean(z_masked, axis=0)
+                axis_coord = x_vals_s
+                axis_label = "X Position (μm)"
 
     elif body.points and len(body.points) >= 2:
         # Legacy path-through-points mode (kept for backward compatibility).

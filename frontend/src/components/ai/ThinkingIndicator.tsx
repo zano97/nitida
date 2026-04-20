@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Bot } from "lucide-react";
+import { Logo } from "@/components/brand/Logo";
 
 interface ThinkingIndicatorProps {
   /** Optional status text (e.g. from current tool execution) */
@@ -37,10 +37,26 @@ export function ThinkingIndicator({ status }: ThinkingIndicatorProps) {
 
   return (
     <div className="flex gap-2">
-      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10">
-        <Bot className="h-3.5 w-3.5 text-primary animate-pulse" />
+      <div
+        className="shrink-0 flex items-center justify-center"
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: "50%",
+          background: "var(--bg-elev)",
+          border: "1px solid var(--line)",
+        }}
+      >
+        <Logo variant="d" size={16} withWordmark={false} />
       </div>
-      <div className="rounded-2xl rounded-tl-sm bg-muted/50 px-4 py-2.5">
+      <div
+        style={{
+          borderRadius: 14,
+          borderTopLeftRadius: 4,
+          background: "var(--bg-sunken)",
+          padding: "8px 14px",
+        }}
+      >
         <div className="flex items-center gap-2 text-sm">
           <span className="relative inline-block text-muted-foreground">
             <span
