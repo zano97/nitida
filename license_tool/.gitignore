@@ -1,0 +1,8 @@
+keys/
+customers.json
+out/
+*.lic
+__pycache__/
+*.pyc
+.venv/
+venv/

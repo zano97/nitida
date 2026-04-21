@@ -1,21 +1,149 @@
-MIT License
+SPECTRA — END USER LICENSE AGREEMENT (EULA)
+Version 1.0 — April 2026
 
-Copyright (c) 2025 Michele Zanotti
+Copyright © 2026 Michele Zanotti. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+IMPORTANT — READ CAREFULLY BEFORE INSTALLING OR USING THIS SOFTWARE.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This End User License Agreement ("Agreement") is a legal contract between you
+("Licensee" or "you") and Michele Zanotti ("Licensor", "we"). By installing,
+activating, or using Spectra (the "Software"), you accept and agree to be
+bound by the terms of this Agreement. If you do not agree, do not install,
+activate, or use the Software, and delete all copies in your possession.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+
+1. GRANT OF LICENSE
+
+Subject to full payment of the applicable license fee and continued
+compliance with this Agreement, the Licensor grants you a personal,
+non-exclusive, non-transferable, non-sublicensable, revocable license to
+install and use the Software on the number of workstations specified in your
+license file ("Licensed Machines"), for the period specified therein
+("License Term"), solely for your internal research or professional use.
+
+The license is node-locked: each activation binds the Software to a specific
+machine fingerprint. The license file is not transferable between machines
+without a new activation issued by the Licensor.
+
+
+2. PERMITTED USES
+
+You may:
+  (a) install and use the Software on the Licensed Machines;
+  (b) create analyses, figures, and derived data using the Software; all
+      such outputs are fully owned by you with no obligations toward the
+      Licensor;
+  (c) make reasonable backup copies of the Software installer for your own
+      archival purposes.
+
+
+3. RESTRICTIONS
+
+You shall NOT, and shall not permit any third party to:
+  (a) copy, redistribute, sublicense, rent, lease, lend, sell, or otherwise
+      transfer the Software or your license file;
+  (b) reverse engineer, decompile, disassemble, or attempt to derive the
+      source code of the Software, except to the extent such restriction is
+      prohibited by applicable mandatory law;
+  (c) remove, disable, circumvent, tamper with, or attempt to bypass any
+      licensing, activation, copy protection, or integrity mechanism in the
+      Software;
+  (d) use the Software to develop a competing product, or incorporate any
+      part of the Software into another product;
+  (e) use the Software in a manner that violates any applicable law or
+      regulation, including data protection and export control laws;
+  (f) publish benchmark results or comparative analyses of the Software
+      without prior written consent from the Licensor.
+
+
+4. INTELLECTUAL PROPERTY
+
+The Software is licensed, not sold. The Licensor retains all right, title,
+and interest in and to the Software, including all intellectual property
+rights therein. This Agreement does not grant you any rights to trademarks,
+service marks, or trade names of the Licensor.
+
+
+5. UPDATES AND SUPPORT
+
+The Licensor may, at its sole discretion, provide updates, patches, or
+upgrades to the Software during your License Term. Such updates are governed
+by this Agreement unless accompanied by a separate agreement. Support, if
+any, is provided on a best-effort basis via the contact email published on
+the product website.
+
+
+6. TERM AND TERMINATION
+
+This Agreement is effective upon activation and continues for the License
+Term specified in your license file. The license automatically terminates
+upon expiry. The Licensor may terminate this Agreement immediately if you
+breach any material term; in such case you must cease all use of the
+Software and delete all copies. Sections 3, 4, 7, 8, 9, 10, and 11 survive
+termination.
+
+
+7. WARRANTY DISCLAIMER
+
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, ACCURACY, AND
+NON-INFRINGEMENT. THE LICENSOR DOES NOT WARRANT THAT THE SOFTWARE WILL BE
+ERROR-FREE OR THAT THE RESULTS OBTAINED WILL BE SUITABLE FOR ANY PARTICULAR
+SCIENTIFIC OR REGULATORY PURPOSE. YOU ARE SOLELY RESPONSIBLE FOR VALIDATING
+RESULTS BEFORE RELYING ON THEM.
+
+
+8. LIMITATION OF LIABILITY
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE
+LICENSOR BE LIABLE FOR ANY INDIRECT, INCIDENTAL, CONSEQUENTIAL, SPECIAL,
+EXEMPLARY, OR PUNITIVE DAMAGES, OR ANY LOSS OF DATA, PROFITS, OR BUSINESS,
+ARISING OUT OF OR IN CONNECTION WITH THIS AGREEMENT OR THE SOFTWARE, EVEN IF
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGES. THE LICENSOR'S TOTAL AGGREGATE
+LIABILITY UNDER THIS AGREEMENT SHALL NOT EXCEED THE AMOUNT ACTUALLY PAID BY
+YOU FOR THE LICENSE DURING THE TWELVE (12) MONTHS PRECEDING THE EVENT GIVING
+RISE TO THE CLAIM.
+
+Nothing in this Agreement excludes or limits liability that cannot be
+excluded or limited under applicable mandatory law (including liability for
+gross negligence, wilful misconduct, or fraud).
+
+
+9. DATA AND PRIVACY
+
+The Software is designed to operate locally on your machine. Activation
+requires transmitting a hardware fingerprint and the contact details you
+provide (name, email, organization) to the Licensor for the sole purpose of
+issuing your license. No analysis data or Raman spectra leave your machine
+as part of the licensing process.
+
+
+10. GOVERNING LAW AND JURISDICTION
+
+This Agreement is governed by the laws of Italy, without regard to its
+conflict-of-laws rules. Any dispute arising out of or in connection with
+this Agreement shall be submitted to the exclusive jurisdiction of the
+courts of Milan, Italy, unless mandatory consumer protection law grants a
+different forum.
+
+
+11. GENERAL
+
+This Agreement constitutes the entire agreement between the parties
+regarding the Software and supersedes any prior or contemporaneous
+understandings. If any provision is held unenforceable, the remaining
+provisions shall remain in full force and effect. No waiver of any breach
+shall constitute a waiver of any other breach. You may not assign this
+Agreement without the Licensor's prior written consent; the Licensor may
+assign this Agreement to a successor in interest.
+
+
+12. CONTACT
+
+Michele Zanotti
+michele.zanotti@orizon.one
+
+
+BY INSTALLING OR ACTIVATING SPECTRA, YOU ACKNOWLEDGE THAT YOU HAVE READ AND
+UNDERSTOOD THIS AGREEMENT AND AGREE TO BE BOUND BY ITS TERMS.

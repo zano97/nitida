@@ -324,7 +324,7 @@ type AppStateData = Omit<AppState,
 >;
 
 const INITIAL: AppStateData = {
-  dataFormat: "Standard",
+  dataFormat: "Auto",
   materialName: "",
   sampleCoords: null,
   backgroundParams: DEFAULT_BG_PARAMS,

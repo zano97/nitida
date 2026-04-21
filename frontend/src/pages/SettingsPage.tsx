@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PageHead } from "@/components/ui/PageHead";
 import { Panel } from "@/components/ui/Panel";
+import { LicensePanel } from "@/components/licensing/LicensePanel";
 
 import { useAppStore } from "@/store/appStore";
 import {
@@ -276,6 +277,8 @@ export function SettingsPage() {
             </div>
           </Panel>
 
+          <LicensePanel />
+
           <Panel title="About" sub="Build">
             <div
               className="mono"
@@ -285,7 +288,7 @@ export function SettingsPage() {
               <br />
               Local-first Raman analysis suite
               <br />
-              © 2026 · MIT License
+              © 2026 Michele Zanotti · All rights reserved
               <br />
               <span style={{ color: "var(--accent-ink)" }}>michele.zanotti@orizon.one</span>
             </div>

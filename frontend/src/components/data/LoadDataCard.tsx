@@ -1,15 +1,16 @@
 import { useCallback, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import {
   Play,
-  Info,
+  Sparkles,
   ChevronDown,
   ChevronUp,
   FolderTree,
   Loader2,
   RefreshCw,
   Wifi,
+  FileX,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -18,15 +19,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { SliderWithValue } from "@/components/common/SliderWithValue";
 import { NumberInput } from "@/components/common/NumberInput";
-import { cn } from "@/lib/utils";
 
 import { useAppStore } from "@/store/appStore";
-import { uploadFile, loadFromPath } from "@/api/data";
+import { uploadFile, loadFromPath, clearData, getDataInfo } from "@/api/data";
 import { getHealth } from "@/api/system";
-import type { DataFormat } from "@/types/api";
 
 import { Dropzone } from "./Dropzone";
 import { FilePreview } from "./FilePreview";
@@ -45,9 +43,7 @@ const ACCEPTED_EXTENSIONS = [".txt", ".csv", ".dat"];
 export function LoadDataCard() {
   const qc = useQueryClient();
 
-  const dataFormat = useAppStore((s) => s.dataFormat);
-  const setDataFormat = useAppStore((s) => s.setDataFormat);
-  // materialName moved to AI Literature page
+  // Format is auto-detected on the backend; we always send "Auto".
   const resetPipeline = useAppStore((s) => s.resetPipeline);
 
   // Upload state
@@ -68,13 +64,38 @@ export function LoadDataCard() {
   const [pathMode, setPathMode] = useState(false);
   const [filePath, setFilePath] = useState("");
 
+  // Is a dataset already loaded on the backend?
+  const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo });
+  const isLoaded = !!info?.loaded;
+
+  // ---- Clear-session mutation ("Change file") ----
+  const clearMut = useMutation({
+    mutationFn: () => clearData(),
+    onSuccess: () => {
+      resetPipeline();
+      setFile(null);
+      setFilePath("");
+      setPhase("idle");
+      setErrorMessage(undefined);
+      setProgress({ sent: 0, total: 0, startedAt: 0 });
+      qc.refetchQueries({ queryKey: ["data"] });
+      qc.refetchQueries({ queryKey: ["viz"] });
+      toast.success("Session cleared — ready for a new file", { id: "clear-toast" });
+    },
+    onError: (err: unknown) => {
+      const detail =
+        (err as any)?.response?.data?.detail ?? (err as Error)?.message ?? "Unknown error";
+      toast.error(`Failed to clear session: ${detail}`, { id: "clear-toast" });
+    },
+  });
+
   // ---- Upload mutation ----
   const uploadMut = useMutation({
     mutationFn: async () => {
       if (!file) throw new Error("No file selected");
       abortRef.current = new AbortController();
       return uploadFile(file, {
-        data_format: dataFormat,
+        data_format: "Auto",
         max_lines: limitEnabled ? limitK * 1000 : undefined,
         downsample: downsampleEnabled ? downsampleFactor : undefined,
         signal: abortRef.current.signal,
@@ -99,7 +120,8 @@ export function LoadDataCard() {
       resetPipeline();
       qc.refetchQueries({ queryKey: ["data"] });
       qc.refetchQueries({ queryKey: ["viz"] });
-      toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra`, { id: "upload-toast" });
+      const fmt = r.data_format ? ` · detected format: ${r.data_format}` : "";
+      toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra${fmt}`, { id: "upload-toast" });
       // Smooth scroll to the success view once it mounts
       setTimeout(() => {
         document.getElementById("data-loaded-view")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -127,7 +149,7 @@ export function LoadDataCard() {
       if (!trimmed) throw new Error("Please enter a file path first");
       return loadFromPath({
         file_path: trimmed,
-        data_format: dataFormat,
+        data_format: "Auto",
         max_lines: limitEnabled ? limitK * 1000 : undefined,
         downsample: downsampleEnabled ? downsampleFactor : undefined,
       });
@@ -136,7 +158,8 @@ export function LoadDataCard() {
       resetPipeline();
       qc.refetchQueries({ queryKey: ["data"] });
       qc.refetchQueries({ queryKey: ["viz"] });
-      toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra from path`, {
+      const fmt = r.data_format ? ` · detected format: ${r.data_format}` : "";
+      toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra from path${fmt}`, {
         id: "load-path-toast",
       });
     },
@@ -176,10 +199,30 @@ export function LoadDataCard() {
   return (
     <Card className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2">
       <CardHeader>
-        <CardTitle className="text-base">Load a Raman dataset</CardTitle>
-        <CardDescription>
-          Drag &amp; drop a file or click to browse your computer. Any file size is supported.
-        </CardDescription>
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <CardTitle className="text-base">Load a Raman dataset</CardTitle>
+            <CardDescription>
+              Drag &amp; drop a file or click to browse your computer. Any file size is supported.
+            </CardDescription>
+          </div>
+          {isLoaded && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => clearMut.mutate()}
+              disabled={clearMut.isPending}
+              title="Clear the current dataset and all derived results"
+            >
+              {clearMut.isPending ? (
+                <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Clearing…</>
+              ) : (
+                <><FileX className="mr-2 h-4 w-4" /> Change file</>
+              )}
+            </Button>
+          )}
+        </div>
       </CardHeader>
       <CardContent>
         <div className="grid gap-6 lg:grid-cols-5">
@@ -316,59 +359,14 @@ export function LoadDataCard() {
           <div className="space-y-5 lg:col-span-2">
             <div className="space-y-2">
               <Label className="flex items-center gap-2 text-sm font-medium">
-                <Info className="h-3.5 w-3.5" /> Data format
+                <Sparkles className="h-3.5 w-3.5" /> Data format
               </Label>
-              <RadioGroup
-                value={dataFormat}
-                onValueChange={(v) => setDataFormat(v as DataFormat)}
-                className="grid gap-2"
-              >
-                <label
-                  htmlFor="fmt-standard"
-                  className={cn(
-                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50",
-                    dataFormat === "Standard" && "border-primary bg-primary/5",
-                  )}
-                >
-                  <RadioGroupItem value="Standard" id="fmt-standard" className="mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium">Standard</p>
-                    <p className="text-xs text-muted-foreground">
-                      Tab-separated: <span className="font-mono">x, y, Raman_shift, Intensity</span>
-                    </p>
-                  </div>
-                </label>
-                <label
-                  htmlFor="fmt-leuven"
-                  className={cn(
-                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50",
-                    dataFormat === "Leuven" && "border-primary bg-primary/5",
-                  )}
-                >
-                  <RadioGroupItem value="Leuven" id="fmt-leuven" className="mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium">Leuven</p>
-                    <p className="text-xs text-muted-foreground">
-                      Frame headers with position info
-                    </p>
-                  </div>
-                </label>
-                <label
-                  htmlFor="fmt-custom"
-                  className={cn(
-                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50",
-                    dataFormat === "Custom" && "border-primary bg-primary/5",
-                  )}
-                >
-                  <RadioGroupItem value="Custom" id="fmt-custom" className="mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium">Custom (auto-detect)</p>
-                    <p className="text-xs text-muted-foreground">
-                      Single spectrum, indexed spectra, or multi-block collection
-                    </p>
-                  </div>
-                </label>
-              </RadioGroup>
+              <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
+                <p className="text-sm font-medium">Auto-detected</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  The format is identified from the file contents — Standard (<span className="font-mono">x, y, Raman_shift, Intensity</span>), Leuven (frame headers), or a custom single/indexed/multi-block layout.
+                </p>
+              </div>
             </div>
 
             <div className="space-y-3">

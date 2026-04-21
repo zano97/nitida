@@ -3,7 +3,7 @@
 export type BackgroundMethod = "polynomial" | "arPLS" | "rolling_ball" | "rubberband" | "SNIP" | "None";
 export type FitMethod = "lmfit" | "curve_fit";
 export type PeakShape = "lorentzian" | "gaussian" | "voigt";
-export type DataFormat = "Standard" | "Leuven" | "Custom";
+export type DataFormat = "Auto" | "Standard" | "Leuven" | "Custom";
 export type ExportFormat = "csv" | "excel" | "json";
 export type FigureFormat = "png" | "svg" | "html";
 

@@ -17,6 +17,8 @@ export interface UploadResponse {
   message: string;
   num_points: number;
   num_spectra: number;
+  data_format?: DataFormat;
+  data_mode?: string;
 }
 
 export function uploadFile(file: File, options: UploadOptions): Promise<UploadResponse> {
@@ -42,14 +44,15 @@ export interface LoadPathRequest {
 }
 
 export function loadFromPath(body: LoadPathRequest) {
-  return api.post<{ success: boolean; message: string; num_points: number; num_spectra: number }>(
-    "/data/load-path",
-    body,
-  );
+  return api.post<UploadResponse>("/data/load-path", body);
 }
 
 export function getDataInfo() {
   return api.get<DataInfoResponse>("/data/info");
+}
+
+export function clearData() {
+  return api.post<{ success: boolean }>("/data/clear", {});
 }
 
 export function getSpectrum(x: number, y: number) {

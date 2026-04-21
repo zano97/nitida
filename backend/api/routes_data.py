@@ -19,6 +19,7 @@ from models.schemas import (
 )
 from io_utils.file_loader import (
     process_standard_format, process_leuven_format, process_custom_format,
+    detect_format,
 )
 
 router = APIRouter()
@@ -26,18 +27,27 @@ router = APIRouter()
 
 def _parse_file_content(
     file_content: str, data_format: str, max_lines: Optional[int],
-) -> Tuple[pd.DataFrame, str]:
+) -> Tuple[pd.DataFrame, str, str]:
     """Synchronous parse helper — runs in a thread executor.
 
-    Returns (DataFrame, data_mode) where data_mode is "map", "single", or
-    "collection".
+    Returns (DataFrame, data_mode, resolved_format) where data_mode is "map",
+    "single", or "collection", and resolved_format is the concrete format
+    used ("Standard", "Leuven", or "Custom") — useful when the caller asked
+    for "Auto".
     """
     fmt = str(data_format).lower()
+    if fmt in ("auto", ""):
+        resolved = detect_format(file_content)
+        fmt = resolved.lower()
+    else:
+        resolved = str(data_format)
+
     if fmt == "leuven":
-        return process_leuven_format(file_content, max_lines), "map"
+        return process_leuven_format(file_content, max_lines), "map", "Leuven"
     if fmt == "custom":
-        return process_custom_format(file_content, max_lines)
-    return process_standard_format(file_content, max_lines), "map"
+        df, mode = process_custom_format(file_content, max_lines)
+        return df, mode, "Custom"
+    return process_standard_format(file_content, max_lines), "map", "Standard"
 
 
 def _read_text_file(path: str) -> str:
@@ -96,7 +106,7 @@ def get_spectrum_from_point(data: pd.DataFrame, x, y) -> pd.DataFrame:
 async def upload_file(
     request: Request,
     file: UploadFile = File(...),
-    data_format: str = Form("Standard"),
+    data_format: str = Form("Auto"),
     max_lines: Optional[int] = Form(None),
     downsample: Optional[int] = Form(None),
 ):
@@ -125,7 +135,7 @@ async def upload_file(
 
         # Read and parse from disk in a worker thread so the event loop stays responsive.
         file_content = await asyncio.to_thread(_read_text_file, tmp_path)
-        data, data_mode = await asyncio.to_thread(
+        data, data_mode, resolved_format = await asyncio.to_thread(
             _parse_file_content, file_content, data_format, max_lines
         )
 
@@ -140,7 +150,7 @@ async def upload_file(
             data = data[coords.isin(selected)]
 
         session.data = data
-        session.data_format = data_format
+        session.data_format = resolved_format
         session.data_mode = data_mode
         session.custom_sample_coords = None
         session.reset_processing()
@@ -152,6 +162,8 @@ async def upload_file(
             "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
             "num_points": len(data),
             "num_spectra": num_spectra,
+            "data_format": resolved_format,
+            "data_mode": data_mode,
         }
 
     except HTTPException:
@@ -186,7 +198,7 @@ async def load_from_path(request: Request, body: LoadPathRequest):
         data_format_str = (
             body.data_format.value if hasattr(body.data_format, 'value') else str(body.data_format)
         )
-        data, data_mode = await asyncio.to_thread(
+        data, data_mode, resolved_format = await asyncio.to_thread(
             _parse_file_content, file_content, data_format_str, body.max_lines
         )
 
@@ -200,7 +212,7 @@ async def load_from_path(request: Request, body: LoadPathRequest):
             data = data[coords.isin(selected)]
 
         session.data = data
-        session.data_format = data_format_str
+        session.data_format = resolved_format
         session.data_mode = data_mode
         session.custom_sample_coords = None
         session.reset_processing()
@@ -212,11 +224,30 @@ async def load_from_path(request: Request, body: LoadPathRequest):
             "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
             "num_points": len(data),
             "num_spectra": num_spectra,
+            "data_format": resolved_format,
+            "data_mode": data_mode,
         }
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/clear")
+async def clear_data(request: Request):
+    """Reset the session's dataset and all derived state.
+
+    Called when the user clicks "Change file" on the data loading screen to
+    make sure nothing from a previous load (data, format, fit, map, MVA,
+    AI chat, …) leaks into the next run.
+    """
+    session = request.state.session
+    session.data = None
+    session.data_format = "Standard"
+    session.data_mode = "map"
+    session.custom_sample_coords = None
+    session.reset_processing()
+    return {"success": True}
 
 
 @router.get("/info")

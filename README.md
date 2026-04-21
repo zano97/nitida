@@ -1,13 +1,17 @@
-# RamanLab Pro
+# Spectra
 
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg)](https://fastapi.tiangolo.com)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-Commercial-e28165.svg)](LICENSE)
 
 Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapping, and a local AI research assistant powered by Ollama.
 
-<img src="Loading_page_loop.gif" alt="RamanLab Pro" style="width:600px;">
+> **Proprietary software.** This repository contains the source code of Spectra,
+> distributed commercially under the EULA in [`LICENSE`](LICENSE). Do not
+> redistribute or share outside the authorized contributors.
+
+<img src="Loading_page_loop.gif" alt="Spectra" style="width:600px;">
 
 ---
 
@@ -297,7 +301,7 @@ Navigate to **Settings** in the sidebar.
 
 ## Architecture
 
-RamanLab Pro is a modern web application with a decoupled frontend and backend:
+Spectra is a modern web application with a decoupled frontend and backend:
 
 ```
 Frontend (React 18 + TypeScript + Vite)
@@ -364,14 +368,13 @@ x_coord,y_coord,Raman_shift,Intensity
 
 ## Citation
 
-If you use RamanLab Pro in your research, please cite:
+If you use Spectra in your research, please cite:
 
 ```bibtex
-@software{ramanlab_pro,
-  title = {RamanLab Pro: Advanced Raman Spectroscopy Analysis Suite},
+@software{spectra,
+  title = {Spectra: Advanced Raman Spectroscopy Analysis Suite},
   author = {Michele Zanotti},
-  year = {2025},
-  url = {https://github.com/yourusername/ramanlab-pro}
+  year = {2026}
 }
 ```
 
@@ -379,10 +382,13 @@ If you use RamanLab Pro in your research, please cite:
 
 ## License
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+Spectra is commercial software. Use of the Software is governed by the End User
+License Agreement in [`LICENSE`](LICENSE).
+
+Copyright © 2026 Michele Zanotti. All rights reserved.
 
 ---
 
 ## Contact
 
-For questions, issues, or suggestions: **michele.zanotti@kuleuven.be**
+For questions, issues, or licensing: **michele.zanotti@orizon.one**

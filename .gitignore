@@ -87,3 +87,9 @@ desktop.ini
 *.backup
 *~
 *.old
+
+# Licensing — NEVER commit the private signing key or customer records.
+license_tool/keys/
+license_tool/customers.json
+license_tool/out/
+*.lic

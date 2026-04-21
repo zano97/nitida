@@ -30,6 +30,7 @@ class PeakShape(str, Enum):
 
 
 class DataFormat(str, Enum):
+    auto = "Auto"
     standard = "Standard"
     leuven = "Leuven"
     custom = "Custom"
@@ -51,7 +52,7 @@ class FigureFormat(str, Enum):
 
 class LoadPathRequest(BaseModel):
     file_path: str
-    data_format: DataFormat = DataFormat.standard
+    data_format: DataFormat = DataFormat.auto
     max_lines: Optional[int] = None
     downsample: Optional[int] = None
 

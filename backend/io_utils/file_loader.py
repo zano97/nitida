@@ -193,6 +193,46 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
     data_mode = "single" if len(blocks) == 1 else "collection"
     return df, data_mode
 
+def detect_format(file_content: str, sample_lines: int = 200) -> str:
+    """Heuristically detect the Raman data file format.
+
+    Inspects the first ``sample_lines`` non-empty lines and returns one of
+    ``"Leuven"``, ``"Standard"``, or ``"Custom"``.
+
+    Detection rules:
+      - Any line containing ``Frame`` + ``Position`` → ``"Leuven"``.
+      - First numeric data line has exactly 4 tab-separated float columns
+        → ``"Standard"`` (the fast path; avoids the custom parser's overhead).
+      - Otherwise → ``"Custom"`` (covers 2-col single/collection, 3-col
+        indexed, comma- or whitespace-separated files).
+    """
+    scanned = 0
+    first_data_line = None
+    for raw in file_content.split('\n'):
+        if scanned >= sample_lines:
+            break
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        scanned += 1
+        if "Frame" in raw and "Position" in raw:
+            return "Leuven"
+        if first_data_line is None and not stripped.startswith('#'):
+            parts = stripped.split('\t')
+            if len(parts) == 4:
+                try:
+                    [float(v) for v in parts]
+                    first_data_line = "standard"
+                    continue
+                except ValueError:
+                    pass
+            first_data_line = "custom"
+
+    if first_data_line == "standard":
+        return "Standard"
+    return "Custom"
+
+
 def process_leuven_format(file_content: str, max_lines=None) -> pd.DataFrame:
     """Process Leuven format data from string content.
 
