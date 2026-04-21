@@ -12,6 +12,7 @@ load it directly without re-encoding at runtime.
 """
 
 LICENSE_PUBLIC_KEY_PEM: bytes = b"""-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAU7uqE7JG5ON5wL9gc8c3VL+emg2mx2WJcTbFQNgFA98=
+MCowBQYDK2VwAyEAoE+LMBTeAr+U4UzejijcQp6Uw1P5hz6LLfP2JUNxqWM=
 -----END PUBLIC KEY-----
 """
+
