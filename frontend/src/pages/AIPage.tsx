@@ -22,7 +22,6 @@ import { Logo } from "@/components/brand/Logo";
 import { ModelLoader } from "@/components/ai/ModelLoader";
 import { ChatMessage, type ChatMsg, type ToolEvent, type SourceInfo, type ChatImage } from "@/components/ai/ChatMessage";
 import { ChatInput } from "@/components/ai/ChatInput";
-import { PDFViewerDialog } from "@/components/ai/PDFViewerDialog";
 import { ImageViewerDialog } from "@/components/ai/ImageViewerDialog";
 import { ParameterSelectorDialog, type HeatmapParameter } from "@/components/ai/ParameterSelector";
 import {
@@ -120,10 +119,6 @@ export function AIPage() {
   const setMessages = setMessagesStore;
 
   const [modelReady, setModelReady] = useState(false);
-
-  // PDF viewer
-  const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
-  const [pdfSource, setPdfSource] = useState<SourceInfo | null>(null);
 
   // Image viewer
   const [imageDialogOpen, setImageDialogOpen] = useState(false);
@@ -284,7 +279,6 @@ export function AIPage() {
                 setThinkingStatus(
                   ({
                     search_literature: "Searching literature",
-                    read_paper: "Reading paper",
                     get_current_peaks: "Checking peaks",
                     get_analysis_summary: "Reviewing analysis",
                     get_spectrum_image: "Generating spectrum plot",
@@ -500,20 +494,6 @@ export function AIPage() {
     [handleSend],
   );
 
-  // PDF viewer
-  const handleViewPDF = useCallback((sourceIndex: number) => {
-    for (const msg of messages) {
-      if (msg.sources) {
-        const src = msg.sources.find((s) => s.index === sourceIndex);
-        if (src) {
-          setPdfSource(src);
-          setPdfDialogOpen(true);
-          return;
-        }
-      }
-    }
-  }, [messages]);
-
   // Image viewer
   const handleViewImage = useCallback((image: ChatImage) => {
     setViewingImage(image);
@@ -593,7 +573,6 @@ export function AIPage() {
                 setThinkingStatus(
                   ({
                     search_literature: "Searching literature",
-                    read_paper: "Reading paper",
                     get_current_peaks: "Checking peaks",
                     get_analysis_summary: "Reviewing analysis",
                     get_spectrum_image: "Generating spectrum plot",
@@ -887,7 +866,6 @@ export function AIPage() {
                         <ChatMessage
                           key={msg.id}
                           message={msg}
-                          onViewPDF={handleViewPDF}
                           onViewImage={handleViewImage}
                         />
                       ))}
@@ -960,18 +938,6 @@ export function AIPage() {
             </div>
           </div>
         )}
-
-      {/* PDF Viewer Dialog */}
-      {pdfSource && (
-        <PDFViewerDialog
-          open={pdfDialogOpen}
-          onOpenChange={setPdfDialogOpen}
-          sourceIndex={pdfSource.index}
-          title={pdfSource.title}
-          doi={pdfSource.doi}
-          url={pdfSource.url}
-        />
-      )}
 
       {/* Image Viewer Dialog */}
       {viewingImage && (

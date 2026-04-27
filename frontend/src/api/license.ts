@@ -1,4 +1,4 @@
-import { apiClient, api } from "./client";
+import { api } from "./client";
 
 export type LicenseState =
   | "VALID"
@@ -26,6 +26,13 @@ export interface ActivationRequestInput {
   organization?: string;
 }
 
+export interface ActivationRequestResult {
+  /** Absolute path where the backend saved the JSON file. */
+  path: string;
+  /** Filename only, e.g. "spectra_activation_request_20260424-143052.json". */
+  filename: string;
+}
+
 export interface InstallLicenseResult {
   success: boolean;
   state: LicenseState;
@@ -39,27 +46,28 @@ export function getLicenseStatus(): Promise<LicenseStatus> {
 }
 
 /**
- * Request an activation-request JSON blob from the backend. Triggers a
- * browser download immediately — the user then emails the file to the vendor.
+ * Ask the backend to generate + save the activation-request JSON to the
+ * user's Downloads folder. Returns the absolute path so the UI can show
+ * it to the user (who then attaches it to their email to the vendor).
+ *
+ * We used to trigger a browser-style blob download client-side, but that
+ * pattern silently fails inside pywebview/WebView2 on Windows (the
+ * `<a download>` click after an async fetch is dropped for lack of a
+ * "trusted user gesture"). Writing the file server-side is simpler,
+ * works uniformly across all platforms, and gives the user a concrete
+ * path to point at.
  */
-export async function downloadActivationRequest(input: ActivationRequestInput): Promise<string> {
-  const response = await apiClient.post("/license/activation-request", input, {
-    responseType: "blob",
+export function downloadActivationRequest(
+  input: ActivationRequestInput,
+): Promise<ActivationRequestResult> {
+  return api.post<ActivationRequestResult>("/license/activation-request", input, {
+    silent: true,
   });
-  const blob = response.data as Blob;
-  const cd = (response.headers["content-disposition"] as string | undefined) ?? "";
-  const match = cd.match(/filename="?([^";]+)"?/i);
-  const filename = match?.[1] ?? "spectra_activation_request.json";
+}
 
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
-  return filename;
+/** Open the OS file manager at the given path (selecting the file). */
+export function revealInFolder(path: string): Promise<{ ok: boolean }> {
+  return api.post<{ ok: boolean }>("/license/reveal", { path }, { silent: true });
 }
 
 export function installLicense(licenseText: string): Promise<InstallLicenseResult> {

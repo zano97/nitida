@@ -55,10 +55,19 @@ export function CustomParameterCalculator({ parameters }: { parameters: string[]
 
   const calcMut = useMutation({
     mutationFn: () => calculateCustomParameter({ expression, name: name || undefined }),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setName("");
       setExpression("");
       setExpanded(false);
+      // Atomic update via the version echoed by the backend.
+      if (typeof r.map_results_version === "number") {
+        qc.setQueryData(["map", "results"], (prev: any) =>
+          prev ? { ...prev, map_results_version: r.map_results_version } : prev,
+        );
+      }
+      qc.removeQueries({ queryKey: ["viz", "heatmap-plot"] });
+      qc.removeQueries({ queryKey: ["viz", "surface-plot"] });
+      qc.refetchQueries({ queryKey: ["map", "results"] });
       qc.invalidateQueries({ queryKey: ["map"] });
     },
   });

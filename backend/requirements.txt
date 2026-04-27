@@ -7,7 +7,12 @@ uvicorn[standard]>=0.27.0
 python-multipart>=0.0.9
 
 # --- Core scientific stack ---
-pandas>=1.5.0
+# pandas pinned <3.0: pandas 3.0 (Nov 2024) ships Copy-on-Write ALWAYS ON
+# with many still-settling edge cases. 2.2.x is LTS-stable and avoids a
+# source of variance while we debug Nuitka-bundle issues. Revisit once
+# pandas 3.x has a .x patch release and we've confirmed in-place writes
+# on dict-held DataFrames round-trip correctly under Nuitka.
+pandas>=2.2,<3.0
 numpy>=1.23.0
 scipy>=1.9.0
 
@@ -31,10 +36,10 @@ kaleido==0.2.1          # pinned: >=1.x requires chromium binary
 openpyxl>=3.1.0          # Excel export
 
 # --- AI / Literature (all optional, backend gracefully degrades) ---
+# Metadata-only literature search: Google Scholar via scholarly, abstracts
+# via OpenAlex over plain HTTP (no PDF download, no Sci-Hub).
 ollama>=0.4.0
 scholarly>=1.7.0
-PyPDF2>=3.0.0
-beautifulsoup4>=4.11.0
 requests>=2.28.0
 
 # --- Utilities ---

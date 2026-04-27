@@ -1,15 +1,28 @@
 """
-RamanLab Pro - FastAPI Backend Server
+Spectra - FastAPI Backend Server
+
+Modes:
+- Development (default, run via ./run.sh): CORS permissive, Vite serves the frontend on :5173.
+- Bundled production (SPECTRA_BUNDLED=1, set by backend/launcher.py when the Nuitka
+  binary starts): serves frontend/dist as static files, restricts CORS to localhost only.
 """
 
+import asyncio
 import os
+import signal
+import sys
 from contextlib import asynccontextmanager
+from pathlib import Path
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from services.session import session_manager
 from licensing import manager as license_manager
+
+
+BUNDLED = os.environ.get("SPECTRA_BUNDLED") == "1"
 from api.routes_data import router as data_router
 from api.routes_background import router as background_router
 from api.routes_fitting import router as fitting_router
@@ -37,16 +50,20 @@ except ImportError:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
-    print("RamanLab Pro backend starting...")
+    print(f"Spectra backend starting... (bundled={BUNDLED})")
     yield
-    print("RamanLab Pro backend shutting down...")
+    print("Spectra backend shutting down...")
 
 
 app = FastAPI(
-    title="RamanLab Pro API",
+    title="Spectra API",
     description="Advanced Raman Spectroscopy Analysis API",
     version="2.0.0",
     lifespan=lifespan,
+    # Hide /docs in bundled build — they're for developers, not end users.
+    docs_url=None if BUNDLED else "/docs",
+    redoc_url=None if BUNDLED else "/redoc",
+    openapi_url=None if BUNDLED else "/openapi.json",
 )
 
 # CORS - allow React dev server
@@ -148,9 +165,105 @@ async def get_status(request: Request):
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
-    return {"status": "ok", "app": "RamanLab Pro", "version": "2.0.0"}
+    return {"status": "ok", "app": "Spectra", "version": "2.0.0", "bundled": BUNDLED}
+
+
+@app.post("/api/system/open-url")
+async def open_url_in_system_browser(body: dict):
+    """Open a URL in the user's default system browser.
+
+    pywebview's internal WebView intentionally doesn't follow `target="_blank"`
+    links to the OS browser — anchors and `window.open` are captured inside
+    the app window. For external destinations (e.g. the Ollama download page)
+    the frontend calls this endpoint which uses Python's `webbrowser.open()`,
+    which always delegates to the system's default browser.
+    """
+    import webbrowser as _webbrowser
+    url = (body or {}).get("url", "")
+    if not url or not (url.startswith("http://") or url.startswith("https://")):
+        return JSONResponse({"ok": False, "error": "invalid url"}, status_code=400)
+    try:
+        _webbrowser.open(url, new=2)
+        return {"ok": True}
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+
+
+@app.post("/api/shutdown")
+async def shutdown():
+    """Gracefully stop the backend. Called by the 'Quit' button in Settings."""
+    # Schedule the shutdown after the response flushes, so the UI sees HTTP 200.
+    async def _later():
+        await asyncio.sleep(0.3)
+        # SIGINT is supported on both Unix and Windows and cleanly triggers uvicorn's
+        # own shutdown handler (unlike os._exit which would leave file handles dirty).
+        os.kill(os.getpid(), signal.SIGINT)
+
+    asyncio.create_task(_later())
+    return {"shutting_down": True}
+
+
+# ---------------------------------------------------------------------------
+# Frontend static files (bundled production only)
+# ---------------------------------------------------------------------------
+# In dev we rely on Vite on :5173; in a Nuitka bundle the launcher sets
+# SPECTRA_BUNDLED=1 and we mount the pre-built frontend as static files.
+
+def _find_frontend_dist() -> Path | None:
+    """Locate frontend/dist — works in PyInstaller bundles (Windows + macOS),
+    Nuitka bundles (legacy), and dev mode running launcher.py from source.
+
+    PyInstaller exposes the bundle root as `sys._MEIPASS`:
+      - Windows onedir: same as `sys.executable.parent` (e.g. dist\\Spectra\\)
+      - macOS .app:    Contents/Frameworks/ (datas live here by default)
+    Check `_MEIPASS` FIRST so PyInstaller builds pick it up unambiguously.
+    """
+    candidates: list[Path] = []
+
+    # PyInstaller bundle root (onedir + onefile).
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "frontend" / "dist")
+
+    # Fallbacks for layouts where frontend/dist was copied next to the exe
+    # (some Nuitka bundles, user reshuffling, etc.)
+    candidates.append(Path(sys.executable).resolve().parent / "frontend" / "dist")
+    candidates.append(Path(sys.executable).resolve().parent.parent / "Resources" / "frontend" / "dist")
+
+    # Dev mode: backend/main.py → repo root/frontend/dist
+    candidates.append(Path(__file__).resolve().parent.parent / "frontend" / "dist")
+
+    return next((p for p in candidates if (p / "index.html").exists()), None)
+
+
+if BUNDLED:
+    dist = _find_frontend_dist()
+    if dist is None:
+        print(
+            "WARNING: frontend/dist not found — the bundled build seems broken. "
+            "API routes will still work, but the UI won't load.",
+            file=sys.stderr,
+        )
+    else:
+        # Serve /assets/* (JS/CSS chunks) and any other static asset directly.
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(dist / "assets")),
+            name="assets",
+        )
+
+        @app.get("/{full_path:path}")
+        async def spa_fallback(full_path: str):
+            """Serve index.html for any non-API route — React Router handles the rest."""
+            if full_path.startswith("api/"):
+                # FastAPI normally catches these before us, but be defensive.
+                return JSONResponse({"error": "not found"}, status_code=404)
+            candidate = dist / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(dist / "index.html")
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)

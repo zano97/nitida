@@ -3,6 +3,7 @@ In-memory session management for RamanLab Pro.
 Replaces Streamlit's st.session_state with a server-side session store.
 """
 
+import builtins
 import uuid
 import time
 import threading
@@ -70,7 +71,7 @@ class SessionData:
         self.literature_peaks: list = []
         self.publications: list = []
         self.chat_history: list = []           # [{role, content, images?}]
-        self.chat_sources: list = []           # [{title, authors, doi, url, pdf_bytes?, text?}]
+        self.chat_sources: list = []           # [{title, authors, doi, url, abstract?}]
         self.model_loaded: bool = False
         self.ai_job_id: Optional[str] = None
         self.ai_progress: float = 0.0
@@ -85,6 +86,13 @@ class SessionData:
 
         # Refit tracking: "x,y" → { peak1_amp, peak1_pos, ..., r_squared, refit_count }
         self.refitted_points: Dict[str, dict] = {}
+
+        # Custom parameter expressions → { "ratio_p1_p2": "peak1_amp / peak2_amp", ... }
+        # Stored so we can RECOMPUTE them after a refit/revert changes the
+        # underlying peak pivots. Without this, the custom pivot becomes stale
+        # after a refit: the user sees the same heatmap color because the
+        # derived value was computed once and never refreshed.
+        self.custom_parameter_expressions: Dict[str, str] = {}
 
         # --- Multivariate analysis (new tab) ---
         # Version counter the frontend watches via /api/status to detect
@@ -208,6 +216,7 @@ class SessionData:
         self.map_job_id = None
         self.map_progress = 0.0
         self.refitted_points = {}
+        self.custom_parameter_expressions = {}
         self.map_running = False
         self.map_results_version = 0
         self.literature_analysis = None
@@ -354,5 +363,43 @@ class SessionManager:
                     del self._sessions[sid]
 
 
-# Global singleton
-session_manager = SessionManager()
+# ---- Global singleton (bundle-safe) ----
+# Nuitka-compiled apps have a documented failure mode where a module can be
+# initialised TWICE — once by the compiled bytecode entry point and once by
+# a runtime import path — resulting in two copies of any module-level
+# singleton. The symptom for us was: refit writes to SessionManager #1's
+# session.map_results, heatmap reads from #2's (stale) copy → pixel never
+# updates on screen.
+#
+# Binding the instance to an attribute of the `builtins` module dodges the
+# issue: `builtins` is guaranteed by the language to be unique per
+# interpreter, so both copies of `services.session` see the SAME
+# SessionManager instance via this lookup.
+_SINGLETON_KEY = "_SPECTRA_SESSION_MANAGER_V1"
+
+
+def get_session_manager():
+    """Return THE SessionManager instance, creating it on first call.
+
+    We deliberately do NOT `isinstance(existing, SessionManager)` — under
+    Nuitka (or a simple `importlib.reload`) the SAME source file can be
+    loaded twice, producing two DISTINCT class objects named
+    `SessionManager`. An `isinstance` check against THIS module's class
+    would then reject the instance from the FIRST load, defeating the
+    whole point.
+    Duck-check for the expected method instead: any object that has
+    `get_session` + `create_session` + `_sessions` is the same shape and
+    is safe to reuse.
+    """
+    existing = getattr(builtins, _SINGLETON_KEY, None)
+    if existing is not None and hasattr(existing, "get_session") and hasattr(existing, "_sessions"):
+        return existing
+    mgr = SessionManager()
+    setattr(builtins, _SINGLETON_KEY, mgr)
+    return mgr
+
+
+# Expose `session_manager` as a module-level name for legacy call-sites that
+# do `from services.session import session_manager`. Always resolves to the
+# single builtins-bound instance.
+session_manager = get_session_manager()

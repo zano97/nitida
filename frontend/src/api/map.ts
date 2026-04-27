@@ -35,10 +35,13 @@ export function getProfileCut(body: {
 }
 
 export function calculateCustomParameter(body: CustomParameterRequest) {
-  return api.post<{ parameter: string; x: number[]; y: number[]; z: (number | null)[][] }>(
-    "/map/custom-parameter",
-    body,
-  );
+  return api.post<{
+    parameter: string;
+    x: number[];
+    y: number[];
+    z: (number | null)[][];
+    map_results_version?: number;
+  }>("/map/custom-parameter", body);
 }
 
 export function getPointParams(x: number, y: number) {
@@ -53,7 +56,9 @@ export function getPointParams(x: number, y: number) {
 }
 
 export function revertPoint(x: number, y: number) {
-  return api.post<{ success: boolean; message: string }>(`/map/revert-point?x=${x}&y=${y}`);
+  return api.post<{ success: boolean; message: string; map_results_version?: number }>(
+    `/map/revert-point?x=${x}&y=${y}`,
+  );
 }
 
 export function refitPoint(body: RefitPointRequest) {
@@ -65,5 +70,6 @@ export function refitPoint(body: RefitPointRequest) {
     raman_shift: number[];
     intensity: number[];
     fitted: number[];
+    map_results_version?: number;
   }>("/map/refit-point", body);
 }

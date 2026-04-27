@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Download, Upload, Save, Target } from "lucide-react";
+import { Download, Upload, Save, Target, Power } from "lucide-react";
+import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PageHead } from "@/components/ui/PageHead";
 import { Panel } from "@/components/ui/Panel";
 import { LicensePanel } from "@/components/licensing/LicensePanel";
+import { shutdownApp } from "@/api/system";
 
 import { useAppStore } from "@/store/appStore";
 import {
@@ -16,7 +18,6 @@ import {
   importSettings,
   applySettings,
 } from "@/api/settings";
-import { toast } from "sonner";
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -291,6 +292,34 @@ export function SettingsPage() {
               © 2026 Michele Zanotti · All rights reserved
               <br />
               <span style={{ color: "var(--accent-ink)" }}>michele.zanotti@orizon.one</span>
+            </div>
+
+            <div
+              style={{
+                marginTop: 16,
+                paddingTop: 14,
+                borderTop: "1px solid var(--line)",
+                display: "flex",
+                justifyContent: "flex-end",
+              }}
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                onClick={async () => {
+                  try {
+                    await shutdownApp();
+                    toast.success("Spectra is closing…");
+                    setTimeout(() => window.close(), 500);
+                  } catch {
+                    toast.error("Could not reach the backend");
+                  }
+                }}
+                title="Stop the Spectra backend and close the app"
+              >
+                <Power className="mr-1.5 h-3.5 w-3.5" /> Quit Spectra
+              </Button>
             </div>
           </Panel>
         </div>

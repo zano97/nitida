@@ -445,12 +445,15 @@ class SystemStatusResponse(BaseModel):
 
 
 class AIStatusResponse(BaseModel):
-    ollama_available: bool = False
-    ollama_installed: bool = False
-    model_loaded: bool = False
+    ollama_available: bool = False            # server reachable on :11434
+    ollama_installed: bool = False            # python SDK (ollama pip package) importable
+    ollama_binary_installed: bool = False     # Ollama app/binary present on this OS
+    model_loaded: bool = False                # model warm-loaded into Ollama RAM
     model_name: str = ""
-    model_pulled: bool = False
+    model_pulled: bool = False                # model file on disk
     chat_history_length: int = 0
+    platform: str = ""                        # "darwin" | "win32" | "linux"
+    download_url: str = ""                    # best-guess URL to fetch Ollama installer for this OS
 
 
 class AISourceResponse(BaseModel):
@@ -459,8 +462,7 @@ class AISourceResponse(BaseModel):
     year: str = ""
     doi: Optional[str] = None
     url: Optional[str] = None
-    has_text: bool = False
-    has_pdf: bool = False
+    has_abstract: bool = False
 
 
 class FigureJSONResponse(BaseModel):
@@ -481,6 +483,10 @@ class MvaCapabilitiesResponse(BaseModel):
     hdbscan: bool = False
     msgpack: bool = False
     asteval: bool = False
+    # Import-error messages keyed by package name; populated when a library
+    # failed to import (typical inside a Nuitka bundle: missing data file,
+    # broken .so, etc.). Empty in a healthy dev venv.
+    errors: Dict[str, str] = {}
 
 
 class MvaShiftGridHint(BaseModel):

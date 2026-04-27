@@ -1,10 +1,11 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { useDropzone } from "react-dropzone";
 import { toast } from "sonner";
-import { ArrowRight, ChevronLeft, Download, Mail, Upload } from "lucide-react";
+import { ArrowRight, ChevronLeft, Download, FolderOpen, Mail, Upload } from "lucide-react";
 import {
   downloadActivationRequest,
   installLicense,
+  revealInFolder,
   type LicenseStatus,
 } from "@/api/license";
 
@@ -58,6 +59,8 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
   const [organization, setOrganization] = useState("");
   const [licenseText, setLicenseText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
+  const [savedFilename, setSavedFilename] = useState<string | null>(null);
 
   const fingerprint = status.fingerprint.replace(/^sha256:/, "");
   const copy = STATE_COPY[status.state] ?? STATE_COPY.UNLICENSED;
@@ -69,18 +72,29 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
     }
     try {
       setBusy(true);
-      await downloadActivationRequest({
+      const result = await downloadActivationRequest({
         name: name.trim(),
         email: email.trim(),
         organization: organization.trim() || undefined,
       });
-      toast.success("Request file downloaded");
+      setSavedPath(result.path);
+      setSavedFilename(result.filename);
+      toast.success(`Saved to ${result.path}`);
       setStep("sent");
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
       toast.error(detail ?? "Failed to generate request file");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleRevealInFolder() {
+    if (!savedPath) return;
+    try {
+      await revealInFolder(savedPath);
+    } catch {
+      toast.error("Could not open file location");
     }
   }
 
@@ -358,9 +372,51 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
                       lineHeight: 1.6,
                     }}
                   >
-                    <span className="mono">spectra_activation_request.json</span> has been
-                    downloaded.
+                    <span className="mono">{savedFilename ?? "spectra_activation_request.json"}</span>{" "}
+                    has been saved to:
                   </p>
+                  {savedPath && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        padding: "12px 14px",
+                        background: "var(--bg-sunken)",
+                        border: "1px solid var(--line)",
+                        borderRadius: "var(--radius-md)",
+                        marginBottom: 14,
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: "var(--fs-sm)",
+                          color: "var(--ink)",
+                          flex: 1,
+                        }}
+                      >
+                        {savedPath}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleRevealInFolder}
+                        className="btn ghost"
+                        title="Show in Finder/Explorer"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 10px",
+                          fontSize: "var(--fs-sm)",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        <FolderOpen size={14} /> Show
+                      </button>
+                    </div>
+                  )}
                   <div
                     style={{
                       display: "flex",

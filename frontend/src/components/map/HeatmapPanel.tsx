@@ -229,7 +229,18 @@ export function HeatmapPanel({
 
       <Card>
         <CardContent className="p-4">
-          <PlotlyChart figure={plot} height={700} loading={isFetching} onPointClick={onPointClick} />
+          {/* `key` forces PlotlyChart to remount whenever mapVersion bumps
+              (refit/revert/custom-parameter). Belt-and-suspenders on top of
+              `datarevision` inside PlotlyChart — react-plotly.js has
+              historically been unreliable at detecting z-matrix mutations
+              when shape is unchanged. Remount always redraws. */}
+          <PlotlyChart
+            key={`heatmap-${mapVersion}-${param ?? ""}`}
+            figure={plot}
+            height={700}
+            loading={isFetching}
+            onPointClick={onPointClick}
+          />
         </CardContent>
       </Card>
     </div>

@@ -444,10 +444,17 @@ async def post_embedding_run(request: Request, body: EmbeddingRequest):
         X = _apply_pre_for_method(fm.X, body.preprocessing, method=body.method)
         _job_update(session, job_id, progress=0.4, message=f"Running {body.method.upper()}")
         if body.method == "umap":
+            # IMPORTANT: do NOT forward `body.random_state` to UMAP. Passing
+            # any non-None seed causes UMAP to silently override n_jobs → 1
+            # for reproducibility, which disables pynndescent's parallelism
+            # and makes UMAP 10–20× slower. Interactive users overwhelmingly
+            # prefer a fast (non-deterministic) UMAP. If strict reproducibility
+            # is ever needed, expose it as a dedicated "deterministic" flag
+            # and forward the seed only when that flag is explicitly on.
             res = run_umap(
                 X, n_neighbors=body.umap_n_neighbors, min_dist=body.umap_min_dist,
                 metric=body.umap_metric, n_components=body.umap_n_components,
-                random_state=body.random_state,
+                random_state=None,
                 pca_preprocess=body.pca_preprocess, n_pcs=body.n_pcs,
             )
         elif body.method == "tsne":

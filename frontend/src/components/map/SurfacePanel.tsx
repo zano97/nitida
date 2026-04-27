@@ -306,7 +306,14 @@ export function SurfacePanel({ parameters }: { parameters: string[] }) {
 
       <Card>
         <CardContent className="p-4">
-          <PlotlyChart figure={plot} height={720} loading={isFetching} />
+          {/* Remount on version bump so a refit/revert/custom-parameter
+              always redraws the surface, same approach as HeatmapPanel. */}
+          <PlotlyChart
+            key={`surface-${mapVersion}-${param ?? ""}`}
+            figure={plot}
+            height={720}
+            loading={isFetching}
+          />
         </CardContent>
       </Card>
     </div>

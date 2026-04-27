@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -571,6 +572,24 @@ def _build_heatmap_figure(session, body: HeatmapPlotRequest) -> go.Figure:
 
     pivot = session.map_results[body.parameter]
     z = pivot.values.astype(float)
+
+    # Bundled-only diagnostic: log the session and map_results object ids
+    # so we can cross-check against the [refit-write] log and confirm the
+    # heatmap reader is looking at the SAME object the refit writer mutated.
+    # Nuitka-compiled apps have had documented cases where a module gets
+    # initialised twice, spawning duplicate singletons — this log will
+    # reveal if that's happening here.
+    if os.environ.get("SPECTRA_BUNDLED"):
+        try:
+            ys, xs = pivot.shape
+            center = float(pivot.iloc[ys // 2, xs // 2])
+            print(
+                f"[heatmap-read] sid={id(session):x} mid={id(session.map_results):x} "
+                f"{body.parameter} shape=({ys},{xs}) center={center}",
+                flush=True,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     x_vals = np.asarray(pivot.columns, dtype=float)
     y_vals = np.asarray(pivot.index, dtype=float)
 

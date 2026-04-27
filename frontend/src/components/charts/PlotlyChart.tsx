@@ -59,9 +59,26 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
   // caused Plotly to recompute its own layout and grow the SVG beyond the
   // wrapper, which showed up as the chart spilling out of the Card.
   const numericHeight = typeof height === "number" ? height : undefined;
+
+  // Bump `datarevision` on every new `figure` reference. Without this,
+  // react-plotly.js relies on a shallow shape comparison and skips the
+  // redraw when a heatmap receives a new `z` matrix of the SAME shape
+  // (e.g. after a pixel refit updates one cell — the 2D array dims don't
+  // change, only the inner number). That's exactly the bug reported as
+  // "heatmap pixel doesn't update after refit". `datarevision` is the
+  // Plotly-documented signal meaning "data changed in-place, redraw
+  // traces". A monotonic counter is all we need.
+  const revisionRef = React.useRef(0);
+  const lastFigureRef = React.useRef<PlotlyJSON | null | undefined>(null);
+  if (figure !== lastFigureRef.current) {
+    revisionRef.current += 1;
+    lastFigureRef.current = figure;
+  }
+
   const layout = {
     ...mergeSpectraLayout(figure.layout as any),
     autosize: true,
+    datarevision: revisionRef.current,
     ...(numericHeight ? { height: numericHeight } : {}),
   };
 
@@ -145,6 +162,7 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
       <Plot
         data={figure.data as any}
         layout={layout}
+        revision={revisionRef.current}
         config={{ ...DEFAULT_CONFIG, ...((figure.config as any) ?? {}) }}
         style={{ width: "100%", height }}
         useResizeHandler

@@ -408,7 +408,11 @@ const INITIAL: AppStateData = {
       nmf:  { n_components: 3, init: "nndsvd", solver: "cd", beta_loss: "frobenius", max_iter: 500, alpha_W: 0, alpha_H: 0, l1_ratio: 0 },
       vca:  { n_components: 3, snr_input: null },
       mcr:  { n_components: 3, max_iter: 100, tol_err: 1e-6 },
-      umap: { n_neighbors: 15, min_dist: 0.1, metric: "euclidean", n_components: 2, pca_preprocess: false, n_pcs: 50 },
+      // pca_preprocess=true by default: on Raman spectra (500-dim typical),
+      // reducing to 50 PCs preserves ~99% variance but makes UMAP ~10×
+      // faster. Chemometrics standard practice. Users can disable in the
+      // Advanced panel if they need to UMAP raw spectra.
+      umap: { n_neighbors: 15, min_dist: 0.1, metric: "euclidean", n_components: 2, pca_preprocess: true, n_pcs: 50 },
       tsne: { perplexity: 30, learning_rate: "auto", init: "pca", n_components: 2, pca_preprocess: true, n_pcs: 50 },
       random_state: 42,
       model_id: null,

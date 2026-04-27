@@ -6,12 +6,15 @@ import type { AxiosRequestConfig } from "axios";
 // ---------------------------------------------------------------------------
 
 export interface AIStatus {
-  ollama_available: boolean;
-  ollama_installed: boolean;
+  ollama_available: boolean;            // server responding on :11434
+  ollama_installed: boolean;            // python SDK available
+  ollama_binary_installed: boolean;     // Ollama.app / ollama.exe present on OS
   model_loaded: boolean;
   model_name: string;
   model_pulled: boolean;
   chat_history_length: number;
+  platform: string;                     // "darwin" | "win32" | "linux"
+  download_url: string;                 // Ollama installer URL for the user's OS
 }
 
 export interface ChatSource {
@@ -21,8 +24,7 @@ export interface ChatSource {
   year: string;
   doi?: string;
   url?: string;
-  has_text: boolean;
-  has_pdf: boolean;
+  has_abstract: boolean;
 }
 
 export interface ChatRequest {
@@ -40,6 +42,15 @@ export interface ChatRequest {
 
 export function getAIStatus() {
   return api.get<AIStatus>("/ai/status");
+}
+
+/** Ask the backend to launch the local Ollama daemon. Blocks up to ~10s. */
+export function startOllamaServer() {
+  return api.post<{ started: boolean; already_running: boolean }>(
+    "/ai/start-server",
+    undefined,
+    { silent: true },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +165,7 @@ export interface ChatSSEEvent {
     year: string;
     doi?: string;
     url?: string;
-    has_pdf?: boolean;
+    has_abstract?: boolean;
   };
   index?: number;
   message?: string;
@@ -242,22 +253,6 @@ export async function sendChatMessage(
 
 export function getSources() {
   return api.get<{ sources: ChatSource[] }>("/ai/sources");
-}
-
-export async function getPaperPDF(sourceIndex: number): Promise<Blob> {
-  const sessionId = localStorage.getItem("ramanlab.sessionId") || "";
-  const baseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
-
-  const response = await fetch(`${baseUrl}/ai/paper-pdf/${sourceIndex}`, {
-    headers: { "X-Session-ID": sessionId },
-  });
-
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({ detail: "Failed to get PDF" }));
-    throw new Error(err.detail || "Failed to get PDF");
-  }
-
-  return response.blob();
 }
 
 // ---------------------------------------------------------------------------

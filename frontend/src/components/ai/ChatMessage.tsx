@@ -49,8 +49,8 @@ export interface SourceInfo {
   doi?: string;
   url?: string;
   index: number;
-  /** True if a PDF was successfully downloaded for this source. */
-  has_pdf?: boolean;
+  /** True if an abstract was fetched (metadata only — no full-text PDF). */
+  has_abstract?: boolean;
 }
 
 export interface ChatImage {
@@ -71,13 +71,11 @@ export interface ChatMsg {
 
 interface ChatMessageProps {
   message: ChatMsg;
-  onViewPDF?: (sourceIndex: number) => void;
   onViewImage?: (image: ChatImage) => void;
 }
 
 const TOOL_ICONS: Record<string, React.ReactNode> = {
   search_literature: <Search className="h-3.5 w-3.5" />,
-  read_paper: <FileText className="h-3.5 w-3.5" />,
   get_current_peaks: <Activity className="h-3.5 w-3.5" />,
   get_analysis_summary: <BarChart3 className="h-3.5 w-3.5" />,
   get_spectrum_image: <Image className="h-3.5 w-3.5" />,
@@ -92,7 +90,6 @@ const TOOL_ICONS: Record<string, React.ReactNode> = {
 
 const TOOL_LABELS: Record<string, string> = {
   search_literature: "Searching literature",
-  read_paper: "Reading paper",
   get_current_peaks: "Checking your peaks",
   get_analysis_summary: "Reviewing analysis",
   get_spectrum_image: "Generating spectrum plot",
@@ -106,23 +103,9 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 // Human-friendly labels for progress stages inside a tool call.
-// We deliberately collapse all PDF-source names (Unpaywall / OpenAlex /
-// arXiv / Sci-Hub / direct URL / disk cache) into a single "Downloading"
-// label — the resolver still tries all 6 Sci-Hub mirrors plus OA sources
-// internally, but the user doesn't need per-source chatter.
 const STAGE_LABELS: Record<string, string> = {
   search: "Searching",
-  download: "Downloading paper",
-  // The following may still arrive if other call sites (e.g. direct
-  // paper-pdf endpoint) pass them through — keep them readable but
-  // generic, not source-specific.
-  cache: "Downloading paper",
-  unpaywall: "Downloading paper",
-  openalex: "Downloading paper",
-  arxiv: "Downloading paper",
-  "sci-hub": "Downloading paper",
-  direct: "Downloading paper",
-  extract: "Extracting text",
+  metadata: "Fetching abstract",
   render: "Rendering",
 };
 
@@ -130,7 +113,7 @@ function stageDisplay(stage: string): string {
   return STAGE_LABELS[stage] || stage;
 }
 
-export function ChatMessage({ message, onViewPDF, onViewImage }: ChatMessageProps) {
+export function ChatMessage({ message, onViewImage }: ChatMessageProps) {
   if (message.role === "user") {
     return (
       <div className="flex justify-end gap-2">
@@ -206,7 +189,7 @@ export function ChatMessage({ message, onViewPDF, onViewImage }: ChatMessageProp
 
         {/* Sources */}
         {message.sources && message.sources.length > 0 && (
-          <SourcesList sources={message.sources} onViewPDF={onViewPDF} />
+          <SourcesList sources={message.sources} />
         )}
       </div>
     </div>
@@ -325,13 +308,7 @@ function ProgressRow({ step }: { step: ProgressStep }) {
 }
 
 
-function SourcesList({
-  sources,
-  onViewPDF,
-}: {
-  sources: SourceInfo[];
-  onViewPDF?: (index: number) => void;
-}) {
+function SourcesList({ sources }: { sources: SourceInfo[] }) {
   const [expanded, setExpanded] = useState(true);
 
   return (
@@ -347,34 +324,43 @@ function SourcesList({
 
       {expanded && (
         <div className="mt-1.5 space-y-1">
-          {sources.map((src) => (
-            <div
-              key={src.index}
-              className="flex items-start gap-2 rounded-lg border bg-card px-3 py-2 text-xs"
-            >
-              <FileText className="h-3.5 w-3.5 mt-0.5 shrink-0 text-muted-foreground" />
-              <div className="min-w-0 flex-1">
-                <p className="font-medium leading-tight truncate">{src.title}</p>
-                {src.authors && (
-                  <p className="text-muted-foreground truncate mt-0.5">
-                    {src.authors} {src.year ? `(${src.year})` : ""}
-                  </p>
+          {sources.map((src) => {
+            // Prefer a DOI resolver link; fall back to the URL Google Scholar gave us.
+            const href = src.doi
+              ? `https://doi.org/${src.doi}`
+              : src.url || undefined;
+            return (
+              <div
+                key={src.index}
+                className="flex items-start gap-2 rounded-lg border bg-card px-3 py-2 text-xs"
+              >
+                <FileText className="h-3.5 w-3.5 mt-0.5 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium leading-tight truncate">{src.title}</p>
+                  {src.authors && (
+                    <p className="text-muted-foreground truncate mt-0.5">
+                      {src.authors} {src.year ? `(${src.year})` : ""}
+                    </p>
+                  )}
+                  {src.doi && (
+                    <p className="text-muted-foreground/80 truncate mt-0.5 font-mono">
+                      DOI: {src.doi}
+                    </p>
+                  )}
+                </div>
+                {href && (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 rounded px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/10 transition-colors"
+                  >
+                    Open source ↗
+                  </a>
                 )}
               </div>
-              {/* Always show the button when a DOI or URL exists — even if
-                  the initial batch download didn't capture bytes, clicking
-                  will retry on demand and the viewer dialog shows a
-                  graceful error if it truly can't be fetched. */}
-              {(src.doi || src.url) && onViewPDF && (
-                <button
-                  onClick={() => onViewPDF(src.index)}
-                  className="shrink-0 rounded px-2 py-1 text-[10px] font-medium text-primary hover:bg-primary/10 transition-colors"
-                >
-                  View PDF
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

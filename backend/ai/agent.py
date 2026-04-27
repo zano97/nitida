@@ -49,8 +49,7 @@ except ImportError:
 try:
     from ai.literature import (
         search_google_scholar,
-        download_and_extract_pdf,
-        extract_text_from_pdf,
+        enrich_with_openalex_abstract,
     )
     LITERATURE_AVAILABLE = True
 except ImportError:
@@ -90,31 +89,6 @@ TOOLS = [
                     }
                 },
                 "required": ["query"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_paper",
-            "description": (
-                "Download and read a scientific paper given its DOI or URL. "
-                "Returns the extracted text content. Use this after search_literature "
-                "to read the full content of a promising paper."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "doi": {
-                        "type": "string",
-                        "description": "DOI of the paper (e.g. '10.1021/acs.nanolett.0c01234')"
-                    },
-                    "url": {
-                        "type": "string",
-                        "description": "Direct URL to the paper (used as fallback if DOI fails)"
-                    }
-                },
-                "required": []
             }
         }
     },
@@ -325,9 +299,12 @@ TOOLS = [
 def _execute_search_literature(args: dict, session, progress_cb=None) -> dict:
     """Execute the search_literature tool.
 
-    Searches Google Scholar, then automatically attempts to download and extract
-    text from each paper found. Tries open-access sources (Unpaywall, OpenAlex,
-    arXiv) first, then Sci-Hub. Emits progress events via `progress_cb`.
+    Searches Google Scholar for metadata only — title, authors, year, DOI,
+    URL. When a DOI is available we also pull the abstract from OpenAlex
+    (legal, CC0) so the model has enough to cite specific findings.
+
+    No full-text PDFs are downloaded. Ever. If the user wants to read a
+    paper, they follow the DOI link themselves.
     """
     if not LITERATURE_AVAILABLE:
         return {"error": "Literature search libraries not installed (scholarly, requests)."}
@@ -352,20 +329,11 @@ def _execute_search_literature(args: dict, session, progress_cb=None) -> dict:
         _pg({"stage": "search", "status": "ok", "detail": f"{len(results)} candidates"})
 
         summaries = []
-        texts_extracted = 0
-        import time as _time
-        first_download = True
-
-        # Import the new OA-first resolver if available.
-        try:
-            from ai.literature import resolve_pdf
-            _HAS_OA_RESOLVER = True
-        except ImportError:
-            _HAS_OA_RESOLVER = False
+        abstracts_fetched = 0
 
         total = len(results)
         for i, pub in enumerate(results, start=1):
-            # Avoid duplicates
+            # Dedupe against previously-collected sources.
             existing_dois = {s.get("doi") for s in session.chat_sources if s.get("doi")}
             existing_titles = {s.get("title", "").lower() for s in session.chat_sources}
             if pub.get("doi") and pub["doi"] in existing_dois:
@@ -373,147 +341,69 @@ def _execute_search_literature(args: dict, session, progress_cb=None) -> dict:
             if pub.get("title", "").lower() in existing_titles:
                 continue
 
-            # Small polite delay between downloads
-            if not first_download:
-                _time.sleep(0.5)
-            first_download = False
-
             title = pub.get("title", "Unknown")
+            doi = pub.get("doi")
+
             _pg({
-                "stage": "download",
+                "stage": "metadata",
                 "status": "trying",
                 "index": i,
                 "total": total,
                 "detail": title[:80],
             })
 
-            # Attempt to download PDF and extract text
-            extracted_text = ""
-            pdf_bytes = None
-            try:
-                doi = pub.get("doi")
-                url = pub.get("url", "")
-                if _HAS_OA_RESOLVER:
-                    # The resolver still tries everything internally
-                    # (cache → Unpaywall → OpenAlex → arXiv → all 6 Sci-Hub
-                    # mirrors → direct URL), but we intentionally DO NOT
-                    # forward its per-source progress to the UI — a batch of 5
-                    # papers × 6 sources produces 30 noisy rows. Users only
-                    # care about "did this paper succeed or fail".
-                    resolved = resolve_pdf(
-                        doi=doi,
-                        url=url,
-                        title=title,
-                        authors=pub.get("authors"),
-                        progress_cb=None,
-                    )
-                    if resolved:
-                        pdf_bytes = resolved
-                else:
-                    # Legacy path
-                    if doi:
-                        from ai.literature import download_from_scihub
-                        pdf_bytes = download_from_scihub(doi)
-                if pdf_bytes:
-                    extracted_text = extract_text_from_pdf(pdf_bytes)
-                elif doi or url:
-                    extracted_text = download_and_extract_pdf(url=url, doi=doi)
-            except Exception as dl_err:
-                logger.warning("Download failed for '%s': %s", pub.get("title", ""), dl_err)
-                _pg({
-                    "stage": "download", "status": "fail",
-                    "index": i, "total": total, "detail": str(dl_err),
-                })
+            # Pull abstract from OpenAlex if we have a DOI. This is optional
+            # context for the model; failure is fine.
+            abstract = ""
+            if doi:
+                try:
+                    abstract = enrich_with_openalex_abstract(doi)
+                except Exception as e:
+                    logger.debug("abstract fetch failed for %s: %s", doi, e)
 
             source_entry = {
-                "title": pub.get("title", "Unknown"),
+                "title": title,
                 "authors": pub.get("authors", "Unknown"),
                 "year": pub.get("year", ""),
-                "doi": pub.get("doi"),
+                "doi": doi,
                 "url": pub.get("url"),
-                "pdf_bytes": pdf_bytes,
-                "text": extracted_text[:50000] if extracted_text else None,
+                "abstract": abstract or None,
             }
             session.chat_sources.append(source_entry)
 
-            # Build summary line
-            s = f"- {pub.get('title', 'Unknown')}"
+            # Build summary line for the model.
+            s = f"- {title}"
             if pub.get("authors"):
                 s += f" by {pub['authors']}"
             if pub.get("year"):
                 s += f" ({pub['year']})"
-            if pub.get("doi"):
-                s += f" [DOI: {pub['doi']}]"
-            if extracted_text:
-                texts_extracted += 1
+            if doi:
+                s += f" [DOI: {doi}]"
+            if abstract:
+                abstracts_fetched += 1
+                snippet = abstract[:800].replace("\n", " ").strip()
+                s += f"\n  ABSTRACT: {snippet}"
                 _pg({
-                    "stage": "download", "status": "ok",
+                    "stage": "metadata", "status": "ok",
                     "index": i, "total": total,
-                    "detail": f"Extracted {len(extracted_text) // 1024} KB",
+                    "detail": "abstract fetched",
                 })
-                # Include a text snippet for the model
-                snippet = extracted_text[:2000].replace("\n", " ").strip()
-                s += f"\n  TEXT EXCERPT: {snippet}..."
             else:
                 _pg({
-                    "stage": "download", "status": "fail",
+                    "stage": "metadata", "status": "ok",
                     "index": i, "total": total,
-                    "detail": "No PDF source succeeded",
+                    "detail": "metadata only",
                 })
-                s += " [could not download full text]"
             summaries.append(s)
 
         return {
             "papers_found": len(results),
-            "texts_extracted": texts_extracted,
+            "abstracts_fetched": abstracts_fetched,
             "papers": "\n".join(summaries),
         }
     except Exception as e:
         logger.error("search_literature failed: %s", e)
         return {"error": f"Search failed: {str(e)}"}
-
-
-def _execute_read_paper(args: dict, session) -> dict:
-    """Execute the read_paper tool."""
-    if not LITERATURE_AVAILABLE:
-        return {"error": "Literature libraries not installed."}
-
-    doi = args.get("doi", "")
-    url = args.get("url", "")
-
-    if not doi and not url:
-        return {"error": "Provide either a DOI or URL."}
-
-    try:
-        text = download_and_extract_pdf(url=url or "", doi=doi or None)
-        if not text or len(text.strip()) < 50:
-            return {"error": "Could not download or extract text from the paper."}
-
-        # Store text + PDF in the matching source
-        for src in session.chat_sources:
-            if (doi and src.get("doi") == doi) or (url and src.get("url") == url):
-                src["text"] = text[:50000]
-                break
-        else:
-            # Paper wasn't in sources yet — add it
-            session.chat_sources.append({
-                "title": f"Paper (DOI: {doi})" if doi else f"Paper ({url[:60]}...)",
-                "authors": "",
-                "year": "",
-                "doi": doi or None,
-                "url": url or None,
-                "pdf_bytes": None,
-                "text": text[:50000],
-            })
-
-        truncated = text[:MAX_PAPER_TEXT_CHARS]
-        if len(text) > MAX_PAPER_TEXT_CHARS:
-            truncated += f"\n\n[... truncated, full text is {len(text)} chars]"
-
-        return {"text": truncated}
-    except Exception as e:
-        logger.error("read_paper failed: %s", e)
-        return {"error": f"Failed to read paper: {str(e)}"}
 
 
 def _execute_get_current_peaks(args: dict, session) -> dict:
@@ -613,8 +503,45 @@ def _execute_get_analysis_summary(args: dict, session) -> dict:
 
 
 def _generate_fit_plot_png(session) -> Optional[bytes]:
-    """Generate a PNG of the fitted spectrum by reusing the viz route internals."""
-    if session.fit_params is None or session.num_peaks == 0:
+    """Generate a PNG of the fitted spectrum.
+
+    Priority order:
+      1. A single-spectrum fit in `session.fit_params` (Peak Fit tab).
+      2. As a fallback, the highest-R² pixel from map analysis — users who
+         only ran Map Analysis (not a single fit) still get a representative
+         spectrum plot instead of a "fresh fit required" error.
+    """
+    popt: Optional[np.ndarray] = None
+    num_peaks = session.num_peaks
+    representative_point: Optional[tuple[float, float]] = None
+
+    if session.fit_params is not None and num_peaks > 0:
+        popt = np.asarray(session.fit_params, dtype=float)
+    elif session.map_results is not None and "popt_json" in session.map_results:
+        # Pick the pixel with the best R² as the "representative spectrum".
+        try:
+            popt_pivot = session.map_results["popt_json"]
+            r2_pivot = session.map_results.get("r_squared")
+            if r2_pivot is not None:
+                r2_arr = r2_pivot.to_numpy()
+                # argmax ignoring NaN
+                flat = np.asarray(r2_arr, dtype=float).ravel()
+                if np.any(~np.isnan(flat)):
+                    best_flat_idx = int(np.nanargmax(flat))
+                    rows, cols = r2_arr.shape
+                    yi, xi = divmod(best_flat_idx, cols)
+                    popt_str = popt_pivot.iat[yi, xi]
+                    if isinstance(popt_str, str) and popt_str.strip():
+                        popt = np.asarray([float(v) for v in popt_str.split(",")], dtype=float)
+                        num_peaks = int(len(popt) // 4)
+                        representative_point = (
+                            float(popt_pivot.columns[xi]),
+                            float(popt_pivot.index[yi]),
+                        )
+        except Exception as e:
+            logger.debug("map-fallback for fit plot failed: %s", e)
+
+    if popt is None or num_peaks == 0:
         return None
 
     try:
@@ -624,8 +551,12 @@ def _generate_fit_plot_png(session) -> Optional[bytes]:
         )
         from models.schemas import FitPlotRequest
 
-        raman_shift, intensity = _get_working_spectrum(session, None, None, apply_processing=True)
-        popt = np.asarray(session.fit_params, dtype=float)
+        raman_shift, intensity = _get_working_spectrum(
+            session,
+            representative_point[0] if representative_point else None,
+            representative_point[1] if representative_point else None,
+            apply_processing=True,
+        )
         peak_shape = getattr(session, "peak_shape", "lorentzian")
 
         body = FitPlotRequest(
@@ -634,11 +565,14 @@ def _generate_fit_plot_png(session) -> Optional[bytes]:
             show_residuals=True,
         )
         fig = _build_fit_figure(
-            raman_shift, intensity, popt, session.num_peaks, body,
+            raman_shift, intensity, popt, num_peaks, body,
             show_residuals=True,
             peak_shape=peak_shape,
         )
-        fig.update_layout(width=800, height=500)
+        title = "Fitted Raman spectrum"
+        if representative_point is not None:
+            title += f" — best-R² pixel ({representative_point[0]:.1f}, {representative_point[1]:.1f})"
+        fig.update_layout(width=800, height=500, title=title)
         return fig.to_image(format="png", scale=2)
     except Exception as e:
         logger.error("Failed to generate fit plot: %s", e)
@@ -683,9 +617,24 @@ def _generate_heatmap_png(
 
 def _execute_get_spectrum_image(args: dict, session) -> dict:
     """Generate and return spectrum image as base64."""
+    has_any_fit = (
+        session.fit_params is not None
+        or (session.map_results is not None and "popt_json" in session.map_results)
+    )
     img = _generate_fit_plot_png(session)
     if img is None:
-        return {"error": "No fitted spectrum available. The user needs to perform a fit first."}
+        if not has_any_fit:
+            return {"error": "No fitted spectrum available. The user needs to perform a fit first."}
+        # There IS fit data but rendering failed — likely kaleido / PNG export
+        # crashed (common inside a Nuitka bundle if the kaleido executable
+        # folder wasn't included). Tell the AI to proceed WITHOUT visual
+        # attachment rather than claim the user needs to refit.
+        return {
+            "error": (
+                "A fit exists but the plot renderer is unavailable in this build. "
+                "Skip the visual and continue the analysis using the numeric peak parameters."
+            )
+        }
     return {"image_base64": base64.b64encode(img).decode(), "description": "Fitted Raman spectrum plot"}
 
 
@@ -1254,7 +1203,6 @@ def _execute_get_feature_matrix_info(args: dict, session) -> dict:
 # Tool dispatcher
 TOOL_EXECUTORS = {
     "search_literature": _execute_search_literature,
-    "read_paper": _execute_read_paper,
     "get_current_peaks": _execute_get_current_peaks,
     "get_analysis_summary": _execute_get_analysis_summary,
     "get_spectrum_image": _execute_get_spectrum_image,
@@ -1294,7 +1242,10 @@ def _build_system_prompt(session) -> str:
 
     context_lines.append(f"- Background subtracted: {'Yes' if session.background_subtracted else 'No'}")
 
-    if session.fit_params is not None:
+    has_single_fit = session.fit_params is not None
+    has_map_fit = session.map_results is not None and "popt_json" in session.map_results
+
+    if has_single_fit:
         context_lines.append(f"- Fit performed: Yes ({session.num_peaks} peaks, {getattr(session, 'peak_shape', 'lorentzian')})")
         if session.fit_info:
             r2 = session.fit_info.get("r_squared")
@@ -1308,6 +1259,13 @@ def _build_system_prompt(session) -> str:
                 positions.append(f"{session.fit_params[idx]:.1f}")
         if positions:
             context_lines.append(f"- Fitted peak positions (cm^-1): {', '.join(positions)}")
+    elif has_map_fit:
+        # Map analysis covers every pixel — treat it as "fit performed" so the
+        # AI knows it can ask for a spectrum plot (fallback picks the best-R²
+        # pixel) without mistakenly saying "no fit yet".
+        context_lines.append(
+            f"- Fit performed: Yes (via map analysis — {session.num_peaks} peaks per pixel)"
+        )
     else:
         context_lines.append("- Fit performed: No")
 
@@ -1347,13 +1305,15 @@ def _build_system_prompt(session) -> str:
         if avail:
             heatmap_params_hint = f"\nAvailable heatmap parameters: {', '.join(avail)}"
 
-    return f"""You are a Raman spectroscopy research assistant integrated into RamanLab Pro.
+    return f"""You are a Raman spectroscopy research assistant integrated into Spectra.
 
 Current analysis context:
 {context_block}{heatmap_params_hint}
 
 ## Your capabilities
-You have tools to: search scientific literature (Google Scholar + auto-download via Sci-Hub), read your user's fitted peaks, view their spectrum and heatmaps, and get an analysis summary.
+You have tools to: search scientific literature (Google Scholar metadata + OpenAlex abstracts, legal sources only), read your user's fitted peaks, view their spectrum and heatmaps, and get an analysis summary.
+
+You do NOT have access to full-text PDFs of papers. Cite findings from the abstracts you receive, and refer the user to the DOI if they want to read the full paper themselves.
 
 ## Rules for using tools
 
@@ -1370,10 +1330,11 @@ You have tools to: search scientific literature (Google Scholar + auto-download 
 - Do NOT write things like "please fit first, I'll wait". Just answer what the user asked, using literature data.
 
 ### Literature search
-- When searching, the tool automatically tries open-access sources first (Unpaywall, OpenAlex, arXiv), then Sci-Hub as fallback
-- You'll receive text excerpts directly — use them to cite specific findings
-- Always cite: author, year, and specific wavenumber values mentioned
-- After searching, provide a detailed analysis comparing literature values with the user's peaks
+- The `search_literature` tool returns metadata only: title, authors, year, DOI, and (when available) the OpenAlex abstract. No full-text PDFs are fetched.
+- Always cite: author, year, DOI, and specific wavenumber values mentioned in the abstract or in your prior knowledge.
+- If the abstract is missing or insufficient, be explicit: cite the paper by DOI and tell the user they can open the DOI link to read it.
+- NEVER offer to "download the PDF" or "fetch the full text" — that capability has been removed.
+- After searching, provide a detailed analysis comparing literature values with the user's peaks.
 
 ### Multivariate Analysis (PCA/NMF/UMAP/t-SNE/clustering/PLS-DA)
 MANDATORY WORKFLOW — do NOT deviate, do NOT render figures on your own:
@@ -1803,9 +1764,7 @@ class RamanAgent:
                                         "year": src.get("year", ""),
                                         "doi": src.get("doi"),
                                         "url": src.get("url"),
-                                        # Frontend uses this to decide whether
-                                        # to render the "View PDF" button.
-                                        "has_pdf": bool(src.get("pdf_bytes")),
+                                        "has_abstract": bool(src.get("abstract")),
                                     },
                                     "index": self.session.chat_sources.index(src),
                                 }
@@ -1825,11 +1784,6 @@ class RamanAgent:
                         if tool_name == "search_literature":
                             n = result.get("papers_found", 0)
                             summary = f"Found {n} papers"
-                        elif tool_name == "read_paper":
-                            if "text" in result:
-                                summary = f"Read paper ({len(result['text'])} chars)"
-                            else:
-                                summary = result.get("error", "Failed to read")
                         elif tool_name == "get_spectrum_image":
                             summary = "Generated spectrum image"
                         elif tool_name == "get_heatmap_image":

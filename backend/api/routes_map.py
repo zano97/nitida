@@ -109,6 +109,25 @@ def _run_map_analysis(session, body, job_id):
         session.peak_shape = peak_shape
         session.map_progress = 1.0
         session.map_running = False
+
+        # Register the auto-generated peak amplitude ratios as expressions
+        # so `_recalc_custom_at_pixel` refreshes them after refit/revert.
+        # `core.map_analysis._process_single_spectrum` computes
+        # `ratio_pJ_pK = peakJ_amp / peakK_amp` for every unique pair
+        # (lines 281-290 of map_analysis.py). Without registering the
+        # expression here, those pivots stay frozen at their map-analysis
+        # values and heatmap refits leave derived-ratio pixels unchanged.
+        if not hasattr(session, "custom_parameter_expressions") or \
+                session.custom_parameter_expressions is None:
+            session.custom_parameter_expressions = {}
+        for j in range(num_peaks):
+            for k in range(j + 1, num_peaks):
+                key = f"ratio_p{j + 1}_p{k + 1}"
+                if key in results:
+                    session.custom_parameter_expressions[key] = (
+                        f"peak{j + 1}_amp / peak{k + 1}_amp"
+                    )
+
         # A fresh map fit replaces everything — bump so heatmap/surface
         # query keys change and stale previous-map plots get evicted.
         session.map_results_version += 1
@@ -294,6 +313,135 @@ def _locate_in_pivot(pivot, x: float, y: float):
     return int(np.argmin(np.abs(idx_arr - y))), int(np.argmin(np.abs(col_arr - x)))
 
 
+# ---------------------------------------------------------------------------
+# Custom parameter expression evaluation
+# ---------------------------------------------------------------------------
+#
+# Custom parameters (e.g. "ratio_p1_p2 = peak1_amp / peak2_amp") are user-
+# authored expressions saved via POST /api/map/custom-parameter. They are
+# evaluated ONCE at creation time and stored as a pivot in session.map_results.
+# Without further care, any refit that changes the underlying peak pivots
+# would leave the derived custom pivot STALE — the user refits a pixel,
+# peak1_amp updates, but the ratio heatmap still shows the old color because
+# ratio_p1_p2 was frozen at creation.
+#
+# Fix: remember the original expression string in
+# session.custom_parameter_expressions, and after any single-pixel mutation
+# (refit / revert), re-evaluate each expression JUST at that (yi, xi) cell
+# — not the whole 121×121 grid, which would be wasteful. The expression is
+# element-wise numpy, so the per-pixel scalar result is exactly what a
+# full-grid recomputation would produce at that cell.
+
+_SAFE_NUMPY_NAMES = [
+    # constants
+    'pi', 'e', 'inf', 'nan',
+    # core arithmetic
+    'sqrt', 'cbrt', 'square', 'abs', 'absolute',
+    'exp', 'exp2', 'expm1', 'log', 'log2', 'log10', 'log1p',
+    'power', 'sign', 'floor', 'ceil', 'round', 'rint', 'trunc',
+    # trig
+    'sin', 'cos', 'tan', 'arcsin', 'arccos', 'arctan', 'arctan2',
+    'sinh', 'cosh', 'tanh', 'deg2rad', 'rad2deg',
+    # element-wise reducers / selection
+    'maximum', 'minimum', 'clip', 'where',
+    # array-reducing
+    'mean', 'median', 'std', 'var', 'sum', 'prod', 'min', 'max',
+    'nanmean', 'nanmedian', 'nanstd', 'nanvar', 'nansum', 'nanprod',
+    'nanmax', 'nanmin',
+]
+
+
+def _normalize_expression(expression: str) -> str:
+    """Pre-process user expression: unicode math → ASCII, ^ → ** ."""
+    unicode_map = {
+        'π': 'pi', 'Π': 'pi',
+        '×': '*', '·': '*', '−': '-', '–': '-', '—': '-',
+        '÷': '/',
+        '∞': 'inf',
+    }
+    for src, dst in unicode_map.items():
+        expression = expression.replace(src, dst)
+    return expression.replace('^', '**')
+
+
+def _build_expression_namespace(map_values_at_cell: dict) -> dict:
+    """Build the eval namespace for a custom expression.
+
+    `map_values_at_cell` is a dict of scalar floats like
+    {"peak1_amp": 1018.46, "peak2_amp": 315.19, ...} when evaluating for
+    a single pixel, OR a dict of 2D numpy arrays when evaluating full-map.
+    Both forms work because numpy math is polymorphic scalar/array.
+    """
+    ns: dict = {}
+    for key, val in map_values_at_cell.items():
+        if key == "popt_json":
+            continue
+        safe_key = key.replace(' ', '_').replace('-', '_')
+        ns[safe_key] = val
+        ns[key] = val
+    safe_funcs = {name: getattr(np, name) for name in _SAFE_NUMPY_NAMES if hasattr(np, name)}
+    ns.update(safe_funcs)
+    ns['np'] = type('np', (), safe_funcs)()
+    ns.setdefault('ln', np.log)
+    return ns
+
+
+def _recalc_custom_at_pixel(session, x: float, y: float) -> None:
+    """Re-evaluate every stored custom expression at the single (yi, xi)
+    cell matching (x, y), updating session.map_results[param_name] in place.
+
+    Skipped silently if the session has no stored expressions — older
+    sessions created before this field existed just won't auto-refresh,
+    which matches the historical behavior (no regression).
+    """
+    exprs = getattr(session, "custom_parameter_expressions", None)
+    if not exprs:
+        return
+    # Build a scalar namespace by sampling every BASE pivot at (yi, xi).
+    base_vals: dict = {}
+    first_param = None
+    for key, pivot in session.map_results.items():
+        if key in exprs:
+            continue  # skip custom params — we're about to overwrite these
+        if key == "popt_json":
+            continue
+        try:
+            yi, xi = _locate_in_pivot(pivot, x, y)
+            base_vals[key] = float(pivot.iloc[yi, xi])
+        except Exception:  # noqa: BLE001
+            continue
+        if first_param is None:
+            first_param = key
+
+    if first_param is None:
+        return
+
+    ns = _build_expression_namespace(base_vals)
+    # Use the first base pivot's indexing to resolve (yi, xi) for writes.
+    write_pivot_ref = session.map_results[first_param]
+    yi, xi = _locate_in_pivot(write_pivot_ref, x, y)
+
+    for param_name, expr in exprs.items():
+        try:
+            normalized = _normalize_expression(expr)
+            scalar = eval(normalized, {"__builtins__": {}}, ns)
+            pivot = session.map_results.get(param_name)
+            if pivot is None:
+                continue
+            old = pivot.iloc[yi, xi]
+            pivot.iloc[yi, xi] = float(scalar) if scalar is not None else float("nan")
+            session.map_results[param_name] = pivot  # explicit re-bind
+            print(
+                f"[custom-recalc] {param_name} at (yi={yi}, xi={xi}): "
+                f"{old!r} -> {pivot.iloc[yi, xi]!r}  (expr={expr!r})",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Don't block the refit on a single bad expression; log and skip.
+            print(f"[custom-recalc] SKIP {param_name} ({expr!r}): {exc}",
+                  flush=True)
+
+
 @router.post("/revert-point")
 async def revert_point(request: Request, x: float, y: float):
     """Revert a refitted point back to its original map analysis values."""
@@ -308,22 +456,48 @@ async def revert_point(request: Request, x: float, y: float):
     orig = session.refitted_points[point_key]
     num_peaks = session.num_peaks
 
-    for j in range(num_peaks):
-        for suffix in ["amp", "pos", "fwhm"]:
-            key = f"peak{j + 1}_{suffix}"
-            if key in session.map_results and key in orig:
-                pivot = session.map_results[key]
-                yi, xi = _locate_in_pivot(pivot, x, y)
-                pivot.iloc[yi, xi] = orig[key]
-    if "r_squared" in orig and "r_squared" in session.map_results:
-        pivot = session.map_results["r_squared"]
-        yi, xi = _locate_in_pivot(pivot, x, y)
-        pivot.iloc[yi, xi] = orig["r_squared"]
+    # Restore every per-peak parameter that was snapshotted on first refit.
+    # `eta` was missing previously — that's why the shape factor got stuck on
+    # the refitted value. `popt_json` is restored below (single row).
+    try:
+        for j in range(num_peaks):
+            for suffix in ("amp", "pos", "fwhm", "eta"):
+                key = f"peak{j + 1}_{suffix}"
+                if key in session.map_results and key in orig and orig[key] is not None:
+                    pivot = session.map_results[key]
+                    yi, xi = _locate_in_pivot(pivot, x, y)
+                    pivot.iloc[yi, xi] = orig[key]
+        if "r_squared" in orig and "r_squared" in session.map_results and orig["r_squared"] is not None:
+            pivot = session.map_results["r_squared"]
+            yi, xi = _locate_in_pivot(pivot, x, y)
+            pivot.iloc[yi, xi] = orig["r_squared"]
+        if "popt_json" in orig and "popt_json" in session.map_results and orig["popt_json"] is not None:
+            pivot = session.map_results["popt_json"]
+            yi, xi = _locate_in_pivot(pivot, x, y)
+            pivot.iloc[yi, xi] = orig["popt_json"]
+    except Exception as exc:  # noqa: BLE001
+        # Surface the real cause — "Revert failed" toast in the frontend used
+        # to hide whether it was a lookup error, a type error, etc.
+        import logging as _logging
+        _logging.getLogger(__name__).exception("revert-point failed")
+        raise HTTPException(status_code=500, detail=f"Revert failed: {exc}")
 
     del session.refitted_points[point_key]
+
+    # After restoring the BASE pivots, re-evaluate any derived custom
+    # parameter at this pixel so ratio/ratio-like heatmaps reflect the
+    # reverted values too. Without this, a user who has a custom "ratio"
+    # active would see the refit color disappear (peaks reverted) but the
+    # custom param still showing the refit-era value → confusing.
+    _recalc_custom_at_pixel(session, x, y)
+
     session.map_results_version += 1
 
-    return {"success": True, "message": "Reverted to original fit"}
+    return {
+        "success": True,
+        "message": "Reverted to original fit",
+        "map_results_version": int(session.map_results_version),
+    }
 
 
 @router.post("/heatmap")
@@ -435,63 +609,21 @@ async def calculate_custom_parameter(request: Request, body: CustomParameterRequ
         raise HTTPException(status_code=404, detail="No map results available")
 
     results = session.map_results
-    expression = body.expression
+    # Normalize once here; the SAME normalized string is what we save, so
+    # the per-pixel recalc later uses the exact user-intended expression.
+    expression = _normalize_expression(body.expression)
 
-    # Build a namespace with all available numeric parameters
-    namespace = {}
+    # Build a full-map namespace (2D numpy arrays). numpy math is element-
+    # wise so the result is a 2D array we pivot straight back.
+    map_arrays: dict = {}
     for key, pivot in results.items():
         if key == "popt_json":
-            continue  # skip string-valued column
+            continue
         try:
-            arr = pivot.values.astype(float)
+            map_arrays[key] = pivot.values.astype(float)
         except (ValueError, TypeError):
-            continue  # skip non-numeric columns
-        safe_key = key.replace(' ', '_').replace('-', '_')
-        namespace[safe_key] = arr
-        namespace[key] = arr
-
-    # Safe subset of numpy — no __import__, __loader__, etc.
-    # These are exposed BOTH at top level (so "pi", "sqrt", ... work as
-    # users naturally expect) AND under the "np" namespace (so "np.pi" still
-    # works for people who prefer it).
-    _SAFE_NUMPY_NAMES = [
-        # constants
-        'pi', 'e', 'inf', 'nan',
-        # core arithmetic
-        'sqrt', 'cbrt', 'square', 'abs', 'absolute',
-        'exp', 'exp2', 'expm1', 'log', 'log2', 'log10', 'log1p',
-        'power', 'sign', 'floor', 'ceil', 'round', 'rint', 'trunc',
-        # trig
-        'sin', 'cos', 'tan', 'arcsin', 'arccos', 'arctan', 'arctan2',
-        'sinh', 'cosh', 'tanh', 'deg2rad', 'rad2deg',
-        # element-wise reducers / selection
-        'maximum', 'minimum', 'clip', 'where',
-        # array-reducing (scalar output — rarely used here but safe)
-        'mean', 'median', 'std', 'var', 'sum', 'prod', 'min', 'max',
-        'nanmean', 'nanmedian', 'nanstd', 'nanvar', 'nansum', 'nanprod',
-        'nanmax', 'nanmin',
-    ]
-    safe_funcs = {name: getattr(np, name) for name in _SAFE_NUMPY_NAMES if hasattr(np, name)}
-    namespace.update(safe_funcs)
-    # Also expose the numpy module under "np" for users who write np.pi etc.
-    safe_np = type('np', (), safe_funcs)()
-    namespace['np'] = safe_np
-    # Common math aliases users reach for.
-    namespace.setdefault('ln', np.log)
-
-    # Pre-process the expression for user-friendliness:
-    #   • Unicode math symbols → ASCII equivalents
-    #   • "^" (which is XOR in Python) → "**" for exponentiation,
-    #     matching how scientific users write formulas on paper.
-    unicode_map = {
-        'π': 'pi', 'Π': 'pi',
-        '×': '*', '·': '*', '−': '-', '–': '-', '—': '-',
-        '÷': '/',
-        '∞': 'inf',
-    }
-    for src, dst in unicode_map.items():
-        expression = expression.replace(src, dst)
-    expression = expression.replace('^', '**')
+            continue
+    namespace = _build_expression_namespace(map_arrays)
 
     try:
         result_array = eval(expression, {"__builtins__": {}}, namespace)
@@ -506,6 +638,15 @@ async def calculate_custom_parameter(request: Request, body: CustomParameterRequ
     # Store in map results + bump version so heatmap/surface queries refetch.
     param_name = body.name or f"custom_{len(results)}"
     session.map_results[param_name] = result_pivot
+
+    # CRUCIAL: remember the expression so refit/revert can auto-recompute
+    # this pixel later. Without this, the custom pivot goes stale on every
+    # subsequent refit and the heatmap color stops reflecting the fit.
+    if not hasattr(session, "custom_parameter_expressions") or \
+            session.custom_parameter_expressions is None:
+        session.custom_parameter_expressions = {}
+    session.custom_parameter_expressions[param_name] = expression
+
     session.map_results_version += 1
 
     # Return as heatmap data
@@ -519,6 +660,7 @@ async def calculate_custom_parameter(request: Request, body: CustomParameterRequ
         "x": [float(x) for x in template.columns.tolist()],
         "y": [float(y) for y in template.index.tolist()],
         "z": z_data,
+        "map_results_version": int(session.map_results_version),
     }
 
 
@@ -612,42 +754,94 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
                     orig[f"peak{j + 1}_fwhm"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_fwhm"), body.x, body.y)
                     orig[f"peak{j + 1}_eta"] = _lookup_pivot(session.map_results.get(f"peak{j + 1}_eta"), body.x, body.y)
                 orig["r_squared"] = _lookup_pivot(session.map_results.get("r_squared"), body.x, body.y)
+                # popt_json is a comma-joined string, NOT a float. _lookup_pivot
+                # would try `float(...)` and discard the value; use the raw
+                # variant to preserve the string so revert can restore it.
+                orig["popt_json"] = _lookup_pivot_raw(session.map_results.get("popt_json"), body.x, body.y)
                 orig["refit_count"] = 0
                 session.refitted_points[point_key] = orig
             session.refitted_points[point_key]["refit_count"] = session.refitted_points[point_key].get("refit_count", 0) + 1
 
+            def _write_cell(key: str, value) -> None:
+                """Write a single cell into session.map_results[key].
+
+                Under pandas 3.0 Copy-on-Write, `iloc` writes on a local
+                reference still propagate for plain dict-held DataFrames
+                (confirmed by test), but we re-assign the key explicitly
+                afterwards as belt-and-suspenders — if a future pandas or
+                a weird object chain ever broke in-place mutation, the
+                re-assignment guarantees the dict sees the new value.
+
+                The log includes `id(session)` and `id(session.map_results)`
+                so we can cross-check against the heatmap-read log and
+                confirm we're mutating the same object the reader sees —
+                this nails down whether Nuitka creates duplicate session
+                instances (a documented failure mode for bundled apps).
+                """
+                pivot = session.map_results[key]
+                yi, xi = _locate_in_pivot(pivot, body.x, body.y)
+                old = pivot.iloc[yi, xi]
+                pivot.iloc[yi, xi] = value
+                session.map_results[key] = pivot  # explicit re-bind
+                print(
+                    f"[refit-write] sid={id(session):x} mid={id(session.map_results):x} "
+                    f"{key} at (yi={yi}, xi={xi}): {old!r} -> {value!r}",
+                    flush=True,
+                )
+
             for j in range(body.num_peaks):
-                key_pos = f'peak{j + 1}_pos'
-                key_amp = f'peak{j + 1}_amp'
-                key_fwhm = f'peak{j + 1}_fwhm'
-                key_eta = f'peak{j + 1}_eta'
                 c_slot = float(popt[j * 4 + 2])
                 d_slot = float(popt[j * 4 + 3])
-                if key_pos in session.map_results:
-                    pivot = session.map_results[key_pos]
-                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                    pivot.iloc[yi, xi] = float(popt[j * 4 + 1])
-                if key_amp in session.map_results:
-                    pivot = session.map_results[key_amp]
-                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                    pivot.iloc[yi, xi] = float(popt[j * 4])
-                if key_fwhm in session.map_results:
-                    pivot = session.map_results[key_fwhm]
-                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                    pivot.iloc[yi, xi] = compute_fwhm(peak_shape, c_slot, d_slot)
-                if key_eta in session.map_results:
-                    pivot = session.map_results[key_eta]
-                    yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                    pivot.iloc[yi, xi] = eta_for_shape(peak_shape, d_slot)
+                if f'peak{j + 1}_pos' in session.map_results:
+                    _write_cell(f'peak{j + 1}_pos', float(popt[j * 4 + 1]))
+                if f'peak{j + 1}_amp' in session.map_results:
+                    _write_cell(f'peak{j + 1}_amp', float(popt[j * 4]))
+                if f'peak{j + 1}_fwhm' in session.map_results:
+                    _write_cell(f'peak{j + 1}_fwhm', compute_fwhm(peak_shape, c_slot, d_slot))
+                if f'peak{j + 1}_eta' in session.map_results:
+                    _write_cell(f'peak{j + 1}_eta', eta_for_shape(peak_shape, d_slot))
             if "r_squared" in session.map_results and fit_info.get("r_squared") is not None:
-                pivot = session.map_results["r_squared"]
-                yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                pivot.iloc[yi, xi] = float(fit_info["r_squared"])
+                _write_cell("r_squared", float(fit_info["r_squared"]))
             # Store full popt so the real fit can be displayed later
             if "popt_json" in session.map_results:
-                pivot = session.map_results["popt_json"]
-                yi, xi = _locate_in_pivot(pivot, body.x, body.y)
-                pivot.iloc[yi, xi] = ",".join(str(float(v)) for v in popt)
+                _write_cell("popt_json", ",".join(str(float(v)) for v in popt))
+
+            # Re-evaluate every stored custom parameter expression at THIS
+            # pixel only. This is what makes derived heatmaps (like
+            # "peak1_amp / peak2_amp") refresh after a refit — previously
+            # the custom pivot was frozen at creation and a refit would
+            # update peak1_amp but leave the ratio visually unchanged.
+            # Per-pixel, not full-map, because the expression is element-
+            # wise so only this one cell can have changed.
+            _exprs_state = getattr(session, "custom_parameter_expressions", None)
+            # Also handle the case where map_results contains a param that's
+            # NOT in base peaks (i.e. it's user-derived) but we don't have an
+            # expression stored for it — means it was created before the new
+            # code path. In that case, warn loudly so the user knows to
+            # recreate it.
+            _base_keys = {
+                k for k in session.map_results.keys()
+                if k in ("popt_json", "r_squared")
+                or k.startswith("peak")
+            }
+            _custom_keys = [k for k in session.map_results.keys()
+                            if k not in _base_keys]
+            _missing = [k for k in _custom_keys
+                        if not _exprs_state or k not in _exprs_state]
+            print(
+                f"[refit-recalc] exprs_stored={list(_exprs_state) if _exprs_state else []} "
+                f"custom_in_map={_custom_keys} missing_expressions={_missing}",
+                flush=True,
+            )
+            if _missing:
+                print(
+                    f"[refit-recalc] WARNING: {_missing} were created before "
+                    "expressions were tracked — delete and re-create them via "
+                    "the Custom Parameter Calculator so auto-recalc works.",
+                    flush=True,
+                )
+            _recalc_custom_at_pixel(session, body.x, body.y)
+
             session.map_results_version += 1
 
         peaks_info = []
@@ -671,6 +865,12 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
             "raman_shift": raman_shift.tolist(),
             "intensity": intensity.tolist(),
             "fitted": fitted.tolist(),
+            # Echo the post-refit version so the frontend can push it
+            # directly into its ["map","results"] cache via setQueryData
+            # without needing a second round-trip. Eliminates the race where
+            # the heatmap re-fetches BEFORE the /map/results GET has landed
+            # with the bumped version.
+            "map_results_version": int(getattr(session, 'map_results_version', 0)),
         }
 
     except Exception as e:

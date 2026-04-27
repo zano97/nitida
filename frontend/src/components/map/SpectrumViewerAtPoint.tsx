@@ -171,10 +171,18 @@ export function SpectrumViewerAtPoint({
         );
       }
       if (r.popt.length > 0) setBaseline(r.popt[r.popt.length - 1]);
-      // Remove cached heatmap/surface plots so they refetch with updated data
-      // (invalidateQueries alone isn't enough because refetchOnMount=false globally)
+      // Atomic update: push the new `map_results_version` echoed by the
+      // refit response directly into the ["map","results"] cache so
+      // HeatmapPanel/SurfacePanel see the key change instantly and fire
+      // a fresh fetch without waiting on an async refetch round-trip.
+      if (typeof r.map_results_version === "number") {
+        qc.setQueryData(["map", "results"], (prev: any) =>
+          prev ? { ...prev, map_results_version: r.map_results_version } : prev,
+        );
+      }
       qc.removeQueries({ queryKey: ["viz", "heatmap-plot"] });
       qc.removeQueries({ queryKey: ["viz", "surface-plot"] });
+      qc.refetchQueries({ queryKey: ["map", "results"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       qc.invalidateQueries({ queryKey: ["data", "info"] });
       viewMut.mutate({ tx: x, ty: y, tmode: "fitted", popt: r.popt });
@@ -187,12 +195,18 @@ export function SpectrumViewerAtPoint({
   // ── Revert to original map fit ────────────────────────────────────────
   const revertMut = useMutation({
     mutationFn: () => revertPoint(x, y),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setIsRefitted(false);
       setOriginalParams(null);
       loadPoint(x, y);
+      if (typeof r.map_results_version === "number") {
+        qc.setQueryData(["map", "results"], (prev: any) =>
+          prev ? { ...prev, map_results_version: r.map_results_version } : prev,
+        );
+      }
       qc.removeQueries({ queryKey: ["viz", "heatmap-plot"] });
       qc.removeQueries({ queryKey: ["viz", "surface-plot"] });
+      qc.refetchQueries({ queryKey: ["map", "results"] });
       qc.invalidateQueries({ queryKey: ["map"] });
     },
     onError: (err: any) => {

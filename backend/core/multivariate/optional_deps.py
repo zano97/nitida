@@ -30,10 +30,17 @@ class OptionalDependencyMissing(RuntimeError):
         self.install_hint = install_hint
 
 
+_import_errors: dict[str, str] = {}
+
+
 def _try_import(name: str):
     try:
-        return importlib.import_module(name)
-    except Exception:
+        mod = importlib.import_module(name)
+        _import_errors.pop(name, None)
+        return mod
+    except Exception as exc:
+        # Remember the reason so /api/mva/capabilities can surface it.
+        _import_errors[name] = f"{type(exc).__name__}: {exc}"
         return None
 
 
@@ -48,8 +55,11 @@ def capabilities() -> dict:
     """Snapshot of optional-dependency availability.
 
     Returns a plain dict so it can be JSON-serialized by the API layer.
+    When a library is missing, `errors[<name>]` holds the exception message
+    so we can diagnose what went wrong inside a Nuitka bundle (missing
+    package data, broken C-extension, etc.).
     """
-    return {
+    caps = {
         "sklearn": _version("sklearn"),
         "umap": _try_import("umap") is not None,
         "pymcr": _try_import("pymcr") is not None,
@@ -57,6 +67,8 @@ def capabilities() -> dict:
         "msgpack": _try_import("msgpack") is not None,
         "asteval": _try_import("asteval") is not None,
     }
+    caps["errors"] = dict(_import_errors)
+    return caps
 
 
 def is_available(name: str) -> bool:

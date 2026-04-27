@@ -57,49 +57,94 @@ def _read_text_file(path: str) -> str:
 
 
 def get_spectrum_from_point(data: pd.DataFrame, x, y) -> pd.DataFrame:
-    """Get spectrum data for a specific point in the map."""
+    """Get spectrum data for a specific point in the map.
+
+    Pipeline:
+      1. Resolve which columns hold x / y / Raman_shift (handles the three
+         schemas we've seen in the wild: canonical names, case-variants,
+         integer-indexed columns).
+      2. Try a strict match with `np.isclose(atol=0.5)` — covers normal
+         float drift from the frontend.
+      3. If that returns empty, fall back to the nearest unique (x, y) pair
+         by Euclidean distance. This saves us from spurious 404s on
+         `/viz/fitted-spectrum-plot` after a refit when the frontend passes
+         coordinates that drift slightly past the 0.5 tolerance (e.g. from
+         Plotly's click-event on a continuous heatmap axis).
+
+    Returns an empty DataFrame only when the data itself is unusable.
+    """
     if data is None or data.empty:
         return pd.DataFrame()
 
     COORD_TOLERANCE = 0.5
 
+    # ---- Step 1: figure out which columns hold coords + Raman shift ----
+    xcol: object | None = None
+    ycol: object | None = None
+    scol: object | None = None
+    rename_to_canonical: dict = {}
+
     required_cols = ['x', 'y', 'Raman_shift']
     if all(col in data.columns for col in required_cols):
-        point_data = data[
-            np.isclose(data['x'], x, atol=COORD_TOLERANCE) &
-            np.isclose(data['y'], y, atol=COORD_TOLERANCE)
-        ].sort_values('Raman_shift')
-        return point_data
+        xcol, ycol, scol = 'x', 'y', 'Raman_shift'
+    else:
+        data_cols_lower = {str(col).lower(): col for col in data.columns}
+        if all(req.lower() in data_cols_lower for req in required_cols):
+            xcol = data_cols_lower['x']
+            ycol = data_cols_lower['y']
+            scol = data_cols_lower['raman_shift']
+        else:
+            cols = list(data.columns)
+            if len(cols) >= 3:
+                try:
+                    first_three = cols[:3]
+                    if (all(isinstance(c, int) for c in first_three)
+                            and 0 in cols and 1 in cols and 2 in cols):
+                        xcol, ycol, scol = 0, 1, 2
+                        rename_to_canonical = {0: 'x', 1: 'y', 2: 'Raman_shift'}
+                        if 3 in cols:
+                            rename_to_canonical[3] = 'Intensity'
+                except (KeyError, TypeError):
+                    pass
 
-    data_cols_lower = {str(col).lower(): col for col in data.columns}
-    if all(req.lower() in data_cols_lower for req in required_cols):
-        actual_x = data_cols_lower['x']
-        actual_y = data_cols_lower['y']
-        actual_shift = data_cols_lower['raman_shift']
-        point_data = data[
-            np.isclose(data[actual_x], x, atol=COORD_TOLERANCE) &
-            np.isclose(data[actual_y], y, atol=COORD_TOLERANCE)
-        ].sort_values(actual_shift)
-        return point_data
+    if xcol is None or ycol is None or scol is None:
+        return pd.DataFrame()
 
-    cols = list(data.columns)
-    if len(cols) >= 3:
+    # ---- Step 2: strict match with 0.5 tolerance ----
+    mask = (
+        np.isclose(data[xcol], x, atol=COORD_TOLERANCE) &
+        np.isclose(data[ycol], y, atol=COORD_TOLERANCE)
+    )
+    point_data = data[mask].sort_values(scol)
+
+    # ---- Step 3: closest-pixel fallback if strict match is empty ----
+    if point_data.empty:
         try:
-            first_three = cols[:3]
-            if all(isinstance(c, int) for c in first_three) and 0 in cols and 1 in cols and 2 in cols:
-                point_data = data[
-                    np.isclose(data[0], x, atol=COORD_TOLERANCE) &
-                    np.isclose(data[1], y, atol=COORD_TOLERANCE)
-                ].sort_values(2)
-                rename_dict = {0: 'x', 1: 'y', 2: 'Raman_shift'}
-                if 3 in cols:
-                    rename_dict[3] = 'Intensity'
-                point_data = point_data.rename(columns=rename_dict)
-                return point_data
-        except (KeyError, TypeError):
-            pass
+            unique_pts = data[[xcol, ycol]].drop_duplicates()
+            if unique_pts.empty:
+                return pd.DataFrame()
+            dx = unique_pts[xcol].to_numpy(dtype=float) - float(x)
+            dy = unique_pts[ycol].to_numpy(dtype=float) - float(y)
+            d2 = dx * dx + dy * dy
+            idx = int(np.argmin(d2))
+            nearest = unique_pts.iloc[idx]
+            nx, ny = nearest[xcol], nearest[ycol]
+            print(
+                f"[get_spectrum_from_point] strict lookup ({x}, {y}) empty — "
+                f"using nearest ({nx}, {ny}), dist={float(np.sqrt(d2[idx])):.3f}",
+                flush=True,
+            )
+            point_data = data[
+                (data[xcol] == nx) & (data[ycol] == ny)
+            ].sort_values(scol)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[get_spectrum_from_point] nearest fallback failed: {exc}", flush=True)
+            return pd.DataFrame()
 
-    return pd.DataFrame()
+    if rename_to_canonical and not point_data.empty:
+        point_data = point_data.rename(columns=rename_to_canonical)
+
+    return point_data
 
 
 @router.post("/upload")

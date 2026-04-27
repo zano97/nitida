@@ -9,12 +9,67 @@ literature search with an interactive chat interface.
 import asyncio
 import json
 import logging
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import StreamingResponse, Response
+from fastapi.responses import StreamingResponse
 
 from models.schemas import AIChatRequest, AIStatusResponse
+
+
+def _find_ollama_binary() -> Optional[str]:
+    """Return path to the Ollama CLI binary, or None if not installed.
+
+    When the .app bundle is launched from Finder (vs. a terminal) its PATH is
+    minimal — typically just /usr/bin and /bin. That means shutil.which() will
+    MISS Homebrew installs at /opt/homebrew/bin (Apple Silicon) and
+    /usr/local/bin (Intel). We search those explicitly as a fallback so the
+    customer's machine "just works" regardless of launch context.
+    """
+    cli = shutil.which("ollama")
+    if cli:
+        return cli
+
+    # Hardcoded candidate paths per platform.
+    candidates: list[Path] = []
+    if sys.platform == "darwin":
+        candidates.extend([
+            Path("/opt/homebrew/bin/ollama"),      # Homebrew on Apple Silicon
+            Path("/usr/local/bin/ollama"),         # Homebrew on Intel / manual install
+            Path("/Applications/Ollama.app/Contents/Resources/ollama"),
+            Path("/Applications/Ollama.app/Contents/MacOS/ollama"),
+        ])
+    elif sys.platform.startswith("win"):
+        for root in (os.environ.get("LOCALAPPDATA"), os.environ.get("PROGRAMFILES")):
+            if not root:
+                continue
+            candidates.append(Path(root) / "Programs" / "Ollama" / "ollama.exe")
+            candidates.append(Path(root) / "Ollama" / "ollama.exe")
+    else:  # Linux
+        candidates.extend([
+            Path("/usr/local/bin/ollama"),
+            Path("/usr/bin/ollama"),
+            Path.home() / ".local" / "bin" / "ollama",
+        ])
+
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def _ollama_download_url() -> str:
+    if sys.platform == "darwin":
+        return "https://ollama.com/download/Ollama-darwin.zip"
+    if sys.platform.startswith("win"):
+        return "https://ollama.com/download/OllamaSetup.exe"
+    return "https://ollama.com/download/linux"
 
 logger = logging.getLogger(__name__)
 
@@ -54,21 +109,84 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 @router.get("/status", response_model=AIStatusResponse)
 async def get_ai_status(request: Request):
-    """Return the current AI system status."""
+    """Return the current AI system status.
+
+    Distinguishes four independent axes so the UI can drive a setup wizard:
+      1. `ollama_installed` — python SDK bundled with our app.
+      2. `ollama_binary_installed` — Ollama.app / ollama.exe found on the OS.
+      3. `ollama_available` — server process answering on :11434.
+      4. `model_pulled` / `model_loaded` — model on disk / warm in RAM.
+    """
     session = request.state.session
 
     ollama_installed = OLLAMA_PKG_AVAILABLE
     ollama_running = check_ollama_running() if ollama_installed else False
     model_pulled = check_model_available() if ollama_running else False
+    binary_installed = _find_ollama_binary() is not None
 
     return AIStatusResponse(
         ollama_available=ollama_running,
         ollama_installed=ollama_installed,
+        ollama_binary_installed=binary_installed,
         model_loaded=session.model_loaded and ollama_running,
         model_name=MODEL_NAME,
         model_pulled=model_pulled,
         chat_history_length=len(session.chat_history),
+        platform=sys.platform,
+        download_url=_ollama_download_url(),
     )
+
+
+@router.post("/start-server")
+async def start_ollama_server():
+    """Launch the local Ollama daemon and wait up to 10s for it to come up.
+
+    Returns whether it's now responding. The wizard polls /api/ai/status
+    afterwards to pick up the new state.
+    """
+    if check_ollama_running():
+        return {"started": True, "already_running": True}
+
+    binary = _find_ollama_binary()
+    if binary is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Ollama is not installed on this system. Download it from ollama.com first.",
+        )
+
+    try:
+        app_bundle = Path("/Applications/Ollama.app")
+        if sys.platform == "darwin" and app_bundle.exists():
+            # Official Ollama.app installs: open the bundle so launchd starts
+            # it as a proper app with a menubar icon. `-g` keeps it in the
+            # background so Spectra stays frontmost.
+            subprocess.Popen(
+                ["open", "-ga", "Ollama"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            # macOS Homebrew install, Linux, or Windows: invoke the CLI in
+            # serve mode. Detach so it survives beyond this HTTP request.
+            kwargs = {
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "stdin": subprocess.DEVNULL,
+            }
+            if sys.platform.startswith("win"):
+                kwargs["creationflags"] = 0x00000008  # DETACHED_PROCESS
+            else:
+                kwargs["start_new_session"] = True
+            subprocess.Popen([binary, "serve"], **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Failed to launch Ollama: {exc}")
+
+    # Poll up to 10s — Ollama usually comes up in 1-2s.
+    for _ in range(20):
+        if check_ollama_running():
+            return {"started": True, "already_running": False}
+        time.sleep(0.5)
+    return {"started": False, "already_running": False}
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +310,11 @@ async def chat(request: Request, body: AIChatRequest):
 # ---------------------------------------------------------------------------
 @router.get("/sources")
 async def get_sources(request: Request):
-    """Return all collected paper sources from the chat session."""
+    """Return all collected paper sources from the chat session.
+
+    We expose only legal metadata (title, authors, year, DOI, URL, abstract
+    availability). Full-text PDFs are intentionally not fetched nor served.
+    """
     session = request.state.session
     sources = []
     for i, src in enumerate(session.chat_sources):
@@ -203,78 +325,9 @@ async def get_sources(request: Request):
             "year": src.get("year", ""),
             "doi": src.get("doi"),
             "url": src.get("url"),
-            "has_text": bool(src.get("text")),
-            "has_pdf": bool(src.get("pdf_bytes")),
+            "has_abstract": bool(src.get("abstract")),
         })
     return {"sources": sources}
-
-
-# ---------------------------------------------------------------------------
-# GET /api/ai/paper-pdf/{source_index}
-# ---------------------------------------------------------------------------
-@router.get("/paper-pdf/{source_index}")
-async def get_paper_pdf(request: Request, source_index: int):
-    """Return PDF bytes for a source, downloading if needed."""
-    session = request.state.session
-
-    if source_index < 0 or source_index >= len(session.chat_sources):
-        raise HTTPException(status_code=404, detail="Source not found")
-
-    src = session.chat_sources[source_index]
-
-    # If we already have the PDF bytes cached, return them
-    if src.get("pdf_bytes"):
-        return Response(
-            content=src["pdf_bytes"],
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'inline; filename="paper_{source_index}.pdf"',
-                "X-Frame-Options": "SAMEORIGIN",
-            },
-        )
-
-    # Try to download the PDF
-    doi = src.get("doi")
-    url = src.get("url")
-
-    if not doi and not url:
-        raise HTTPException(status_code=404, detail="No DOI or URL available for this paper")
-
-    try:
-        if not AGENT_AVAILABLE:
-            raise HTTPException(status_code=503, detail="Literature module not available")
-
-        # Use the OA-first resolver (Unpaywall → OpenAlex → arXiv → Sci-Hub).
-        # This is much more reliable than Sci-Hub-only and gives legal
-        # access to open-access papers first.
-        from ai.literature import resolve_pdf
-        pdf_bytes = resolve_pdf(
-            doi=doi,
-            url=url,
-            title=src.get("title"),
-            authors=src.get("authors"),
-        )
-
-        if pdf_bytes:
-            src["pdf_bytes"] = pdf_bytes
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={
-                    "Content-Disposition": f'inline; filename="paper_{source_index}.pdf"',
-                    # Explicitly permit iframe rendering from same origin so
-                    # the PDFViewerDialog can show the blob.
-                    "X-Frame-Options": "SAMEORIGIN",
-                },
-            )
-        else:
-            raise HTTPException(status_code=404, detail="Could not download PDF for this paper")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error("paper-pdf download error: %s", e)
-        raise HTTPException(status_code=500, detail=f"Error downloading paper: {str(e)}")
 
 
 # ---------------------------------------------------------------------------

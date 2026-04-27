@@ -101,18 +101,31 @@ export function RefitSheet({ open, onOpenChange, selectedPoint }: RefitSheetProp
       }
       return refitPoint({ x, y, num_peaks: numPeaks, method: fitMethod, peak_shape: peakShape, initial_params: ip, use_rigid_constraints: useRigid, rigid_constraints: rc });
     },
-    onSuccess: (r) => {
+    onSuccess: async (r) => {
       setPointPopt(r.popt);
       setPointRsq(r.r_squared ?? null);
       setIsRefitted(true);
       if (r.peaks) setAdjustments(r.peaks.map((pk: any) => ({ amplitude: pk.amplitude ?? 0, position: pk.position ?? 0, width: pk.sigma ?? (pk.fwhm ? pk.fwhm / 2 : 5) })));
       if (r.popt.length > 0) setBaseline(r.popt[r.popt.length - 1]);
-      // 1. Refetch map results FIRST so map_results_version advances.
-      // 2. Then force-refetch heatmap / surface plots which key off that
-      //    version — guarantees the pixel color visibly updates.
+      // Atomic cache update path (no race with async refetch):
+      //  1. Push the NEW `map_results_version` echoed by the refit response
+      //     directly into the ["map","results"] cache. This guarantees
+      //     `mapVersion` in HeatmapPanel/SurfacePanel changes RIGHT NOW,
+      //     which changes the query key, which forces React Query to fire
+      //     a fresh fetch of the heatmap plot.
+      //  2. Drop stale viz plot caches so the new fetch hits the server
+      //     instead of showing a placeholder copy.
+      //  3. Refetch ["map","results"] anyway as belt-and-suspenders — if
+      //     any other consumer subscribes to map-level metadata, it stays
+      //     consistent.
+      if (typeof r.map_results_version === "number") {
+        qc.setQueryData(["map", "results"], (prev: any) =>
+          prev ? { ...prev, map_results_version: r.map_results_version } : prev,
+        );
+      }
+      qc.removeQueries({ queryKey: ["viz", "heatmap-plot"] });
+      qc.removeQueries({ queryKey: ["viz", "surface-plot"] });
       qc.refetchQueries({ queryKey: ["map", "results"] });
-      qc.refetchQueries({ queryKey: ["viz", "heatmap-plot"] });
-      qc.refetchQueries({ queryKey: ["viz", "surface-plot"] });
       qc.invalidateQueries({ queryKey: ["map"] });
       viewMut.mutate({ tmode: "fitted", popt: r.popt });
     },
@@ -121,13 +134,19 @@ export function RefitSheet({ open, onOpenChange, selectedPoint }: RefitSheetProp
 
   const revertMut = useMutation({
     mutationFn: () => revertPoint(x, y),
-    onSuccess: () => {
+    onSuccess: (r) => {
       setIsRefitted(false);
       setOriginalParams(null);
       loadParams.mutate();
+      // Same atomic-update pattern as refit.
+      if (typeof r.map_results_version === "number") {
+        qc.setQueryData(["map", "results"], (prev: any) =>
+          prev ? { ...prev, map_results_version: r.map_results_version } : prev,
+        );
+      }
+      qc.removeQueries({ queryKey: ["viz", "heatmap-plot"] });
+      qc.removeQueries({ queryKey: ["viz", "surface-plot"] });
       qc.refetchQueries({ queryKey: ["map", "results"] });
-      qc.refetchQueries({ queryKey: ["viz", "heatmap-plot"] });
-      qc.refetchQueries({ queryKey: ["viz", "surface-plot"] });
       qc.invalidateQueries({ queryKey: ["map"] });
     },
     onError: (err: any) => toast.error(err?.response?.data?.detail ?? "Revert failed"),
