@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- numba + llvmlite JIT-compile ALL @njit functions at runtime. They
+       allocate r-w-x memory pages (write the compiled machine code, then
+       flip to executable) and jump into them. On macOS 26 (Tahoe) without
+       these entitlements the kernel either refuses the mprotect(PROT_EXEC)
+       call or spawns worker threads that silently can't execute the JIT
+       code — which is exactly the "numba reports 16 threads but CPU stays
+       at 100% (1 core), parallel speedup=1.0x" symptom Spectra was
+       hitting after rebuild. These three entitlements together unlock:
+
+       - cs.allow-jit: lets the process call pthread_jit_write_protect_np
+         to toggle a page between writable and executable (W^X model).
+       - cs.allow-unsigned-executable-memory: lets the process mprotect
+         fresh pages to RX without those pages being code-signed. numba
+         can't sign its JIT output so this is mandatory.
+       - cs.disable-library-validation: lets dlopen load unsigned /
+         ad-hoc-signed dylibs. Needed because PyInstaller ships many .so
+         files (numpy, scipy, numba itself, llvmlite) that aren't co-signed
+         with a Developer ID.
+       - cs.allow-dyld-environment-variables: lets the process see
+         DYLD_LIBRARY_PATH / DYLD_FALLBACK_LIBRARY_PATH at runtime.
+         Without this the hardened runtime silently scrubs them before
+         main() runs, which can break llvmlite's fallback libLLVM lookup
+         and numba's omppool @rpath resolution on some macOS 26 setups. -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key>
+  <true/>
+</dict>
+</plist>
