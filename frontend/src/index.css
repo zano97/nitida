@@ -45,8 +45,8 @@
     --dur-med: 220ms;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-    --accent-h: 25;
-    --accent-c: 0.17;
+    --accent-h: 37;        /* canonical coral #E28165 (brand book v1.0) */
+    --accent-c: 0.127;
 
     /* data viz semantics — shared by both themes */
     --viz-1: oklch(0.72 0.11 185);
@@ -119,13 +119,13 @@
     --secondary-foreground: 240 5% 5%;
     --muted: 48 14% 94%;
     --muted-foreground: 240 4% 38%;
-    --accent-tw: 25 92% 70%;
+    --accent-tw: 13 68% 64%;
     --accent-tw-foreground: 0 0% 100%;
     --destructive: 0 72% 50%;
     --destructive-foreground: 0 0% 100%;
     --border: 48 10% 88%;
     --input: 48 10% 85%;
-    --ring: 25 92% 70%;
+    --ring: 13 68% 64%;
   }
 
   /* ========== DARK ========== deep abyssal with amplified aurora */
@@ -145,9 +145,9 @@
     --hairline: oklch(0.98 0.02 185 / 0.09);
     --scan-line: oklch(0.80 0.10 185 / 0.05);
 
-    --accent: oklch(0.78 0.16 25);
-    --accent-ink: oklch(0.85 0.17 25);
-    --accent-tint: oklch(0.30 0.08 25);
+    --accent: oklch(0.78 0.13 37);
+    --accent-ink: oklch(0.85 0.14 37);
+    --accent-tint: oklch(0.30 0.07 37);
     --accent-contrast: #130705;
 
     --panel-bg: oklch(0.18 0.015 260);
@@ -185,13 +185,13 @@
     --secondary-foreground: 48 12% 97%;
     --muted: 240 18% 16%;
     --muted-foreground: 240 6% 62%;
-    --accent-tw: 25 92% 62%;
+    --accent-tw: 13 70% 64%;
     --accent-tw-foreground: 0 0% 100%;
     --destructive: 0 62% 52%;
     --destructive-foreground: 0 0% 100%;
     --border: 240 18% 22%;
     --input: 240 18% 22%;
-    --ring: 25 92% 62%;
+    --ring: 13 70% 64%;
   }
 
   * {
