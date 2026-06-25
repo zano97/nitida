@@ -366,6 +366,32 @@ x_coord,y_coord,Raman_shift,Intensity
 
 ---
 
+## Desktop app, licensing & releases
+
+Nitida ships as a **Tauri v2** desktop app (Mac/Windows/Linux) with the Python
+backend bundled as an offline **sidecar**, sold via **Polar** (Merchant of
+Record) — no licensing backend of our own. Builds are produced by GitHub Actions
+([`.github/workflows/release.yml`](.github/workflows/release.yml)) and published
+as GitHub Releases.
+
+```bash
+# Desktop app (after a one-time sidecar freeze — see DISTRIBUTION.md)
+cd frontend && npm install && npm run tauri:dev      # dev shell + sidecar
+npm run tauri:build                                  # → .dmg / .msi / .AppImage
+
+# Release: push a tag (draft test build first, then the real one)
+git tag v2.0.1-test && git push origin v2.0.1-test   # draft — inspect, then delete
+git tag v2.0.1      && git push origin v2.0.1         # published release
+```
+
+License gate: [`frontend/src/api/license.ts`](frontend/src/api/license.ts)
+(Polar validate/activate + offline grace, server-clock trust, clock-rollback
+rejection). Full setup — local run, every env var, deploy order — is in
+**[`DISTRIBUTION.md`](DISTRIBUTION.md)**. App env template:
+[`frontend/.env.example`](frontend/.env.example).
+
+---
+
 ## Citation
 
 If you use Nitida in your research, please cite:
