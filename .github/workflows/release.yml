@@ -1,0 +1,154 @@
+name: Release
+
+# Builds the Nitida desktop app for macOS, Windows and Linux and publishes the
+# installers as GitHub Release assets. THIS workflow produces the first
+# releases — none exist before it runs.
+#
+# Triggers:
+#   • push a tag `vX.Y.Z`        → real release (published)
+#   • push a tag `vX.Y.Z-test`   → DRAFT release (inspect artifacts, then delete)
+#   • "Run workflow" button      → DRAFT release from a chosen tag (no tag push)
+#
+# Secrets are all OPTIONAL: with none set the apps build UNSIGNED and the run
+# still succeeds. Add signing secrets later (placeholders below).
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag/version for a manual test build (creates a DRAFT release)"
+        required: true
+        default: "v0.0.0-test"
+
+# Save runner minutes (macOS bills 10x): cancel superseded runs.
+concurrency:
+  group: release-${{ github.ref }}-${{ github.event.inputs.tag }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write   # create releases + upload assets
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            args: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # ---- Toolchains ---------------------------------------------------
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri -> target
+
+      # ---- Linux system deps for Tauri v2 (webkit2gtk 4.1) --------------
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            patchelf libssl-dev build-essential file libgtk-3-dev
+
+      # ---- Build the Python backend sidecar (PyInstaller, one-file) -----
+      - name: Build backend sidecar
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install "pyinstaller>=6.10" "pyinstaller-hooks-contrib>=2024.9"
+          ( cd backend && python -m PyInstaller --clean --noconfirm nitida-backend.spec )
+          TRIPLE="${{ matrix.target }}"
+          EXT=""
+          [ "${{ runner.os }}" = "Windows" ] && EXT=".exe"
+          mkdir -p frontend/src-tauri/binaries
+          cp "backend/dist/nitida-backend${EXT}" \
+             "frontend/src-tauri/binaries/nitida-backend-${TRIPLE}${EXT}"
+          echo "sidecar -> frontend/src-tauri/binaries/nitida-backend-${TRIPLE}${EXT}"
+
+      # ---- Frontend deps ------------------------------------------------
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      # ---- Resolve tag + draft flag ------------------------------------
+      - name: Compute release params
+        id: rel
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [[ "$TAG" == *-test ]]; then
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "draft=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---- Build the Tauri app + publish to the GitHub Release ----------
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # ── Signing (OPTIONAL — leave unset to ship UNSIGNED) ──
+          # macOS notarization / codesign:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Tauri updater signing (optional):
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: frontend
+          tagName: ${{ steps.rel.outputs.tag }}
+          releaseName: "Nitida ${{ steps.rel.outputs.tag }}"
+          releaseDraft: ${{ steps.rel.outputs.draft }}
+          prerelease: ${{ contains(steps.rel.outputs.tag, '-') }}
+          args: ${{ matrix.args }}
+
+  # After a REAL (non-draft) release, rebuild the marketing site so its Download
+  # links pick up the new assets (Block A resolves them at build time).
+  deploy-site:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && !endsWith(github.ref_name, '-test')
+    env:
+      HOOK: ${{ secrets.CLOUDFLARE_DEPLOY_HOOK_URL }}
+    steps:
+      - name: Trigger Cloudflare Pages deploy hook
+        run: |
+          if [ -n "$HOOK" ]; then
+            curl -fsSL -X POST "$HOOK" && echo "Triggered site rebuild."
+          else
+            echo "CLOUDFLARE_DEPLOY_HOOK_URL not set — skipping site rebuild."
+          fi
