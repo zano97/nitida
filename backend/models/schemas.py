@@ -1,5 +1,5 @@
 """
-Pydantic models for RamanLab Pro API requests and responses.
+Pydantic models for Nitida API requests and responses.
 """
 
 from pydantic import BaseModel, Field

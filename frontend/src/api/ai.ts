@@ -66,7 +66,7 @@ interface LoadModelCallbacks {
 
 export async function loadModel(callbacks: LoadModelCallbacks): Promise<void> {
   // We use fetch directly for SSE since axios doesn't support streaming well
-  const sessionId = localStorage.getItem("ramanlab.sessionId") || "";
+  const sessionId = localStorage.getItem("nitida.sessionId") || "";
   const baseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
 
   const response = await fetch(`${baseUrl}/ai/load-model`, {
@@ -195,7 +195,7 @@ export async function sendChatMessage(
   body: ChatRequest,
   onEvent: (event: ChatSSEEvent) => void,
 ): Promise<void> {
-  const sessionId = localStorage.getItem("ramanlab.sessionId") || "";
+  const sessionId = localStorage.getItem("nitida.sessionId") || "";
   const baseUrl = import.meta.env.VITE_API_BASE_URL || "/api";
 
   const response = await fetch(`${baseUrl}/ai/chat`, {

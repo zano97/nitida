@@ -1,15 +1,13 @@
-import { useCallback, useState, type ReactNode } from "react";
-import { useDropzone } from "react-dropzone";
-import { toast } from "sonner";
-import { ArrowRight, ChevronLeft, Download, FolderOpen, Mail, Upload } from "lucide-react";
+import { useState } from "react";
+import { ArrowRight, ExternalLink } from "lucide-react";
 import {
-  downloadActivationRequest,
-  installLicense,
-  revealInFolder,
+  activateAndStore,
+  customerPortalUrl,
+  isAllowed,
+  openCustomerPortal,
+  type LicenseState,
   type LicenseStatus,
 } from "@/api/license";
-
-type Step = "info" | "form" | "sent" | "upload";
 
 interface ActivationScreenProps {
   status: LicenseStatus;
@@ -17,138 +15,60 @@ interface ActivationScreenProps {
 }
 
 const LICENSING_EMAIL =
-  (import.meta.env.VITE_LICENSING_EMAIL as string | undefined) ??
-  "licensing@spectra.lab";
+  (import.meta.env.VITE_LICENSING_EMAIL as string | undefined) ?? "licensing@nitida.lab";
 
-const STATE_COPY: Record<LicenseStatus["state"], { eyebrow: string; lead: string }> = {
+// Eyebrow + lead per gate state. Voice: precise, honest, one line.
+const COPY: Record<LicenseState, { eyebrow: string; lead: string }> = {
   VALID: { eyebrow: "License · Active", lead: "License active." },
+  GRACE: { eyebrow: "License · Offline", lead: "Reconnect soon to keep your license active." },
   UNLICENSED: {
     eyebrow: "Activation · Required",
-    lead: "This workstation has no license installed. Activate Spectra to continue.",
+    lead: "Enter your license key to unlock Nitida. You received it by email after subscribing.",
   },
   EXPIRED: {
     eyebrow: "License · Expired",
-    lead: "Your license has expired. Contact the vendor to renew.",
+    lead: "Your subscription has lapsed. Renew from the customer portal, then re-enter the key.",
   },
-  NOT_YET_VALID: {
-    eyebrow: "License · Pending",
-    lead: "This license is not active yet.",
+  REVOKED: {
+    eyebrow: "License · Revoked",
+    lead: "This license was revoked. Contact support or check the customer portal.",
   },
-  WRONG_MACHINE: {
-    eyebrow: "License · Wrong machine",
-    lead: "This license is bound to a different workstation. Request a new activation for this machine.",
+  NEEDS_RECONNECT: {
+    eyebrow: "License · Reconnect",
+    lead: "Nitida needs to go online to re-validate this license. Connect and try again.",
   },
-  INVALID_SIGNATURE: {
-    eyebrow: "License · Invalid",
-    lead: "The license file is corrupt or tampered with. Upload the original file.",
+  DEVICE_LIMIT: {
+    eyebrow: "License · Device limit",
+    lead: "This license has reached its device limit. Free a seat in the portal, then re-activate.",
   },
-  WRONG_PRODUCT: {
-    eyebrow: "License · Wrong product",
-    lead: "This license is for a different product.",
+  INVALID: {
+    eyebrow: "Activation · Invalid",
+    lead: "That key wasn't recognized for this product. Check it and try again.",
   },
-  MALFORMED: {
-    eyebrow: "License · Malformed",
-    lead: "The license file is malformed.",
+  MISCONFIGURED: {
+    eyebrow: "License · Setup",
+    lead: "Licensing isn't configured (missing Polar organization id). This is a build issue.",
   },
 };
 
 export function ActivationScreen({ status, onActivated }: ActivationScreenProps) {
-  const [step, setStep] = useState<Step>("info");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [organization, setOrganization] = useState("");
-  const [licenseText, setLicenseText] = useState("");
+  const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const [savedPath, setSavedPath] = useState<string | null>(null);
-  const [savedFilename, setSavedFilename] = useState<string | null>(null);
+  const [result, setResult] = useState<LicenseStatus>(status);
+  const copy = COPY[result.state] ?? COPY.UNLICENSED;
+  const portal = customerPortalUrl();
 
-  const fingerprint = status.fingerprint.replace(/^sha256:/, "");
-  const copy = STATE_COPY[status.state] ?? STATE_COPY.UNLICENSED;
-
-  async function handleGenerateRequest() {
-    if (!name.trim() || !email.trim()) {
-      toast.error("Name and email are required");
-      return;
-    }
+  async function handleActivate() {
+    if (!key.trim() || busy) return;
+    setBusy(true);
     try {
-      setBusy(true);
-      const result = await downloadActivationRequest({
-        name: name.trim(),
-        email: email.trim(),
-        organization: organization.trim() || undefined,
-      });
-      setSavedPath(result.path);
-      setSavedFilename(result.filename);
-      toast.success(`Saved to ${result.path}`);
-      setStep("sent");
-    } catch (err) {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      toast.error(detail ?? "Failed to generate request file");
+      const next = await activateAndStore(key);
+      setResult(next);
+      if (isAllowed(next.state)) onActivated();
     } finally {
       setBusy(false);
     }
   }
-
-  async function handleRevealInFolder() {
-    if (!savedPath) return;
-    try {
-      await revealInFolder(savedPath);
-    } catch {
-      toast.error("Could not open file location");
-    }
-  }
-
-  async function handleInstall() {
-    if (!licenseText.trim()) {
-      toast.error("Paste or upload the license file");
-      return;
-    }
-    try {
-      setBusy(true);
-      const result = await installLicense(licenseText);
-      if (result.success) {
-        toast.success("License activated");
-        onActivated();
-      } else {
-        toast.error(result.message ?? "Invalid license");
-      }
-    } catch (err) {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      toast.error(detail ?? "Install failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const onDropLicense = useCallback(async (accepted: File[], rejected: unknown[]) => {
-    if (rejected.length > 0) {
-      toast.error("Only .lic or .txt files are accepted");
-      return;
-    }
-    const file = accepted[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      setLicenseText(text);
-      toast.success(`Loaded ${file.name}`);
-    } catch {
-      toast.error("Could not read file");
-    }
-  }, []);
-
-  const {
-    getRootProps: getLicenseDropProps,
-    getInputProps: getLicenseInputProps,
-    isDragActive: isLicenseDragActive,
-    isDragReject: isLicenseDragReject,
-  } = useDropzone({
-    onDrop: onDropLicense,
-    multiple: false,
-    accept: {
-      "text/plain": [".lic", ".txt"],
-      "application/octet-stream": [".lic"],
-    },
-  });
 
   return (
     <div
@@ -161,7 +81,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
         fontFamily: "var(--font-sans)",
       }}
     >
-      {/* Aurora backdrop — per brand, blurred photonic dust, never sharp */}
+      {/* Aurora atmosphere — blurred, never sharp (brand book ch. 05). */}
       <div
         aria-hidden
         style={{
@@ -174,7 +94,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
         }}
       />
 
-      {/* Top bar — wordmark on the left, eyebrow on the right */}
+      {/* Top bar — wordmark + state eyebrow */}
       <div
         style={{
           position: "relative",
@@ -195,19 +115,19 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
             color: "var(--ink)",
           }}
         >
-          Spectra<span style={{ color: "var(--accent)" }}>.</span>
+          Nitida<span style={{ color: "var(--accent)" }}>.</span>
         </div>
         <div className="eyebrow">{copy.eyebrow}</div>
       </div>
 
-      {/* Content grid — left column is the brand statement, right column is the flow */}
+      {/* Content */}
       <div
         style={{
           position: "relative",
           display: "grid",
           gridTemplateColumns: "minmax(0, 1.1fr) minmax(0, 1fr)",
           gap: 56,
-          maxWidth: 1200,
+          maxWidth: 1100,
           margin: "0 auto",
           padding: "64px 32px 96px",
           alignItems: "start",
@@ -223,19 +143,19 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
             style={{
               fontFamily: "var(--font-serif)",
               fontWeight: 400,
-              fontSize: "clamp(42px, 5.5vw, 68px)",
+              fontSize: "clamp(40px, 5vw, 64px)",
               lineHeight: 1.02,
               letterSpacing: "-0.02em",
               margin: 0,
               color: "var(--ink)",
             }}
           >
-            Activate <em style={{ fontStyle: "italic", color: "var(--accent-ink)" }}>Spectra</em>
+            Activate <em style={{ fontStyle: "italic", color: "var(--accent-ink)" }}>Nitida</em>
             <span style={{ color: "var(--accent)" }}>.</span>
           </h1>
           <p
             style={{
-              maxWidth: 480,
+              maxWidth: 460,
               margin: "22px 0 0",
               color: "var(--ink-muted)",
               fontSize: "var(--fs-md)",
@@ -244,513 +164,146 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
           >
             {copy.lead}
           </p>
-
-          <div style={{ marginTop: 36, display: "flex", flexDirection: "column", gap: 10 }}>
-            <FingerprintTag fingerprint={fingerprint} />
-            <TimelineHint step={step} />
-          </div>
         </div>
 
-        {/* Right — flow card */}
+        {/* Right — key entry */}
         <div
+          className="panel"
           style={{
-            background: "var(--bg-elev)",
+            background: "var(--panel-bg)",
             border: "1px solid var(--panel-line)",
-            borderRadius: "var(--radius-lg)",
-            boxShadow: "var(--shadow-md)",
-            padding: 28,
+            borderRadius: 12,
+            padding: 24,
           }}
         >
-          {step === "info" && (
-            <Section
-              eyebrow="Step 01 · Overview"
-              title="Three offline steps"
-              body={
-                <>
-                  <ol
-                    style={{
-                      paddingLeft: 18,
-                      margin: "0 0 22px",
-                      fontSize: "var(--fs-base)",
-                      lineHeight: 1.7,
-                      color: "var(--ink-2)",
-                    }}
-                  >
-                    <li>Fill a short form with your details.</li>
-                    <li>Download a request file and email it to the vendor.</li>
-                    <li>Receive the license file by email, then upload it here.</li>
-                  </ol>
-                </>
-              }
-              primary={
-                <button
-                  className="btn accent"
-                  type="button"
-                  onClick={() => setStep("form")}
-                >
-                  Request activation <ArrowRight size={14} />
-                </button>
-              }
-              secondary={
-                status.state !== "UNLICENSED" ? (
-                  <button
-                    className="btn"
-                    type="button"
-                    onClick={() => setStep("upload")}
-                  >
-                    I already have a license file
-                  </button>
-                ) : null
-              }
-            />
+          <label
+            className="eyebrow"
+            htmlFor="license-key"
+            style={{ display: "block", marginBottom: 8 }}
+          >
+            License key
+          </label>
+          <input
+            id="license-key"
+            className="input mono"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleActivate()}
+            placeholder="NITIDA-XXXX-XXXX-XXXX"
+            autoFocus
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            style={{
+              width: "100%",
+              fontFamily: "var(--font-mono)",
+              fontSize: "var(--fs-base)",
+              padding: "10px 12px",
+              borderRadius: 8,
+              border: "1px solid var(--line-strong)",
+              background: "var(--bg-elev)",
+              color: "var(--ink)",
+              letterSpacing: "0.04em",
+            }}
+          />
+
+          {/* Honest one-line status in mono (brand voice: never "oops"). */}
+          {!isAllowed(result.state) && result.state !== "UNLICENSED" && (
+            <div
+              className="mono"
+              style={{
+                marginTop: 10,
+                fontSize: "var(--fs-xs)",
+                color: "var(--viz-4)",
+                letterSpacing: "0.02em",
+              }}
+            >
+              {result.message}
+            </div>
           )}
 
-          {step === "form" && (
-            <Section
-              eyebrow="Step 02 · Your details"
-              title="Who are we issuing this to?"
-              body={
-                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  <Field
-                    label="Full name"
-                    required
-                    value={name}
-                    onChange={setName}
-                    placeholder="John Doe"
-                    autoFocus
-                  />
-                  <Field
-                    label="Email"
-                    required
-                    value={email}
-                    onChange={setEmail}
-                    type="email"
-                    placeholder="john@example.com"
-                  />
-                  <Field
-                    label="Organization"
-                    value={organization}
-                    onChange={setOrganization}
-                    placeholder="Lab XYZ · optional"
-                  />
-                </div>
-              }
-              primary={
-                <button
-                  className="btn accent"
-                  type="button"
-                  disabled={busy}
-                  onClick={handleGenerateRequest}
-                >
-                  {busy ? "Generating…" : "Download request"} <Download size={14} />
-                </button>
-              }
-              secondary={
-                <button
-                  className="btn ghost"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setStep("info")}
-                >
-                  <ChevronLeft size={14} /> Back
-                </button>
-              }
-            />
-          )}
+          <button
+            type="button"
+            className="btn accent"
+            onClick={handleActivate}
+            disabled={busy || !key.trim()}
+            style={{
+              marginTop: 16,
+              width: "100%",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              opacity: busy || !key.trim() ? 0.6 : 1,
+            }}
+          >
+            {busy ? "Validating…" : "Activate"} <ArrowRight size={15} />
+          </button>
 
-          {step === "sent" && (
-            <Section
-              eyebrow="Step 03 · Email the vendor"
-              title="Send the request file"
-              body={
-                <>
-                  <p
-                    style={{
-                      margin: "0 0 14px",
-                      fontSize: "var(--fs-base)",
-                      color: "var(--ink-2)",
-                      lineHeight: 1.6,
-                    }}
-                  >
-                    <span className="mono">{savedFilename ?? "spectra_activation_request.json"}</span>{" "}
-                    has been saved to:
-                  </p>
-                  {savedPath && (
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 10,
-                        padding: "12px 14px",
-                        background: "var(--bg-sunken)",
-                        border: "1px solid var(--line)",
-                        borderRadius: "var(--radius-md)",
-                        marginBottom: 14,
-                        wordBreak: "break-all",
-                      }}
-                    >
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: "var(--fs-sm)",
-                          color: "var(--ink)",
-                          flex: 1,
-                        }}
-                      >
-                        {savedPath}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleRevealInFolder}
-                        className="btn ghost"
-                        title="Show in Finder/Explorer"
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          padding: "6px 10px",
-                          fontSize: "var(--fs-sm)",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        <FolderOpen size={14} /> Show
-                      </button>
-                    </div>
-                  )}
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 10,
-                      padding: "12px 14px",
-                      background: "var(--bg-sunken)",
-                      border: "1px solid var(--line)",
-                      borderRadius: "var(--radius-md)",
-                      marginBottom: 14,
-                    }}
-                  >
-                    <Mail size={14} style={{ color: "var(--ink-muted)" }} />
-                    <a
-                      href={`mailto:${LICENSING_EMAIL}?subject=Spectra%20activation%20request&body=Please%20find%20attached%20my%20spectra_activation_request.json.`}
-                      className="mono"
-                      style={{
-                        fontSize: "var(--fs-sm)",
-                        color: "var(--ink)",
-                        textDecoration: "none",
-                      }}
-                    >
-                      {LICENSING_EMAIL}
-                    </a>
-                  </div>
-                  <p
-                    style={{
-                      margin: 0,
-                      fontSize: "var(--fs-sm)",
-                      color: "var(--ink-muted)",
-                      lineHeight: 1.6,
-                    }}
-                  >
-                    You will receive a <span className="mono">.lic</span> file. Upload it on the next step.
-                  </p>
-                </>
-              }
-              primary={
-                <button className="btn accent" type="button" onClick={() => setStep("upload")}>
-                  I received the file <ArrowRight size={14} />
-                </button>
-              }
-              secondary={
-                <button
-                  className="btn ghost"
-                  type="button"
-                  onClick={() => setStep("form")}
-                >
-                  <ChevronLeft size={14} /> Edit details
-                </button>
-              }
-            />
-          )}
-
-          {step === "upload" && (
-            <Section
-              eyebrow="Step 04 · Install"
-              title="Upload the license file"
-              body={
-                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  <div>
-                    <div className="eyebrow" style={{ marginBottom: 6 }}>
-                      License file · .lic
-                    </div>
-                    <div
-                      {...getLicenseDropProps()}
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 6,
-                        padding: "22px 16px",
-                        textAlign: "center",
-                        fontFamily: "var(--font-mono)",
-                        fontSize: "var(--fs-xxs)",
-                        letterSpacing: "0.12em",
-                        textTransform: "uppercase",
-                        color: isLicenseDragReject
-                          ? "var(--viz-err, #b91c1c)"
-                          : "var(--ink-muted)",
-                        background: isLicenseDragActive
-                          ? "color-mix(in oklch, var(--accent) 10%, var(--bg-sunken))"
-                          : "var(--bg-sunken)",
-                        border: `1px dashed ${
-                          isLicenseDragActive
-                            ? "var(--accent)"
-                            : "var(--line-strong)"
-                        }`,
-                        borderRadius: "var(--radius-md)",
-                        cursor: "pointer",
-                        transition: "background 120ms, border-color 120ms",
-                      }}
-                    >
-                      <input {...getLicenseInputProps()} />
-                      <Upload size={16} style={{ opacity: 0.7 }} />
-                      {licenseText.trim() ? (
-                        <span style={{ color: "var(--ink)" }}>
-                          License loaded · drop another to replace
-                        </span>
-                      ) : isLicenseDragActive ? (
-                        <span>Drop the .lic file</span>
-                      ) : (
-                        <span>Drop .lic file here · or click to browse</span>
-                      )}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="eyebrow" style={{ marginBottom: 6 }}>
-                      Or paste contents
-                    </div>
-                    <textarea
-                      value={licenseText}
-                      onChange={(e) => setLicenseText(e.target.value)}
-                      placeholder={"-----BEGIN SPECTRA LICENSE-----\n…\n-----END SPECTRA LICENSE-----"}
-                      spellCheck={false}
-                      style={{
-                        width: "100%",
-                        minHeight: 130,
-                        fontFamily: "var(--font-mono)",
-                        fontSize: "var(--fs-xs)",
-                        padding: 10,
-                        color: "var(--ink)",
-                        background: "var(--bg-sunken)",
-                        border: "1px solid var(--line)",
-                        borderRadius: "var(--radius-md)",
-                        resize: "vertical",
-                      }}
-                    />
-                  </div>
-                </div>
-              }
-              primary={
-                <button
-                  className="btn accent"
-                  type="button"
-                  disabled={busy || !licenseText.trim()}
-                  onClick={handleInstall}
-                >
-                  {busy ? "Verifying…" : "Activate license"} <Upload size={14} />
-                </button>
-              }
-              secondary={
-                <button
-                  className="btn ghost"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => setStep("info")}
-                >
-                  <ChevronLeft size={14} /> Back
-                </button>
-              }
-            />
-          )}
+          <div
+            style={{
+              marginTop: 18,
+              paddingTop: 16,
+              borderTop: "1px solid var(--line)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            {portal && (
+              <button
+                type="button"
+                onClick={() => openCustomerPortal()}
+                className="mono"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  background: "none",
+                  border: "none",
+                  padding: 0,
+                  cursor: "pointer",
+                  color: "var(--ink-2)",
+                  fontSize: "var(--fs-xs)",
+                  letterSpacing: "0.04em",
+                }}
+              >
+                My license · customer portal <ExternalLink size={12} />
+              </button>
+            )}
+            <a
+              href={`mailto:${LICENSING_EMAIL}?subject=Nitida%20license%20help`}
+              className="mono"
+              style={{
+                color: "var(--ink-muted)",
+                fontSize: "var(--fs-xs)",
+                letterSpacing: "0.04em",
+                textDecoration: "none",
+              }}
+            >
+              Need help? {LICENSING_EMAIL}
+            </a>
+          </div>
         </div>
       </div>
 
-      {/* Footer — monospace legend, per brand */}
+      {/* Footer */}
       <div
+        className="mono"
         style={{
-          position: "absolute",
-          bottom: 18,
-          left: 32,
-          right: 32,
+          position: "relative",
           display: "flex",
           justifyContent: "space-between",
-          fontFamily: "var(--font-mono)",
+          padding: "16px 32px",
           fontSize: "var(--fs-xxs)",
           color: "var(--ink-dim)",
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
+          borderTop: "1px solid var(--line)",
           zIndex: 1,
         }}
       >
         <span>Local-first · No telemetry</span>
-        <span>Spectra · v2.0.0</span>
+        <span>Nitida · v2.0.0</span>
       </div>
-    </div>
-  );
-}
-
-function Section({
-  eyebrow,
-  title,
-  body,
-  primary,
-  secondary,
-}: {
-  eyebrow: string;
-  title: string;
-  body: ReactNode;
-  primary: ReactNode;
-  secondary: ReactNode;
-}) {
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div>
-        <div className="eyebrow">{eyebrow}</div>
-        <h2
-          style={{
-            fontFamily: "var(--font-sans)",
-            fontWeight: 500,
-            fontSize: "var(--fs-lg)",
-            margin: "6px 0 0",
-            letterSpacing: "-0.01em",
-            color: "var(--ink)",
-          }}
-        >
-          {title}
-        </h2>
-      </div>
-      <div>{body}</div>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 10,
-          marginTop: 6,
-          paddingTop: 14,
-          borderTop: "1px solid var(--line)",
-        }}
-      >
-        <div>{secondary}</div>
-        <div>{primary}</div>
-      </div>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChange,
-  required,
-  placeholder,
-  type = "text",
-  autoFocus,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  required?: boolean;
-  placeholder?: string;
-  type?: string;
-  autoFocus?: boolean;
-}) {
-  return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      <span className="eyebrow">
-        {label}
-        {required ? " · required" : ""}
-      </span>
-      <input
-        type={type}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        autoFocus={autoFocus}
-        style={{
-          width: "100%",
-          height: 36,
-          padding: "0 12px",
-          fontFamily: "var(--font-sans)",
-          fontSize: "var(--fs-base)",
-          color: "var(--ink)",
-          background: "var(--bg-elev)",
-          border: "1px solid var(--line-strong)",
-          borderRadius: "var(--radius-sm)",
-          outline: "none",
-        }}
-      />
-    </label>
-  );
-}
-
-function FingerprintTag({ fingerprint }: { fingerprint: string }) {
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-      <span className="eyebrow">Machine ID</span>
-      <span
-        className="mono"
-        style={{
-          fontSize: "var(--fs-sm)",
-          color: "var(--ink-2)",
-          letterSpacing: "0.02em",
-        }}
-      >
-        {fingerprint.slice(0, 16)}…{fingerprint.slice(-4)}
-      </span>
-    </div>
-  );
-}
-
-function TimelineHint({ step }: { step: Step }) {
-  const steps: { key: Step; label: string }[] = [
-    { key: "info", label: "Overview" },
-    { key: "form", label: "Details" },
-    { key: "sent", label: "Email" },
-    { key: "upload", label: "Install" },
-  ];
-  const activeIdx = steps.findIndex((s) => s.key === step);
-  return (
-    <div
-      style={{
-        display: "flex",
-        gap: 18,
-        fontFamily: "var(--font-mono)",
-        fontSize: "var(--fs-xxs)",
-        letterSpacing: "0.12em",
-        textTransform: "uppercase",
-      }}
-    >
-      {steps.map((s, i) => (
-        <span
-          key={s.key}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            color: i === activeIdx ? "var(--ink)" : "var(--ink-dim)",
-          }}
-        >
-          <span
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: "50%",
-              background: i === activeIdx ? "var(--accent)" : "var(--line-strong)",
-            }}
-          />
-          {s.label}
-        </span>
-      ))}
     </div>
   );
 }

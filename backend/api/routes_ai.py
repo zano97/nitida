@@ -159,7 +159,7 @@ async def start_ollama_server():
         if sys.platform == "darwin" and app_bundle.exists():
             # Official Ollama.app installs: open the bundle so launchd starts
             # it as a proper app with a menubar icon. `-g` keeps it in the
-            # background so Spectra stays frontmost.
+            # background so Nitida stays frontmost.
             subprocess.Popen(
                 ["open", "-ga", "Ollama"],
                 stdout=subprocess.DEVNULL,

@@ -27,7 +27,7 @@ const queryClient = new QueryClient({
 });
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <ThemeProvider defaultTheme="system" storageKey="ramanlab-theme">
+  <ThemeProvider defaultTheme="system" storageKey="nitida-theme">
     <QueryClientProvider client={queryClient}>
       <SessionProvider>
         <BrowserRouter>

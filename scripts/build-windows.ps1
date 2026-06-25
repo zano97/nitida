@@ -1,9 +1,9 @@
-# Spectra — Windows build script (PyInstaller)
+# Nitida — Windows build script (PyInstaller)
 #
 # Usage (from repo root, PowerShell):
 #     .\scripts\build-windows.ps1
 #
-# Output: dist\Spectra\Spectra.exe  and  dist\Spectra-<version>-windows.zip
+# Output: dist\Nitida\Nitida.exe  and  dist\Nitida-<version>-windows.zip
 #
 # Prerequisites (install ONCE via the one-shot setup script):
 #     .\scripts\setup-windows.ps1
@@ -41,7 +41,7 @@ if (-not (Test-Path $venvPyi)) {
     exit 1
 }
 
-$appName = "Spectra"
+$appName = "Nitida"
 $pkgJson = Get-Content "frontend\package.json" -Raw | ConvertFrom-Json
 $version = $pkgJson.version
 $distDir = Join-Path $root "dist"
@@ -49,7 +49,7 @@ $workDir = Join-Path $root "build\pyi-work"
 $artifact = Join-Path $distDir "$appName-$version-windows.zip"
 
 Write-Host "================================================================"
-Write-Host "  Spectra - Windows build (PyInstaller) - v$version"
+Write-Host "  Nitida - Windows build (PyInstaller) - v$version"
 Write-Host "================================================================"
 
 # ---- 1. Frontend production bundle --------------------------------
@@ -86,7 +86,7 @@ if (-not (Test-Path $appExe)) {
 # ---- 3. Pre-warm numba JIT cache ---------------------------------
 # Run UMAP once in the venv so numba compiles + caches the ~50
 # @njit(parallel=True, cache=True) functions of pynndescent and
-# umap.layouts. Ship the .nbc/.nbi alongside Spectra.exe under
+# umap.layouts. Ship the .nbc/.nbi alongside Nitida.exe under
 # numba-cache-prebuilt\. On first launch the launcher seeds the
 # per-user NUMBA_CACHE_DIR so the customer's FIRST UMAP is already
 # fast — no 30-60s cold compile wait.
@@ -138,7 +138,7 @@ Write-Host "  To test locally:"
 Write-Host "      & `"$appExe`""
 Write-Host ""
 Write-Host "  To distribute: send the zip. The customer extracts the folder"
-Write-Host "  anywhere (e.g. C:\Program Files\Spectra), then double-clicks"
-Write-Host "  Spectra.exe. On first launch SmartScreen asks:"
+Write-Host "  anywhere (e.g. C:\Program Files\Nitida), then double-clicks"
+Write-Host "  Nitida.exe. On first launch SmartScreen asks:"
 Write-Host "      'Windows protected your PC'  ->  More info  ->  Run anyway"
 Write-Host "================================================================"

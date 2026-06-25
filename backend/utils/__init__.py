@@ -1,1 +1,1 @@
-"""Utility modules for the RamanLab Pro backend."""
+"""Utility modules for the Nitida backend."""

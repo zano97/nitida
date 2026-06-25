@@ -736,7 +736,7 @@ export function AIPage() {
           />
         )}
 
-        {/* 2-col workbench: Quick actions + Chat (matches Spectra design) */}
+        {/* 2-col workbench: Quick actions + Chat (matches Nitida design) */}
         {modelReady ? (
           <div
             className="grid gap-5"
@@ -812,7 +812,7 @@ export function AIPage() {
                     }}
                   >
                     <Logo variant="d" size={18} withWordmark={false} />
-                    <span className="wordmark" style={{ fontSize: 14 }}>Spectra</span>
+                    <span className="wordmark" style={{ fontSize: 14 }}>Nitida</span>
                     <span style={{ width: 1, height: 11, background: "var(--line)" }} />
                     <span
                       className="mono"
@@ -930,7 +930,7 @@ export function AIPage() {
                 className="serif"
                 style={{ fontSize: 22, fontWeight: 400, letterSpacing: "-0.01em", color: "var(--ink)", margin: 0 }}
               >
-                Spectra<span style={{ color: "var(--accent)" }}>.</span> assistant idle
+                Nitida<span style={{ color: "var(--accent)" }}>.</span> assistant idle
               </h3>
               <p className="mono mt-3" style={{ fontSize: 11, color: "var(--ink-muted)", letterSpacing: "0.08em", textTransform: "uppercase" }}>
                 Use the action above to load the model

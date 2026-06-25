@@ -1,5 +1,5 @@
 """
-In-memory session management for RamanLab Pro.
+In-memory session management for Nitida.
 Replaces Streamlit's st.session_state with a server-side session store.
 """
 

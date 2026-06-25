@@ -1,0 +1,11 @@
+# Rust build output
+/target
+
+# Tauri-generated schemas
+/gen/schemas
+
+# Sidecar binaries — produced per-OS by PyInstaller in CI (Block C) and copied
+# here as `nitida-backend-<target-triple>(.exe)` right before `tauri build`.
+# Built locally with: python -m PyInstaller backend/nitida-backend.spec
+/binaries/*
+!/binaries/.gitkeep

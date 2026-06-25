@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Spectra — macOS one-shot setup script
+# Nitida — macOS one-shot setup script
 #
 # Usage:  ./scripts/setup-macos.sh
 #

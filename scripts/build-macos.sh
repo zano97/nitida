@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Spectra — macOS build script (PyInstaller)
+# Nitida — macOS build script (PyInstaller)
 #
 # Usage:  ./scripts/build-macos.sh
-# Output: dist/Spectra.app  and  dist/Spectra-<version>-macos.zip
+# Output: dist/Nitida.app  and  dist/Nitida-<version>-macos.zip
 #
 # Prerequisite (install ONCE via the one-shot setup script):
 #   ./scripts/setup-macos.sh
@@ -27,7 +27,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
-APP_NAME="Spectra"
+APP_NAME="Nitida"
 VERSION="$(grep -oE '"version": "[^"]+"' frontend/package.json | head -1 | cut -d'"' -f4)"
 DIST_DIR="$ROOT/dist"
 ARTIFACT="$DIST_DIR/$APP_NAME-$VERSION-macos.zip"
@@ -36,7 +36,7 @@ ARTIFACT="$DIST_DIR/$APP_NAME-$VERSION-macos.zip"
 # small files during Analysis + COLLECT, and when $ROOT is on an external
 # ExFAT volume the filesystem chokes on AppleDouble "._*" companions.
 # Staying on internal APFS (via mktemp) keeps the build fast and clean.
-WORK_DIR="$(mktemp -d -t spectra-pyi-work)"
+WORK_DIR="$(mktemp -d -t nitida-pyi-work)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 VENV_PY="$ROOT/backend/.venv/bin/python"
@@ -52,7 +52,7 @@ if [ ! -x "$VENV_PYI" ]; then
 fi
 
 echo "================================================================"
-echo "  Spectra · macOS build (PyInstaller) · v$VERSION"
+echo "  Nitida · macOS build (PyInstaller) · v$VERSION"
 echo "================================================================"
 
 # ---- 0. Clean AppleDouble metadata on external volumes -------------
@@ -71,7 +71,7 @@ echo "[1/5] Building frontend (Vite production)..."
 # ---- 1b. Regenerate brand icon (.icns) -----------------------------
 echo "[1b/5] Regenerating brand icon..."
 "$VENV_PY" scripts/gen-icons.py
-ICON="$ROOT/assets/Spectra.icns"
+ICON="$ROOT/assets/Nitida.icns"
 if [ ! -f "$ICON" ]; then
   echo "  WARN: $ICON not produced — building without custom icon" >&2
 fi
@@ -170,9 +170,9 @@ cat <<EOF
       open "$APP_PATH"
 
   To distribute: send the zip. Customer extracts and drags
-  Spectra.app to /Applications. On first launch:
+  Nitida.app to /Applications. On first launch:
       1. Double-click — macOS may block (ad-hoc signed, no Dev ID).
       2. System Settings → Privacy & Security → "Open anyway"
-      Or from Terminal:  xattr -cr /Applications/Spectra.app
+      Or from Terminal:  xattr -cr /Applications/Nitida.app
 ================================================================
 EOF

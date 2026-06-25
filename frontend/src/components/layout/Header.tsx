@@ -66,7 +66,7 @@ export function Header() {
       <div className="header-right">
         <span className="chip accent">
           <span className="badge-dot pulse" style={{ background: "var(--accent)", marginRight: 0 }} />
-          Session · ramanlab_001
+          Session · nitida_001
         </span>
         <span className="chip muted" style={{ fontVariantNumeric: "tabular-nums" }}>
           {completedCount}/{PIPELINE_STEP_KEYS.length} steps

@@ -1,4 +1,4 @@
-# Spectra
+# Nitida
 
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev)
@@ -7,11 +7,11 @@
 
 Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapping, and a local AI research assistant powered by Ollama.
 
-> **Proprietary software.** This repository contains the source code of Spectra,
+> **Proprietary software.** This repository contains the source code of Nitida,
 > distributed commercially under the EULA in [`LICENSE`](LICENSE). Do not
 > redistribute or share outside the authorized contributors.
 
-<img src="Loading_page_loop.gif" alt="Spectra" style="width:600px;">
+<img src="Loading_page_loop.gif" alt="Nitida" style="width:600px;">
 
 ---
 
@@ -88,8 +88,8 @@ Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapp
 ### Step 1 — Clone the repository
 
 ```bash
-git clone https://github.com/yourusername/ramanlab-pro.git
-cd ramanlab-pro
+git clone https://github.com/zano97/Raman_program.git
+cd Raman_program
 ```
 
 ### Step 2 — Install Ollama (optional, for AI features)
@@ -301,7 +301,7 @@ Navigate to **Settings** in the sidebar.
 
 ## Architecture
 
-Spectra is a modern web application with a decoupled frontend and backend:
+Nitida is a modern web application with a decoupled frontend and backend:
 
 ```
 Frontend (React 18 + TypeScript + Vite)
@@ -366,13 +366,39 @@ x_coord,y_coord,Raman_shift,Intensity
 
 ---
 
+## Desktop app, licensing & releases
+
+Nitida ships as a **Tauri v2** desktop app (Mac/Windows/Linux) with the Python
+backend bundled as an offline **sidecar**, sold via **Polar** (Merchant of
+Record) — no licensing backend of our own. Builds are produced by GitHub Actions
+([`.github/workflows/release.yml`](.github/workflows/release.yml)) and published
+as GitHub Releases.
+
+```bash
+# Desktop app (after a one-time sidecar freeze — see DISTRIBUTION.md)
+cd frontend && npm install && npm run tauri:dev      # dev shell + sidecar
+npm run tauri:build                                  # → .dmg / .msi / .AppImage
+
+# Release: push a tag (draft test build first, then the real one)
+git tag v2.0.1-test && git push origin v2.0.1-test   # draft — inspect, then delete
+git tag v2.0.1      && git push origin v2.0.1         # published release
+```
+
+License gate: [`frontend/src/api/license.ts`](frontend/src/api/license.ts)
+(Polar validate/activate + offline grace, server-clock trust, clock-rollback
+rejection). Full setup — local run, every env var, deploy order — is in
+**[`DISTRIBUTION.md`](DISTRIBUTION.md)**. App env template:
+[`frontend/.env.example`](frontend/.env.example).
+
+---
+
 ## Citation
 
-If you use Spectra in your research, please cite:
+If you use Nitida in your research, please cite:
 
 ```bibtex
-@software{spectra,
-  title = {Spectra: Advanced Raman Spectroscopy Analysis Suite},
+@software{nitida,
+  title = {Nitida: Advanced Raman Spectroscopy Analysis Suite},
   author = {Michele Zanotti},
   year = {2026}
 }
@@ -382,7 +408,7 @@ If you use Spectra in your research, please cite:
 
 ## License
 
-Spectra is commercial software. Use of the Software is governed by the End User
+Nitida is commercial software. Use of the Software is governed by the End User
 License Agreement in [`LICENSE`](LICENSE).
 
 Copyright © 2026 Michele Zanotti. All rights reserved.

@@ -77,7 +77,7 @@ export function exportFigure(plot_type: string, format: "png" | "svg" | "html", 
   return api.postBlob(
     "/viz/export-figure",
     { plot_type, format, width, height, scale, request_body },
-    `ramanlab_${plot_type}.${format}`,
+    `nitida_${plot_type}.${format}`,
   );
 }
 
@@ -85,7 +85,7 @@ export function exportData(format: "csv" | "excel" | "json", scope: "current" | 
   return api.postBlob(
     "/viz/export-data",
     { format, scope, parameter },
-    `ramanlab_export.${format === "excel" ? "xlsx" : format}`,
+    `nitida_export.${format === "excel" ? "xlsx" : format}`,
   );
 }
 

@@ -29,7 +29,7 @@ const OPTIONS: Option[] = [
 ];
 
 /**
- * Peak-lineshape picker rendered as Spectra radio-cards, matching the
+ * Peak-lineshape picker rendered as Nitida radio-cards, matching the
  * Background Method panel. Same component is used on FitPage and MapPage so
  * changing it in one place propagates automatically via `appStore.peakShape`.
  */

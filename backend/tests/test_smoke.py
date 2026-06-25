@@ -6,7 +6,7 @@ def test_health(client):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert body["app"] == "RamanLab Pro"
+    assert body["app"] == "Nitida"
 
 
 def test_status(client):

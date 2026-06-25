@@ -1,75 +1,66 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { getLicenseStatus, type LicenseStatus } from "@/api/license";
+import { getLicenseStatus, isAllowed, type LicenseStatus } from "@/api/license";
 import { ActivationScreen } from "./ActivationScreen";
 
 interface LicenseGateProps {
   children: ReactNode;
 }
 
-const STATUS_POLL_MS = 5 * 60 * 1000; // re-check every 5 min
+// Re-evaluate periodically so a revoke / expiry is picked up within a session
+// once the next online recheck is due.
+const POLL_MS = 30 * 60 * 1000;
 
 export function LicenseGate({ children }: LicenseGateProps) {
   const [status, setStatus] = useState<LicenseStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    try {
-      const next = await getLicenseStatus();
-      setStatus(next);
-      setError(null);
-    } catch (err) {
-      const message =
-        (err as { message?: string })?.message ?? "Cannot reach the backend.";
-      setError(message);
-    }
+    setStatus(await getLicenseStatus());
   }, []);
 
   useEffect(() => {
     refresh();
-    const handle = window.setInterval(refresh, STATUS_POLL_MS);
+    const handle = window.setInterval(refresh, POLL_MS);
     return () => window.clearInterval(handle);
   }, [refresh]);
 
-  if (error && !status) {
-    return (
-      <div
-        style={{
-          display: "flex",
-          height: "100vh",
-          alignItems: "center",
-          justifyContent: "center",
-          flexDirection: "column",
-          gap: 8,
-          padding: 24,
-          textAlign: "center",
-        }}
-      >
-        <h2 style={{ fontSize: 18, fontWeight: 600 }}>Backend unreachable</h2>
-        <p style={{ color: "var(--muted-foreground)", fontSize: 13 }}>{error}</p>
-        <button onClick={refresh} style={{ marginTop: 12 }}>
-          Retry
-        </button>
-      </div>
-    );
-  }
-
   if (!status) {
     return (
-      <div
-        style={{
-          display: "flex",
-          height: "100vh",
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <div style={{ opacity: 0.6 }}>Loading…</div>
+      <div style={{ display: "flex", height: "100vh", alignItems: "center", justifyContent: "center" }}>
+        <div className="mono" style={{ fontSize: "var(--fs-sm)", color: "var(--ink-muted)" }}>
+          checking license…
+        </div>
       </div>
     );
   }
 
-  if (status.state === "VALID") {
-    return <>{children}</>;
+  if (isAllowed(status.state)) {
+    return (
+      <>
+        {status.state === "GRACE" && (
+          <div
+            className="mono"
+            role="status"
+            style={{
+              position: "fixed",
+              top: 0,
+              left: 0,
+              right: 0,
+              zIndex: 60,
+              textAlign: "center",
+              padding: "6px 12px",
+              fontSize: "var(--fs-xs)",
+              letterSpacing: "0.04em",
+              color: "var(--accent-ink)",
+              background: "var(--accent-tint)",
+              borderBottom: "1px solid var(--line)",
+            }}
+          >
+            {status.message}
+          </div>
+        )}
+        {children}
+      </>
+    );
   }
 
   return <ActivationScreen status={status} onActivated={refresh} />;

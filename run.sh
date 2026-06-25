@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# RamanLab Pro launcher — starts both backend and frontend with a single command.
+# Nitida launcher — starts both backend and frontend with a single command.
 #
 # Usage:
 #   ./run.sh                   start everything, open browser
@@ -46,7 +46,7 @@ NC='\033[0m'
 
 echo -e "${BLUE}"
 echo "╔═══════════════════════════════════════════════╗"
-echo "║          RamanLab Pro  —  v2.0.0              ║"
+echo "║          Nitida  —  v2.0.0              ║"
 echo "║   FastAPI backend + React frontend launcher   ║"
 echo "╚═══════════════════════════════════════════════╝"
 echo -e "${NC}"
@@ -97,7 +97,7 @@ if [ "$FRONTEND_ONLY" -eq 0 ]; then
   if command -v ollama >/dev/null 2>&1; then
     echo -e "${GREEN}✓ Ollama found${NC}"
 
-    # Optimal Ollama settings for RamanLab
+    # Optimal Ollama settings for Nitida
     # OLLAMA_NUM_PARALLEL: allow only 1 parallel request (saves memory)
     # OLLAMA_MAX_LOADED_MODELS: keep only 1 model in memory at a time
     # OLLAMA_KEEP_ALIVE: -1 = keep model loaded until explicitly unloaded (via the Unload button in the UI)

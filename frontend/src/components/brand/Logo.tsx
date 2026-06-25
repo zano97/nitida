@@ -1,4 +1,4 @@
-/* Spectra logo marks — 4 variants, inline SVG, theme-aware. */
+/* Nitida logo marks — 4 variants, inline SVG, theme-aware. */
 
 type LogoProps = {
   variant?: "a" | "b" | "c" | "d" | "wordmark";
@@ -34,7 +34,7 @@ export function Logo({
       )}
       {withWordmark && (
         <div className="wordmark">
-          Spectra{showDot && <span className="dot">.</span>}
+          Nitida{showDot && <span className="dot">.</span>}
           {showTag && <span className="sub">Raman Analysis Suite</span>}
         </div>
       )}

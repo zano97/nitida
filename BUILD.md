@@ -1,9 +1,9 @@
-# Building Spectra for distribution
+# Building Nitida for distribution
 
 This document is the **internal build guide** (vendor-side). It is not
 shipped to end users.
 
-Spectra compiles to a **self-contained** native binary with
+Nitida compiles to a **self-contained** native binary with
 [Nuitka](https://nuitka.net). Customers do not need Python, Node, or any
 dependency installed — they just double-click the `.app` / `.exe` and the
 bundled runtime takes over.
@@ -49,20 +49,20 @@ caches compiled modules in `~/.cache/Nuitka`).
 
 ### Output
 
-- `dist/Spectra.app` — the bundle, drag-and-drop into `/Applications`
-- `dist/Spectra-<version>-macos.zip` — what you send to customers
+- `dist/Nitida.app` — the bundle, drag-and-drop into `/Applications`
+- `dist/Nitida-<version>-macos.zip` — what you send to customers
 - Total size: ~180–220 MB (uvicorn + scipy + numpy + React are big)
 
 ### What the customer does
 
-1. Download the zip, unzip it, drag `Spectra.app` to `/Applications`
-2. Double-click → macOS says `"Spectra" is damaged and can't be opened`
+1. Download the zip, unzip it, drag `Nitida.app` to `/Applications`
+2. Double-click → macOS says `"Nitida" is damaged and can't be opened`
 3. **System Settings → Privacy & Security** → scroll to **Security** →
-   click **Open Anyway** next to the Spectra entry → re-open
+   click **Open Anyway** next to the Nitida entry → re-open
 
 Alternative for technical customers, one Terminal command:
 ```
-xattr -cr /Applications/Spectra.app && open /Applications/Spectra.app
+xattr -cr /Applications/Nitida.app && open /Applications/Nitida.app
 ```
 
 Buying an **Apple Developer ID certificate** (€99/year) + notarization
@@ -98,16 +98,16 @@ skipped).
 
 ### Output
 
-- `dist\Spectra\Spectra.exe` — the executable, together with ~200 DLL/PYD
+- `dist\Nitida\Nitida.exe` — the executable, together with ~200 DLL/PYD
   files it depends on. Do not separate them.
-- `dist\Spectra-<version>-windows.zip` — what you send to customers
+- `dist\Nitida-<version>-windows.zip` — what you send to customers
 
 ### What the customer does
 
-1. Download the zip, extract to e.g. `C:\Program Files\Spectra\`
-2. Double-click `Spectra.exe` → SmartScreen says
+1. Download the zip, extract to e.g. `C:\Program Files\Nitida\`
+2. Double-click `Nitida.exe` → SmartScreen says
    `"Windows protected your PC"` → click **More info** → **Run anyway**
-3. From then on, Spectra launches normally
+3. From then on, Nitida launches normally
 
 Buying an **EV Code Signing certificate** (~$300/year) removes the
 SmartScreen warning. Not recommended for the first release.
@@ -135,8 +135,8 @@ second macOS user or a spare Windows account) without Python installed:
 
 If any step fails, inspect the launcher logs:
 
-- **macOS**: `open /Applications/Spectra.app --stdout /tmp/spectra.log 2>&1`
-- **Windows**: run `Spectra.exe` from a `cmd.exe` window to see output.
+- **macOS**: `open /Applications/Nitida.app --stdout /tmp/nitida.log 2>&1`
+- **Windows**: run `Nitida.exe` from a `cmd.exe` window to see output.
 
 ---
 
@@ -147,7 +147,7 @@ If any step fails, inspect the launcher logs:
 | `Nuitka complains about missing module` | add `--include-package=<missing>` to the script |
 | Bundle starts but UI is blank | `frontend/dist` was not rebuilt — `cd frontend && npm run build` |
 | Browser opens to `localhost:8765` but nothing loads | port 8765 is used by another app; launcher should auto-fall-back, check logs |
-| macOS: `"Spectra" is damaged` even after Open Anyway | quarantine xattr survived; run `xattr -cr Spectra.app` |
+| macOS: `"Nitida" is damaged` even after Open Anyway | quarantine xattr survived; run `xattr -cr Nitida.app` |
 | macOS: Nuitka crashes with `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb0` | External SSD (ExFAT/FAT) wrote AppleDouble `._*` metadata; build script now auto-cleans them, or run `find . -name '._*' -delete` manually |
 | Windows: `VCRUNTIME140.dll missing` on customer PC | install `Microsoft Visual C++ Redistributable` (should be bundled by Nuitka, but some Win10 editions are bare) |
 
