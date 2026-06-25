@@ -129,7 +129,7 @@ def enrich_with_openalex_abstract(doi: str, timeout: int = 8) -> str:
         r = requests.get(
             api,
             timeout=timeout,
-            headers={"User-Agent": "Nitida/2.0 (mailto:michele.zanotti@orizon.one)"},
+            headers={"User-Agent": "Nitida/2.0 (mailto:support.nitida@gmail.com)"},
         )
         if r.status_code != 200:
             return ""

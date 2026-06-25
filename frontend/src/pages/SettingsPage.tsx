@@ -291,7 +291,7 @@ export function SettingsPage() {
               <br />
               © 2026 Michele Zanotti · All rights reserved
               <br />
-              <span style={{ color: "var(--accent-ink)" }}>michele.zanotti@orizon.one</span>
+              <span style={{ color: "var(--accent-ink)" }}>support.nitida@gmail.com</span>
             </div>
 
             <div

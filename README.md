@@ -417,4 +417,4 @@ Copyright © 2026 Michele Zanotti. All rights reserved.
 
 ## Contact
 
-For questions, issues, or licensing: **michele.zanotti@orizon.one**
+For questions, issues, or licensing: **support.nitida@gmail.com**

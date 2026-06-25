@@ -15,7 +15,7 @@ interface ActivationScreenProps {
 }
 
 const LICENSING_EMAIL =
-  (import.meta.env.VITE_LICENSING_EMAIL as string | undefined) ?? "licensing@nitida.lab";
+  (import.meta.env.VITE_LICENSING_EMAIL as string | undefined) ?? "support.nitida@gmail.com";
 
 // Eyebrow + lead per gate state. Voice: precise, honest, one line.
 const COPY: Record<LicenseState, { eyebrow: string; lead: string }> = {
