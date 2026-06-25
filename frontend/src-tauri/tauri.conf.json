@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "category": "Science",
+    "category": "Education",
     "shortDescription": "Raman Analysis Suite",
     "longDescription": "Nitida — a local-first Raman spectroscopy analysis suite: load, baseline, multi-peak fitting, 2D/3D mapping, and a local AI research assistant.",
     "copyright": "© 2026 Zanotti Lab · KU Leuven",
