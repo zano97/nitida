@@ -136,10 +136,43 @@ jobs:
           prerelease: ${{ contains(steps.rel.outputs.tag, '-') }}
           args: ${{ matrix.args }}
 
-  # After a REAL (non-draft) release, rebuild the marketing site so its Download
-  # links pick up the new assets (Block A resolves them at build time).
-  deploy-site:
+  # Mirror the freshly-built installers to the PUBLIC releases repo so the site
+  # and customers can download them (the source repo is private, so its release
+  # assets aren't publicly downloadable). Requires a PAT with contents:write on
+  # zano97/nitida-releases, stored as the RELEASES_TOKEN secret.
+  mirror-release:
     needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && !endsWith(github.ref_name, '-test')
+    steps:
+      - name: Download installers from the (private) build release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p assets
+          gh release download "${{ github.ref_name }}" --repo "${{ github.repository }}" --dir assets
+          ls -la assets
+      - name: Publish/refresh the release on the public installers repo
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "RELEASES_TOKEN secret not set — add a PAT with contents:write on zano97/nitida-releases." >&2
+            exit 1
+          fi
+          TAG="${{ github.ref_name }}"
+          if gh release view "$TAG" --repo zano97/nitida-releases >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --repo zano97/nitida-releases --clobber
+          else
+            gh release create "$TAG" assets/* --repo zano97/nitida-releases \
+              --title "Nitida $TAG" \
+              --notes "Nitida $TAG — desktop installers (macOS / Windows / Linux). Manage your license at the customer portal."
+          fi
+
+  # After a REAL (non-draft) release, rebuild the marketing site so its Download
+  # links pick up the new (public) assets (Block A resolves them at build time).
+  deploy-site:
+    needs: mirror-release
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && !endsWith(github.ref_name, '-test')
     env:
