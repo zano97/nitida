@@ -41,6 +41,10 @@
       "icons/icon.ico"
     ],
     "externalBin": ["binaries/nitida-backend"],
-    "resources": []
+    "resources": [],
+    "macOS": {
+      "signingIdentity": "-",
+      "entitlements": "entitlements.plist"
+    }
   }
 }
