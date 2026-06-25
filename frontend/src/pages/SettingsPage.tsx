@@ -52,7 +52,7 @@ export function SettingsPage() {
   const exportMut = useMutation({
     mutationFn: () => exportSettings(),
     onSuccess: (r) => {
-      const name = presetName.trim() || "spectra_preset";
+      const name = presetName.trim() || "nitida_preset";
       downloadBlob(r.blob, `${name}.json`);
       toast.success("Preset exported");
     },
@@ -273,7 +273,7 @@ export function SettingsPage() {
               <Input
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
-                placeholder="spectra_preset"
+                placeholder="nitida_preset"
               />
             </div>
           </Panel>
@@ -285,7 +285,7 @@ export function SettingsPage() {
               className="mono"
               style={{ fontSize: 11, color: "var(--ink-muted)", lineHeight: 1.8 }}
             >
-              Spectra v{import.meta.env.VITE_APP_VERSION ?? "2.0.0"}
+              Nitida v{import.meta.env.VITE_APP_VERSION ?? "2.0.0"}
               <br />
               Local-first Raman analysis suite
               <br />
@@ -310,15 +310,15 @@ export function SettingsPage() {
                 onClick={async () => {
                   try {
                     await shutdownApp();
-                    toast.success("Spectra is closing…");
+                    toast.success("Nitida is closing…");
                     setTimeout(() => window.close(), 500);
                   } catch {
                     toast.error("Could not reach the backend");
                   }
                 }}
-                title="Stop the Spectra backend and close the app"
+                title="Stop the Nitida backend and close the app"
               >
-                <Power className="mr-1.5 h-3.5 w-3.5" /> Quit Spectra
+                <Power className="mr-1.5 h-3.5 w-3.5" /> Quit Nitida
               </Button>
             </div>
           </Panel>

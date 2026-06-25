@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for the RamanLab Pro backend tests."""
+"""Shared pytest fixtures for the Nitida backend tests."""
 import os
 import sys
 import pathlib

@@ -1,4 +1,4 @@
-# Spectra License Generator
+# Nitida License Generator
 
 Offline GUI tool for **you** (the vendor) to generate signed license files.
 Do not distribute it to customers — it contains the private key used to
@@ -17,7 +17,7 @@ python setup_keys.py
 ```
 
 The command prints the public key: **copy and paste it** in place of the
-placeholder in `backend/licensing/public_key.py` of the Spectra repo.
+placeholder in `backend/licensing/public_key.py` of the Nitida repo.
 
 > ⚠️ The private key (`keys/private.pem`) must stay **only** on this machine.
 > If you lose it you cannot issue valid licenses anymore and must rotate the
@@ -33,7 +33,7 @@ python main.py
 ```
 
 In the window:
-1. Drag the `spectra_activation_request.json` file the customer sent you
+1. Drag the `nitida_activation_request.json` file the customer sent you
    (or use File → Open request).
 2. Customer fields and the machine fingerprint auto-populate.
 3. Pick **Valid from** / **Valid until** (defaults: today → +1 year).
@@ -53,7 +53,7 @@ To get a double-click `.app` (macOS) / `.exe` (Windows):
 pip install nuitka
 python -m nuitka --standalone --macos-create-app-bundle \
   --enable-plugin=pyqt6 --include-package=cryptography \
-  --macos-app-name="Spectra License Generator" \
+  --macos-app-name="Nitida License Generator" \
   main.py
 ```
 

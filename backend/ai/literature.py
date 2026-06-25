@@ -1,5 +1,5 @@
 """
-Literature metadata search for Spectra's AI assistant.
+Literature metadata search for Nitida's AI assistant.
 
 This module returns publication *metadata* (title, authors, year, DOI, URL).
 It does NOT download or redistribute full-text PDFs: the assistant cites
@@ -129,7 +129,7 @@ def enrich_with_openalex_abstract(doi: str, timeout: int = 8) -> str:
         r = requests.get(
             api,
             timeout=timeout,
-            headers={"User-Agent": "Spectra/2.0 (mailto:michele.zanotti@orizon.one)"},
+            headers={"User-Agent": "Nitida/2.0 (mailto:michele.zanotti@orizon.one)"},
         )
         if r.status_code != 200:
             return ""

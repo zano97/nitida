@@ -1,4 +1,4 @@
-# Spectra — Windows one-shot setup script
+# Nitida — Windows one-shot setup script
 #
 # Usage (from repo root, PowerShell as normal user):
 #     .\scripts\setup-windows.ps1

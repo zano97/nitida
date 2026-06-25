@@ -1,7 +1,7 @@
-"""Spectra License Generator — PyQt6 desktop tool for vendor use only.
+"""Nitida License Generator — PyQt6 desktop tool for vendor use only.
 
 Workflow:
-  1. Customer emails you ``spectra_activation_request.json``.
+  1. Customer emails you ``nitida_activation_request.json``.
   2. You drop the file onto the top panel — customer name/email and machine
      fingerprint auto-populate.
   3. You fill validity dates, max machines, features.
@@ -79,7 +79,7 @@ class DropZone(QFrame):
             """
         )
         layout = QVBoxLayout(self)
-        self.label = QLabel("DROP spectra_activation_request.json\nOR CLICK TO SELECT")
+        self.label = QLabel("DROP nitida_activation_request.json\nOR CLICK TO SELECT")
         self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.label)
         self.mousePressEvent = self._browse  # type: ignore[assignment]
@@ -121,7 +121,7 @@ class DropZone(QFrame):
 class LicenseToolWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Spectra License Generator")
+        self.setWindowTitle("Nitida License Generator")
         self.resize(580, 680)
         # Global app stylesheet — paper surface, IBM Plex, coral accent only on CTA.
         self.setStyleSheet(
@@ -181,7 +181,7 @@ class LicenseToolWindow(QMainWindow):
         root.setContentsMargins(28, 24, 28, 24)
 
         # Hero: serif wordmark with coral photon dot
-        hero = QLabel('<span style="font-family:IBM Plex Serif;">Spectra<span style="color:#E28165;">.</span></span>'
+        hero = QLabel('<span style="font-family:IBM Plex Serif;">Nitida<span style="color:#E28165;">.</span></span>'
                       '<span style="font-family:IBM Plex Mono; color:#5A5A62; font-size:10px; letter-spacing:0.14em;">  LICENSE GENERATOR</span>')
         hero.setProperty("hero", True)
         hero.setTextFormat(Qt.TextFormat.RichText)
@@ -294,7 +294,7 @@ class LicenseToolWindow(QMainWindow):
             QMessageBox.critical(self, "Error", f"Cannot read file: {exc}")
             return
 
-        if data.get("product") != "spectra":
+        if data.get("product") != "nitida":
             QMessageBox.warning(
                 self, "Warning", f"Unexpected product: {data.get('product')!r}"
             )
@@ -421,7 +421,7 @@ class LicenseToolWindow(QMainWindow):
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("Spectra License Generator")
+    app.setApplicationName("Nitida License Generator")
     window = LicenseToolWindow()
     window.show()
     return app.exec()

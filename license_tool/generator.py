@@ -2,11 +2,11 @@
 
 Output format mirrors the parser in ``backend/licensing/verifier.py``:
 
-    -----BEGIN RAMANLAB LICENSE-----
+    -----BEGIN NITIDA LICENSE-----
     <base64(JSON payload UTF-8)>
     .
     <base64(Ed25519 signature over the same UTF-8 bytes)>
-    -----END RAMANLAB LICENSE-----
+    -----END NITIDA LICENSE-----
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
-PEM_HEADER = "-----BEGIN SPECTRA LICENSE-----"
-PEM_FOOTER = "-----END SPECTRA LICENSE-----"
-PRODUCT = "spectra"
+PEM_HEADER = "-----BEGIN NITIDA LICENSE-----"
+PEM_FOOTER = "-----END NITIDA LICENSE-----"
+PRODUCT = "nitida"
 PAYLOAD_VERSION = 1
 
 
@@ -90,7 +90,7 @@ def sign_payload(payload: dict, private_key: Ed25519PrivateKey) -> str:
 def save_license(text: str, out_dir: Path, customer_name: str) -> Path:
     slug = "".join(c if c.isalnum() else "_" for c in customer_name.strip().lower())[:40]
     stamp = date.today().isoformat()
-    filename = f"spectra_license_{slug}_{stamp}.lic"
+    filename = f"nitida_license_{slug}_{stamp}.lic"
     out_path = Path(out_dir) / filename
     out_path.write_text(text, encoding="utf-8")
     return out_path

@@ -1,5 +1,5 @@
 /* =====================================================================
-   SPECTRA — Raman Analysis Suite
+   NITIDA — Raman Analysis Suite
    Brand stylesheet: IBM Plex + OKLCH tokens + aurora + panel system.
    Tokens Tailwind (HSL-style) are re-mapped so existing Radix primitives
    keep working without any component changes.
@@ -301,7 +301,7 @@
 .chip.err    { color: var(--viz-err);    border-color: color-mix(in oklch, var(--viz-err)  40%, var(--line)); background: color-mix(in oklch, var(--viz-err)  10%, transparent); }
 .chip.muted  { color: var(--ink-muted); }
 
-/* Spectra buttons (complementary to Radix button.tsx variants) */
+/* Nitida buttons (complementary to Radix button.tsx variants) */
 .btn {
   display: inline-flex;
   align-items: center;

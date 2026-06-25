@@ -80,7 +80,7 @@ async def export_settings(request: Request):
         content=payload,
         media_type="application/json",
         headers={
-            "Content-Disposition": 'attachment; filename="ramanlab_settings.json"',
+            "Content-Disposition": 'attachment; filename="nitida_settings.json"',
         },
     )
 

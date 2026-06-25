@@ -85,7 +85,7 @@ export function LicensePanel() {
   async function copyDetails() {
     if (!data) return;
     const text = [
-      `Spectra license`,
+      `Nitida license`,
       `Customer: ${data.customer_name ?? "—"} <${data.customer_email ?? "—"}>`,
       `License ID: ${data.license_id ?? "—"}`,
       `State: ${data.state}`,
@@ -218,7 +218,7 @@ export function LicensePanel() {
           lineHeight: 1.6,
         }}
       >
-        Deactivating removes the license from this computer. Use it when moving Spectra to
+        Deactivating removes the license from this computer. Use it when moving Nitida to
         another workstation, or to re-enter a different license key.
       </p>
     </Panel>

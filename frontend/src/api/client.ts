@@ -2,7 +2,7 @@ import axios, { AxiosInstance, AxiosResponse } from "axios";
 import type { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-const STORAGE_KEY = "ramanlab.sessionId";
+const STORAGE_KEY = "nitida.sessionId";
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
 export function getStoredSessionId(): string | null {

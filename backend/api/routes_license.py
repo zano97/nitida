@@ -97,7 +97,7 @@ async def create_activation_request(body: ActivationRequestInput):
     # Timestamp the filename so repeated activations don't overwrite and the
     # user always sees which file is the latest in Downloads.
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    filename = f"spectra_activation_request_{ts}.json"
+    filename = f"nitida_activation_request_{ts}.json"
 
     # platformdirs.user_downloads_dir() respects user locale settings and
     # returns the real Downloads folder (e.g. it handles Windows' "Scaricati"

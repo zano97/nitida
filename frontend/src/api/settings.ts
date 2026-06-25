@@ -10,7 +10,7 @@ export function loadPreset(preset_name: string) {
 }
 
 export function exportSettings() {
-  return api.postBlob("/settings/export", undefined, "ramanlab_settings.json");
+  return api.postBlob("/settings/export", undefined, "nitida_settings.json");
 }
 
 export function importSettings(settings: Record<string, unknown>) {

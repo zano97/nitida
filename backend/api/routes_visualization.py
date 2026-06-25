@@ -976,7 +976,7 @@ async def export_figure(request: Request, body: ExportFigureRequest):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Could not rebuild figure: {exc}")
 
-    filename = f"ramanlab_{body.plot_type}.{body.format.value}"
+    filename = f"nitida_{body.plot_type}.{body.format.value}"
     if body.format.value == "html":
         html = fig.to_html(include_plotlyjs="cdn", full_html=True)
         return Response(
@@ -1015,7 +1015,7 @@ async def export_data(request: Request, body: ExportDataRequest):
                 raise HTTPException(status_code=404, detail=f"Parameter '{param}' not found")
             buf = io.StringIO()
             session.map_results[param].to_csv(buf)
-            filename = f"ramanlab_{param}.csv"
+            filename = f"nitida_{param}.csv"
             return Response(
                 content=buf.getvalue().encode("utf-8"),
                 media_type="text/csv",
@@ -1033,7 +1033,7 @@ async def export_data(request: Request, body: ExportDataRequest):
         return Response(
             content=buf.getvalue().encode("utf-8"),
             media_type="text/csv",
-            headers={"Content-Disposition": 'attachment; filename="ramanlab_all_parameters.csv"'},
+            headers={"Content-Disposition": 'attachment; filename="nitida_all_parameters.csv"'},
         )
 
     if body.format.value == "excel":
@@ -1045,7 +1045,7 @@ async def export_data(request: Request, body: ExportDataRequest):
         return Response(
             content=buf.getvalue(),
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="ramanlab_all_parameters.xlsx"'},
+            headers={"Content-Disposition": 'attachment; filename="nitida_all_parameters.xlsx"'},
         )
 
     if body.format.value == "json":
@@ -1054,7 +1054,7 @@ async def export_data(request: Request, body: ExportDataRequest):
         return Response(
             content=json.dumps(payload, indent=2).encode("utf-8"),
             media_type="application/json",
-            headers={"Content-Disposition": 'attachment; filename="ramanlab_results.json"'},
+            headers={"Content-Disposition": 'attachment; filename="nitida_results.json"'},
         )
 
     raise HTTPException(status_code=400, detail=f"Unsupported format '{body.format}'")

@@ -1,11 +1,11 @@
 """
-Spectra — platform icon generator.
+Nitida — platform icon generator.
 
 Draws the brand mark (bracket + coral photon) with Pillow and emits:
 
-  assets/Spectra.icns   (macOS, bundled into the .app at build time)
-  assets/Spectra.ico    (Windows, bundled into the .exe at build time)
-  assets/Spectra.png    (reference 1024x1024 flat export)
+  assets/Nitida.icns   (macOS, bundled into the .app at build time)
+  assets/Nitida.ico    (Windows, bundled into the .exe at build time)
+  assets/Nitida.png    (reference 1024x1024 flat export)
 
 Why programmatic instead of rasterizing the SVG: avoids pulling in heavy
 deps like cairosvg/librsvg, and the brand is simple enough (rounded
@@ -34,7 +34,7 @@ TRANSPARENT = (0, 0, 0, 0)
 
 
 def draw_icon(size: int) -> Image.Image:
-    """Render the Spectra mark at any pixel size. Returns an RGBA image."""
+    """Render the Nitida mark at any pixel size. Returns an RGBA image."""
     s = size
     img = Image.new("RGBA", (s, s), TRANSPARENT)
     draw = ImageDraw.Draw(img)
@@ -103,7 +103,7 @@ def build_icns(assets_dir: Path) -> Path | None:
         print("skip .icns (iconutil missing — install Xcode Command Line Tools)")
         return None
 
-    iconset = assets_dir / "Spectra.iconset"
+    iconset = assets_dir / "Nitida.iconset"
     if iconset.exists():
         shutil.rmtree(iconset, ignore_errors=True)
     iconset.mkdir()
@@ -124,7 +124,7 @@ def build_icns(assets_dir: Path) -> Path | None:
     for name, px in sizes:
         write_png(draw_icon(px), iconset / name)
 
-    out = assets_dir / "Spectra.icns"
+    out = assets_dir / "Nitida.icns"
     subprocess.run(
         ["iconutil", "-c", "icns", str(iconset), "-o", str(out)],
         check=True,
@@ -138,7 +138,7 @@ def build_icns(assets_dir: Path) -> Path | None:
 def build_ico(assets_dir: Path) -> Path:
     """Windows: Pillow writes multi-size .ico natively. Works on any OS."""
     master = draw_icon(256)
-    out = assets_dir / "Spectra.ico"
+    out = assets_dir / "Nitida.ico"
     # ICO spec maxes out at 256. Include enough sizes for the taskbar,
     # explorer, and installer shell icons.
     master.save(
@@ -155,8 +155,8 @@ def main() -> int:
     assets.mkdir(exist_ok=True)
 
     # Reference PNG (nice for README / marketing / Linux later).
-    write_png(draw_icon(1024), assets / "Spectra.png")
-    print(f"wrote {assets / 'Spectra.png'}")
+    write_png(draw_icon(1024), assets / "Nitida.png")
+    print(f"wrote {assets / 'Nitida.png'}")
 
     icns = build_icns(assets)
     if icns:

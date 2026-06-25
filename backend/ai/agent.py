@@ -1305,7 +1305,7 @@ def _build_system_prompt(session) -> str:
         if avail:
             heatmap_params_hint = f"\nAvailable heatmap parameters: {', '.join(avail)}"
 
-    return f"""You are a Raman spectroscopy research assistant integrated into Spectra.
+    return f"""You are a Raman spectroscopy research assistant integrated into Nitida.
 
 Current analysis context:
 {context_block}{heatmap_params_hint}

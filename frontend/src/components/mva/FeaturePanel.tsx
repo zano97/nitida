@@ -117,7 +117,7 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
   };
 
   // Reference spectrum figure with overlays for custom bins / keypoints / pending.
-  // Colors use Spectra tokens so the chart stays in sync with light/dark mode
+  // Colors use Nitida tokens so the chart stays in sync with light/dark mode
   // and the rest of the app.
   const refFigure = useMemo(() => {
     if (!refSpec) return null;

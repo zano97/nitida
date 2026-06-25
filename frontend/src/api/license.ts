@@ -29,7 +29,7 @@ export interface ActivationRequestInput {
 export interface ActivationRequestResult {
   /** Absolute path where the backend saved the JSON file. */
   path: string;
-  /** Filename only, e.g. "spectra_activation_request_20260424-143052.json". */
+  /** Filename only, e.g. "nitida_activation_request_20260424-143052.json". */
   filename: string;
 }
 

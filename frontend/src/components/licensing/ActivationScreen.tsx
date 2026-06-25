@@ -18,13 +18,13 @@ interface ActivationScreenProps {
 
 const LICENSING_EMAIL =
   (import.meta.env.VITE_LICENSING_EMAIL as string | undefined) ??
-  "licensing@spectra.lab";
+  "licensing@nitida.lab";
 
 const STATE_COPY: Record<LicenseStatus["state"], { eyebrow: string; lead: string }> = {
   VALID: { eyebrow: "License · Active", lead: "License active." },
   UNLICENSED: {
     eyebrow: "Activation · Required",
-    lead: "This workstation has no license installed. Activate Spectra to continue.",
+    lead: "This workstation has no license installed. Activate Nitida to continue.",
   },
   EXPIRED: {
     eyebrow: "License · Expired",
@@ -195,7 +195,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
             color: "var(--ink)",
           }}
         >
-          Spectra<span style={{ color: "var(--accent)" }}>.</span>
+          Nitida<span style={{ color: "var(--accent)" }}>.</span>
         </div>
         <div className="eyebrow">{copy.eyebrow}</div>
       </div>
@@ -230,7 +230,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
               color: "var(--ink)",
             }}
           >
-            Activate <em style={{ fontStyle: "italic", color: "var(--accent-ink)" }}>Spectra</em>
+            Activate <em style={{ fontStyle: "italic", color: "var(--accent-ink)" }}>Nitida</em>
             <span style={{ color: "var(--accent)" }}>.</span>
           </h1>
           <p
@@ -372,7 +372,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
                       lineHeight: 1.6,
                     }}
                   >
-                    <span className="mono">{savedFilename ?? "spectra_activation_request.json"}</span>{" "}
+                    <span className="mono">{savedFilename ?? "nitida_activation_request.json"}</span>{" "}
                     has been saved to:
                   </p>
                   {savedPath && (
@@ -431,7 +431,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
                   >
                     <Mail size={14} style={{ color: "var(--ink-muted)" }} />
                     <a
-                      href={`mailto:${LICENSING_EMAIL}?subject=Spectra%20activation%20request&body=Please%20find%20attached%20my%20spectra_activation_request.json.`}
+                      href={`mailto:${LICENSING_EMAIL}?subject=Nitida%20activation%20request&body=Please%20find%20attached%20my%20nitida_activation_request.json.`}
                       className="mono"
                       style={{
                         fontSize: "var(--fs-sm)",
@@ -531,7 +531,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
                     <textarea
                       value={licenseText}
                       onChange={(e) => setLicenseText(e.target.value)}
-                      placeholder={"-----BEGIN SPECTRA LICENSE-----\n…\n-----END SPECTRA LICENSE-----"}
+                      placeholder={"-----BEGIN NITIDA LICENSE-----\n…\n-----END NITIDA LICENSE-----"}
                       spellCheck={false}
                       style={{
                         width: "100%",
@@ -592,7 +592,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
         }}
       >
         <span>Local-first · No telemetry</span>
-        <span>Spectra · v2.0.0</span>
+        <span>Nitida · v2.0.0</span>
       </div>
     </div>
   );

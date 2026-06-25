@@ -3,7 +3,7 @@ import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
-/* Button — restylato per il design system Spectra.
+/* Button — restylato per il design system Nitida.
    Le varianti precedenti (default/outline/secondary/ghost/destructive/link)
    sono conservate per compatibilità retroattiva con tutte le pagine esistenti. */
 const buttonVariants = cva(
@@ -11,7 +11,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        // New Spectra variants
+        // New Nitida variants
         accent: "btn accent",
         primary: "btn primary",
         spectra: "btn",
@@ -41,12 +41,12 @@ export interface ButtonProps
   asChild?: boolean;
 }
 
-/* Size-only classes map to the Spectra .btn size modifiers.
+/* Size-only classes map to the Nitida .btn size modifiers.
    We still accept `size` so existing call-sites don't need to change. */
 const sizeClass: Record<string, string> = {
   default: "",
   sm: "sm",
-  lg: "",          // "lg" keeps default height 34 — Spectra's base btn is already compact
+  lg: "",          // "lg" keeps default height 34 — Nitida's base btn is already compact
   xs: "xs",
   icon: "icon",
 };

@@ -1,4 +1,4 @@
-"""Spectra — offline node-locked licensing.
+"""Nitida — offline node-locked licensing.
 
 Public API:
     from licensing import manager

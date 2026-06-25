@@ -45,7 +45,7 @@ export default {
           DEFAULT: "hsl(var(--card))",
           foreground: "hsl(var(--card-foreground))",
         },
-        // Spectra brand tokens — read directly from CSS vars (OKLCH)
+        // Nitida brand tokens — read directly from CSS vars (OKLCH)
         ink:          "var(--ink)",
         "ink-2":      "var(--ink-2)",
         "ink-muted":  "var(--ink-muted)",

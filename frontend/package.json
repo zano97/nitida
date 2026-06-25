@@ -1,9 +1,9 @@
 {
-  "name": "ramanlab-pro-frontend",
+  "name": "nitida-frontend",
   "private": true,
   "version": "2.0.0",
   "type": "module",
-  "description": "RamanLab Pro — modern React frontend for Raman spectroscopy analysis",
+  "description": "Nitida — modern React frontend for Raman spectroscopy analysis",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b --noCheck && vite build",

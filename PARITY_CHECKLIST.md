@@ -1,4 +1,4 @@
-# RamanLab Pro — Feature parity checklist
+# Nitida — Feature parity checklist
 
 This checklist tracks every feature of the legacy Streamlit app (`legacy/app.py`,
 9127 lines + `legacy/peak_tracker.py`) to confirm it exists in the new

@@ -1,9 +1,9 @@
 """Platform-appropriate storage for the installed license file.
 
 Paths:
-    macOS:   ~/Library/Application Support/Spectra/license.lic
-    Windows: %APPDATA%/Zanotti/Spectra/license.lic
-    Linux:   ~/.local/share/Spectra/license.lic
+    macOS:   ~/Library/Application Support/Nitida/license.lic
+    Windows: %APPDATA%/Zanotti/Nitida/license.lic
+    Linux:   ~/.local/share/Nitida/license.lic
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Optional
 from platformdirs import user_data_dir
 
 
-APP_NAME = "Spectra"
+APP_NAME = "Nitida"
 APP_AUTHOR = "Zanotti"
 LICENSE_FILENAME = "license.lic"
 

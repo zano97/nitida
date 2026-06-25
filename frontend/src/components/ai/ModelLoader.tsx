@@ -175,7 +175,7 @@ export function ModelLoader({ onModelLoaded, onModelUnloaded }: ModelLoaderProps
   } else if (!binaryInstalled) {
     chipTone = "warn";
     chipLabel = "Ollama not installed";
-    helper = `Spectra's AI assistant needs the free Ollama app (${platformLabel}). Install it, then come back here.`;
+    helper = `Nitida's AI assistant needs the free Ollama app (${platformLabel}). Install it, then come back here.`;
     primaryAction = (
       <Button size="sm" variant="accent" type="button" onClick={handleDownloadOllama}>
         <ExternalLink className="mr-1.5 h-3.5 w-3.5" />

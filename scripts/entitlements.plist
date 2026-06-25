@@ -8,7 +8,7 @@
        these entitlements the kernel either refuses the mprotect(PROT_EXEC)
        call or spawns worker threads that silently can't execute the JIT
        code — which is exactly the "numba reports 16 threads but CPU stays
-       at 100% (1 core), parallel speedup=1.0x" symptom Spectra was
+       at 100% (1 core), parallel speedup=1.0x" symptom Nitida was
        hitting after rebuild. These three entitlements together unlock:
 
        - cs.allow-jit: lets the process call pthread_jit_write_protect_np

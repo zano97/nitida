@@ -1,4 +1,4 @@
-"""Spectra application launcher — PyInstaller entry point.
+"""Nitida application launcher — PyInstaller entry point.
 
 When a customer double-clicks the .app (macOS) or the .exe (Windows), this
 module is what actually runs. It:
@@ -61,7 +61,7 @@ if sys.stderr is None:
 # the top. Without `freeze_support()` the child processes hit our
 # `if __name__ == "__main__": main()` block and each tries to start a new
 # uvicorn server + pywebview splash window — resulting in 16 duplicate
-# "Spectra" Dock icons and port-binding races.
+# "Nitida" Dock icons and port-binding races.
 #
 # Detection: a spawn child is launched with `--multiprocessing-fork` as the
 # first argument (see `multiprocessing.spawn.get_command_line`). We use
@@ -181,14 +181,14 @@ def _setup_numba_cache() -> None:
     try:
         import platformdirs
         cache_dir = os.path.join(
-            platformdirs.user_cache_dir("Spectra", "Zanotti"),
+            platformdirs.user_cache_dir("Nitida", "Zanotti"),
             "numba-cache",
             APP_VERSION,
         )
     except Exception:  # noqa: BLE001
         import tempfile as _tempfile
         cache_dir = os.path.join(_tempfile.gettempdir(),
-                                 "spectra-numba-cache", APP_VERSION)
+                                 "nitida-numba-cache", APP_VERSION)
 
     os.makedirs(cache_dir, exist_ok=True)
     os.environ["NUMBA_CACHE_DIR"] = cache_dir
@@ -197,7 +197,7 @@ def _setup_numba_cache() -> None:
     # Seed from bundle on first run. The build scripts drop our prebuilt
     # cache at one of:
     #   macOS  : <.app>/Contents/Resources/numba-cache-prebuilt/
-    #   Windows: <Spectra>/numba-cache-prebuilt/
+    #   Windows: <Nitida>/numba-cache-prebuilt/
     # If the user cache is empty, copy the prebuilt files so the first UMAP
     # run doesn't pay the 30-60s JIT compile cost.
     if os.environ.get("SPECTRA_BUNDLED") and not os.listdir(cache_dir):
@@ -244,7 +244,7 @@ _setup_numba_cache()
 
 
 PREFERRED_PORT = 8765
-WINDOW_TITLE = "Spectra"
+WINDOW_TITLE = "Nitida"
 WINDOW_WIDTH = 1400
 WINDOW_HEIGHT = 900
 WINDOW_MIN_WIDTH = 960
@@ -296,19 +296,19 @@ def main() -> int:
         try:
             server.run()
         except Exception as exc:  # noqa: BLE001
-            print(f"Spectra server crashed: {exc}", file=sys.stderr)
+            print(f"Nitida server crashed: {exc}", file=sys.stderr)
 
     server_thread = threading.Thread(target=run_server, daemon=True)
     server_thread.start()
 
     if not _wait_for_port(host, port):
         print(
-            f"Spectra failed to start the backend on {url} within 15s.",
+            f"Nitida failed to start the backend on {url} within 15s.",
             file=sys.stderr,
         )
         return 1
 
-    print(f"Spectra started on {url}")
+    print(f"Nitida started on {url}")
 
     # Prefer a native OS window via pywebview; fall back to system browser
     # only if the user's environment can't host a webview (unusual on

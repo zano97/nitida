@@ -1,12 +1,12 @@
-"""Parse and verify Spectra license files.
+"""Parse and verify Nitida license files.
 
 License envelope (PEM-style):
 
-    -----BEGIN RAMANLAB LICENSE-----
+    -----BEGIN NITIDA LICENSE-----
     <base64(utf-8 JSON payload)>
     .
     <base64(Ed25519 signature over the payload bytes)>
-    -----END RAMANLAB LICENSE-----
+    -----END NITIDA LICENSE-----
 
 The signature is computed over the *raw UTF-8 bytes* of the JSON payload,
 NOT over the base64-encoded string. Clients must verify exactly the bytes
@@ -28,9 +28,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from licensing import public_key as _public_key_module
 
 
-PEM_HEADER = "-----BEGIN SPECTRA LICENSE-----"
-PEM_FOOTER = "-----END SPECTRA LICENSE-----"
-EXPECTED_PRODUCT = "spectra"
+PEM_HEADER = "-----BEGIN NITIDA LICENSE-----"
+PEM_FOOTER = "-----END NITIDA LICENSE-----"
+EXPECTED_PRODUCT = "nitida"
 
 
 @dataclass(frozen=True)

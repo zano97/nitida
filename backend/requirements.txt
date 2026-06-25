@@ -1,4 +1,4 @@
-# RamanLab Pro backend dependencies
+# Nitida backend dependencies
 # Install with: pip install -r backend/requirements.txt
 
 # --- FastAPI server ---

@@ -1,5 +1,5 @@
 """
-Spectra - FastAPI Backend Server
+Nitida - FastAPI Backend Server
 
 Modes:
 - Development (default, run via ./run.sh): CORS permissive, Vite serves the frontend on :5173.
@@ -50,13 +50,13 @@ except ImportError:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
-    print(f"Spectra backend starting... (bundled={BUNDLED})")
+    print(f"Nitida backend starting... (bundled={BUNDLED})")
     yield
-    print("Spectra backend shutting down...")
+    print("Nitida backend shutting down...")
 
 
 app = FastAPI(
-    title="Spectra API",
+    title="Nitida API",
     description="Advanced Raman Spectroscopy Analysis API",
     version="2.0.0",
     lifespan=lifespan,
@@ -165,7 +165,7 @@ async def get_status(request: Request):
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
-    return {"status": "ok", "app": "Spectra", "version": "2.0.0", "bundled": BUNDLED}
+    return {"status": "ok", "app": "Nitida", "version": "2.0.0", "bundled": BUNDLED}
 
 
 @app.post("/api/system/open-url")
@@ -214,7 +214,7 @@ def _find_frontend_dist() -> Path | None:
     Nuitka bundles (legacy), and dev mode running launcher.py from source.
 
     PyInstaller exposes the bundle root as `sys._MEIPASS`:
-      - Windows onedir: same as `sys.executable.parent` (e.g. dist\\Spectra\\)
+      - Windows onedir: same as `sys.executable.parent` (e.g. dist\\Nitida\\)
       - macOS .app:    Contents/Frameworks/ (datas live here by default)
     Check `_MEIPASS` FIRST so PyInstaller builds pick it up unambiguously.
     """

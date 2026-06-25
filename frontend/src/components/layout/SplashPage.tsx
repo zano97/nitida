@@ -110,7 +110,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
             lineHeight: 0.95,
           }}
         >
-          Spectra<span style={{ color: "var(--accent)" }}>.</span>
+          Nitida<span style={{ color: "var(--accent)" }}>.</span>
         </h1>
         <p
           style={{
@@ -179,7 +179,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
           zIndex: 2,
         }}
       >
-        <span>© 2026 · Spectra Analysis Suite</span>
+        <span>© 2026 · Nitida Analysis Suite</span>
         <span>Local-first · No telemetry</span>
       </div>
     </div>

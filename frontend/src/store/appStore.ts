@@ -596,7 +596,7 @@ export const useAppStore = create<AppState>()(
       })),
     }),
     {
-      name: "ramanlab.appStore",
+      name: "nitida.appStore",
       version: 3,
       migrate: (persisted: any, version) => {
         // v1 → v2: introduce peakShape (default lorentzian). Older saved state won't

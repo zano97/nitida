@@ -3,7 +3,7 @@
 Run once, then:
   1. Keep ``keys/private.pem`` on THIS machine only, and back it up offline.
   2. Copy the printed PUBLIC KEY block into
-     ``backend/licensing/public_key.py`` of the Spectra repo, replacing
+     ``backend/licensing/public_key.py`` of the Nitida repo, replacing
      the ``LICENSE_PUBLIC_KEY_PEM`` placeholder.
 
 If the private key is lost, you cannot issue new licenses and must:

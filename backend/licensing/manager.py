@@ -114,7 +114,7 @@ def create_activation_request(
     vendor. Contains HW fingerprint + minimal identity, no secrets."""
     payload = {
         "protocol_version": 1,
-        "product": "spectra",
+        "product": "nitida",
         "requested_at": datetime.now(timezone.utc).isoformat(),
         "requested_by": {
             "name": name.strip(),
