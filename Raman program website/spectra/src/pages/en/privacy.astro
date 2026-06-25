@@ -1,0 +1,87 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { t } from '~/i18n';
+const m = t('en');
+---
+
+<BaseLayout
+  locale="en"
+  pagePath="/privacy"
+  title={`Privacy · ${m.meta.title}`}
+  description={m.legal.privacy.lead}
+>
+  <section class="legal-page">
+    <div class="container">
+      <div class="meta">{m.legal.privacy.meta}</div>
+      <h1>{m.legal.privacy.title}</h1>
+      <p>{m.legal.privacy.lead}</p>
+
+      <h2>1. Data controller</h2>
+      <p>
+        <!-- TODO before go-live: company name, registered office, VAT number, privacy contact. -->
+        To exercise the rights granted by articles 15–22 of the GDPR, or for
+        any request related to data processing, you may write to
+        <a href="mailto:michele.zanotti@orizon.one">michele.zanotti@orizon.one</a>.
+      </p>
+
+      <h2>2. What data we collect</h2>
+      <p>
+        This site is static. It does not use forms, login, third-party
+        analytics, or cookies. We do not collect navigation data or IP
+        addresses for commercial purposes.
+      </p>
+      <p>
+        The only personal data we may receive is your email address, and only
+        if you decide to contact us by clicking a <code>mailto:</code> link
+        on the site or writing to us directly. In that case the data is
+        processed only to reply to your request.
+      </p>
+
+      <h2>3. Legal basis</h2>
+      <p>
+        Any data you send us by email is processed on the basis of article 6,
+        paragraph 1, letter b) of the GDPR (pre-contractual measures taken at
+        your request) and/or letter f) (legitimate interest in replying to
+        B2B commercial enquiries).
+      </p>
+
+      <h2>4. Retention</h2>
+      <p>
+        Data received by email is retained as long as needed to handle your
+        request and any commercial relationship that follows, within the
+        limits set by Italian tax law.
+      </p>
+
+      <h2>5. Transfers outside the EU</h2>
+      <p>
+        We do not transfer personal data outside the European Economic Area.
+        The fonts used on this site (IBM Plex) are hosted directly on our
+        servers: unlike many other sites, they are not loaded from Google's
+        CDN, so no navigation data is sent to US-based operators.
+      </p>
+
+      <h2>6. Your rights</h2>
+      <p>You have the right to:</p>
+      <ul>
+        <li>access your data (GDPR art. 15);</li>
+        <li>request correction (art. 16) or deletion (art. 17);</li>
+        <li>request restriction of processing (art. 18);</li>
+        <li>object to processing (art. 21);</li>
+        <li>request data portability (art. 20);</li>
+        <li>file a complaint with the Italian Data Protection Authority (<a href="https://www.garanteprivacy.it" rel="noopener">www.garanteprivacy.it</a>) or your local supervisory authority.</li>
+      </ul>
+
+      <h2>7. Cookies</h2>
+      <p>
+        This site does not use profiling cookies or third-party cookies. See
+        the <a href="/en/cookie-policy">Cookie Policy</a> for details.
+      </p>
+
+      <h2>8. Updates</h2>
+      <p>
+        Any changes to this notice will be published here together with the
+        date of the latest revision.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

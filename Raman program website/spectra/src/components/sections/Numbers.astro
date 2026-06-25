@@ -1,0 +1,80 @@
+---
+import type { Locale } from '~/i18n';
+import { t } from '~/i18n';
+
+interface Props { locale: Locale; }
+const { locale } = Astro.props;
+const m = t(locale);
+const counters: Array<{ target: number; suffix: string }> = [
+  { target: 46, suffix: '×' },
+  { target: 6, suffix: '' },
+  { target: 220, suffix: 'k' },
+  { target: 100, suffix: '%' },
+];
+const star = '*';
+---
+
+<section class="numbers" data-section="numbers" id="numbers">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 32ch;">
+      <div class="eyebrow">{m.numbers.eyebrow}</div>
+      <h2 class="section-title" set:html={m.numbers.titleHtml} />
+      <p class="section-lead">{m.numbers.lead}</p>
+    </div>
+    <div class="numbers-grid reveal-stagger">
+      {m.numbers.cells.map((cell, i) => {
+        const c = counters[i]!;
+        return (
+          <div class="number-cell">
+            <div class="l">{cell.l}</div>
+            <div class="v" data-counter={String(c.target)} data-suffix={c.suffix}>
+              0{c.suffix && <span class="u">{c.suffix}</span>}
+              <span class="star" aria-hidden="true">{star}</span>
+            </div>
+            <div class="d">{cell.d}</div>
+          </div>
+        );
+      })}
+    </div>
+    <p class="disclaimer-note">{m.numbers.disclaimer}</p>
+  </div>
+</section>
+
+<style>
+  .numbers-grid {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+    margin-top: 80px;
+    border-top: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+    border-left: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+  }
+  .number-cell {
+    border-right: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+    border-bottom: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+    padding: 50px 36px;
+    display: flex; flex-direction: column; gap: 14px;
+    min-height: 280px;
+  }
+  .number-cell .l {
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.24em;
+    text-transform: uppercase; color: var(--ink-muted);
+  }
+  .number-cell .v {
+    font-family: var(--font-serif); font-weight: 300;
+    font-size: clamp(72px, 8vw, 132px); line-height: 0.95;
+    letter-spacing: -0.04em; color: var(--ink); margin-top: auto;
+    position: relative;
+  }
+  .number-cell .v .u { font-family: var(--font-mono); font-size: 22px; color: var(--ink-muted); margin-left: 6px; letter-spacing: 0.04em; }
+  .number-cell .v .star {
+    font-family: var(--font-mono);
+    font-size: 18px;
+    color: var(--accent-ink);
+    margin-left: 4px;
+    vertical-align: super;
+  }
+  .number-cell .d { font-size: 13.5px; color: var(--ink-muted); line-height: 1.5; max-width: 32ch; }
+
+  @media (max-width: 980px) {
+    .numbers-grid { grid-template-columns: 1fr 1fr; }
+  }
+</style>

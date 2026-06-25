@@ -1,0 +1,2097 @@
+<!DOCTYPE html>
+<html lang="it" data-lang="it">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Nitida · Spettroscopia Raman, ridotta a segnale</title>
+<template id="__bundler_thumbnail" data-bg-color="#f6f1e9">
+  <svg viewBox="0 0 1200 800" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1200" height="800" fill="#f6f1e9"/>
+    <g transform="translate(600 400)" fill="none" stroke="#1a1a1a" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M-180 -160 L-260 0 L-180 160"/>
+      <path d="M180 -160 L260 0 L180 160"/>
+    </g>
+    <circle cx="600" cy="400" r="34" fill="#d2603a"/>
+  </svg>
+</template>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Serif:ital,wght@0,300;0,400;0,500;1,300;1,400&display=swap" rel="stylesheet"/>
+<style>
+:root {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-serif: "IBM Plex Serif", ui-serif, Georgia, serif;
+
+  /* live-tweenable section colors — JS sets these on scroll */
+  --bg: oklch(0.975 0.008 85);
+  --bg-elev: oklch(0.995 0.004 85);
+  --ink: #0A0A0B;
+  --ink-2: #1E1E22;
+  --ink-muted: #5A5A62;
+  --ink-dim: #9A9AA2;
+  --line: oklch(0.90 0.008 85);
+  --line-strong: oklch(0.82 0.012 85);
+  --accent: oklch(0.70 0.17 25);
+  --accent-ink: oklch(0.48 0.14 25);
+
+  --viz-1: oklch(0.72 0.11 185);
+  --viz-2: oklch(0.68 0.14 255);
+  --viz-3: oklch(0.75 0.12 70);
+  --viz-4: oklch(0.65 0.14 15);
+  --viz-5: oklch(0.70 0.12 310);
+
+  /* aurora positions (driven by scroll) */
+  --aur-x1: 12%; --aur-y1: 10%;
+  --aur-x2: 88%; --aur-y2: 22%;
+  --aur-x3: 65%; --aur-y3: 92%;
+  --aur-x4: 6%;  --aur-y4: 88%;
+  --aur-i1: 0.55; --aur-i2: 0.42; --aur-i3: 0.30; --aur-i4: 0.22;
+
+  --scroll-y: 0;        /* px */
+  --scroll-progress: 0; /* 0..1 across whole doc */
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
+body {
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  line-height: 1.5;
+  transition: background-color 0.6s ease, color 0.6s ease;
+}
+img, svg { display: block; max-width: 100%; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; cursor: pointer; border: 0; background: 0; color: inherit; }
+
+/* ============ AURORA: GLOBAL TRAVELLING POWDER ============ */
+.aurora-bg {
+  position: fixed; inset: -10vmax;
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(90px) saturate(1.05);
+  transition: opacity 0.8s ease;
+  background:
+    radial-gradient(ellipse 70% 60% at var(--aur-x1) var(--aur-y1), oklch(0.88 0.11 185 / var(--aur-i1)), transparent 60%),
+    radial-gradient(ellipse 55% 50% at var(--aur-x2) var(--aur-y2), oklch(0.88 0.09 60  / var(--aur-i2)), transparent 60%),
+    radial-gradient(ellipse 70% 55% at var(--aur-x3) var(--aur-y3), oklch(0.88 0.09 25  / var(--aur-i3)), transparent 62%),
+    radial-gradient(ellipse 45% 45% at var(--aur-x4) var(--aur-y4), oklch(0.88 0.08 310 / var(--aur-i4)), transparent 60%);
+}
+.aurora-bg.muted { opacity: 0.18; }
+
+/* ============ NAV ============ */
+.nav {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+  display: grid; grid-template-columns: auto 1fr auto auto;
+  align-items: center; gap: 28px;
+  padding: 18px 40px;
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  background: color-mix(in oklch, var(--bg) 70%, transparent);
+  border-bottom: 1px solid transparent;
+  transition: border-color 0.4s ease, background 0.4s ease, color 0.4s ease;
+}
+.nav.scrolled { border-bottom-color: color-mix(in oklch, var(--ink) 12%, transparent); }
+.nav .wm { font-family: var(--font-serif); font-size: 22px; letter-spacing: -0.025em; font-weight: 400; }
+.nav .wm .dot { color: var(--accent); }
+.nav .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; }
+.nav .brand-mark {
+  width: 26px; height: 26px; color: var(--ink);
+  transition: transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+  flex-shrink: 0;
+}
+.nav .brand-mark .bracket {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: brand-draw 1.1s 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+.nav .brand-mark .photon {
+  transform-origin: 14px 14px;
+  transform: scale(0);
+  animation: photon-pop 0.5s 1.1s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+@keyframes brand-draw { to { stroke-dashoffset: 0; } }
+@keyframes photon-pop { to { transform: scale(1); } }
+.nav.scrolled .brand-mark { transform: scale(0.92); }
+.footer-mark { width: 32px; height: 32px; color: var(--ink); flex-shrink: 0; }
+.nav .links { display: flex; gap: 28px; justify-self: center; }
+.nav .links a { font-size: 13.5px; color: var(--ink-2); transition: color 0.2s; opacity: 0.85; }
+.nav .links a:hover { color: var(--accent-ink); opacity: 1; }
+.lang-switch {
+  display: inline-flex; align-items: center;
+  font-family: var(--font-mono); font-size: 11px;
+  letter-spacing: 0.18em; text-transform: uppercase;
+  color: var(--ink-muted); gap: 6px;
+}
+.lang-switch button {
+  padding: 4px 8px; border-radius: 4px;
+  color: var(--ink-muted); transition: all 0.2s;
+}
+.lang-switch button.active { color: var(--ink); background: color-mix(in oklch, var(--ink) 6%, transparent); }
+.lang-switch button:hover:not(.active) { color: var(--ink-2); }
+.lang-switch .sep { opacity: 0.4; }
+.nav .cta {
+  font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.16em;
+  text-transform: uppercase; padding: 10px 18px;
+  border: 1px solid currentColor; border-radius: 999px;
+  transition: all 0.2s ease;
+}
+.nav .cta:hover { background: var(--ink); color: var(--bg); }
+
+/* progress bar */
+.scroll-bar {
+  position: fixed; top: 0; left: 0; height: 2px;
+  background: var(--accent);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--scroll-progress));
+  z-index: 200;
+  transition: background-color 0.6s ease;
+}
+
+/* ============ HERO ============ */
+.hero {
+  min-height: 100vh; min-height: 100svh;
+  display: grid;
+  grid-template-rows: 1fr auto;
+  position: relative;
+  padding: 120px 40px 0;
+  overflow: hidden;
+  z-index: 1;
+}
+.hero-inner {
+  position: relative; z-index: 2;
+  max-width: 1320px; width: 100%; margin: 0 auto;
+  display: grid; place-content: center; text-align: center;
+  padding-bottom: 60px;
+  will-change: transform;
+}
+.hero-eyebrow {
+  font-family: var(--font-mono); font-size: 12.5px;
+  letter-spacing: 0.32em; text-transform: uppercase;
+  color: var(--ink-muted); margin-bottom: 32px;
+  display: inline-flex; align-items: center; gap: 14px;
+  justify-self: center;
+}
+.hero-eyebrow .pulse {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+  animation: pulse 2.4s ease infinite;
+}
+@keyframes pulse {
+  0%,100% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--accent) 0%, transparent); }
+  50% { box-shadow: 0 0 0 12px color-mix(in oklch, var(--accent) 0%, transparent); transform: scale(1.05); }
+  25% { box-shadow: 0 0 0 4px color-mix(in oklch, var(--accent) 30%, transparent); }
+}
+.hero h1 {
+  font-family: var(--font-serif); font-weight: 300;
+  font-size: clamp(56px, 9.5vw, 156px); line-height: 0.96;
+  letter-spacing: -0.04em; max-width: 18ch; margin: 0 auto;
+  color: var(--ink);
+}
+.hero h1 .em { font-style: italic; color: var(--accent-ink); font-weight: 300; }
+.hero h1 .reveal { display: inline-block; opacity: 0; transform: translateY(36px); transition: opacity 0.95s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.95s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.hero h1 .reveal.in { opacity: 1; transform: translateY(0); }
+.hero-sub {
+  margin-top: 32px; font-size: clamp(18px, 1.4vw, 22px); font-weight: 300;
+  color: var(--ink-muted); max-width: 56ch; line-height: 1.5;
+  margin-left: auto; margin-right: auto;
+  opacity: 0; transform: translateY(20px); transition: all 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) 0.5s;
+}
+.hero-sub.in { opacity: 1; transform: translateY(0); }
+.hero-ctas {
+  margin-top: 44px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap;
+  opacity: 0; transform: translateY(20px); transition: all 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) 0.7s;
+}
+.hero-ctas.in { opacity: 1; transform: translateY(0); }
+.btn-primary, .btn-secondary {
+  font-family: var(--font-mono); font-size: 12.5px; letter-spacing: 0.16em;
+  text-transform: uppercase; padding: 17px 28px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 10px;
+  transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.btn-primary { background: var(--ink); color: var(--bg); }
+.btn-primary:hover { background: var(--accent-ink); transform: translateY(-2px); box-shadow: 0 12px 30px -8px color-mix(in oklch, var(--accent) 60%, transparent); }
+.btn-secondary { color: var(--ink); border: 1px solid var(--line-strong); background: color-mix(in oklch, var(--bg-elev) 60%, transparent); }
+.btn-secondary:hover { border-color: var(--ink); transform: translateY(-2px); }
+.btn-arrow { transition: transform 0.25s; }
+.btn-primary:hover .btn-arrow, .btn-secondary:hover .btn-arrow { transform: translateX(4px); }
+
+.hero-spectrum {
+  position: relative; z-index: 1;
+  height: clamp(220px, 28vh, 340px);
+  margin: 0 -40px;
+  pointer-events: none;
+}
+.hero-spectrum svg { width: 100%; height: 100%; overflow: visible; }
+.scroll-hint {
+  position: absolute; bottom: 22px; left: 50%; transform: translateX(-50%);
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.24em;
+  text-transform: uppercase; color: var(--ink-muted);
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  z-index: 5; opacity: 0.7;
+}
+.scroll-hint .line { width: 1px; height: 36px; background: var(--ink-muted); position: relative; overflow: hidden; }
+.scroll-hint .line::after {
+  content: ""; position: absolute; top: -20px; left: 0; right: 0; height: 20px;
+  background: var(--ink); animation: scroll-fall 2.4s ease infinite;
+}
+@keyframes scroll-fall { 0% { top: -20px; } 100% { top: 36px; } }
+
+/* ============ MARQUEE ============ */
+.marquee-section {
+  padding: 80px 0 60px; position: relative; z-index: 2;
+  border-top: 1px solid color-mix(in oklch, var(--ink) 8%, transparent);
+}
+.marquee-label {
+  text-align: center; font-family: var(--font-mono); font-size: 11px;
+  letter-spacing: 0.32em; text-transform: uppercase; color: var(--ink-muted);
+  margin-bottom: 36px;
+}
+.marquee-track {
+  display: flex; gap: 80px;
+  font-family: var(--font-serif); font-style: italic; font-weight: 300;
+  font-size: clamp(22px, 2vw, 30px); color: var(--ink-2);
+  white-space: nowrap;
+  width: max-content;
+}
+.marquee-track > span { display: inline-flex; align-items: center; gap: 80px; }
+.marquee-track > span::after { content: "·"; color: var(--accent); }
+
+/* ============ SECTION SCAFFOLD ============ */
+section { padding: 140px 40px; position: relative; z-index: 2; }
+.container { max-width: 1320px; margin: 0 auto; width: 100%; }
+.eyebrow {
+  font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.24em;
+  text-transform: uppercase; color: var(--ink-muted);
+  display: inline-block; padding-top: 14px; border-top: 1px solid var(--ink);
+  margin-bottom: 22px;
+}
+.section-title {
+  font-family: var(--font-serif); font-weight: 400;
+  font-size: clamp(42px, 5.6vw, 80px); line-height: 1.04;
+  letter-spacing: -0.025em; max-width: 22ch;
+}
+.section-title em { font-style: italic; color: var(--accent-ink); }
+.section-lead {
+  font-size: 19px; color: var(--ink-muted); max-width: 56ch;
+  line-height: 1.55; margin-top: 24px;
+  font-weight: 300;
+}
+
+/* ============ PROBLEM ============ */
+.problem-grid {
+  display: grid; grid-template-columns: 0.9fr 1.1fr;
+  gap: 80px; align-items: start; margin-top: 64px;
+}
+.problem-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.problem-card {
+  border: 1px solid var(--line); border-radius: 14px;
+  background: color-mix(in oklch, var(--bg-elev) 90%, transparent);
+  backdrop-filter: blur(8px);
+  padding: 26px 24px;
+  display: flex; flex-direction: column;
+  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  opacity: 0; transform: translateY(30px);
+}
+.problem-card.in { opacity: 1; transform: translateY(0); }
+.problem-card:hover {
+  border-color: var(--ink); transform: translateY(-4px) !important;
+  box-shadow: 0 18px 40px -16px color-mix(in oklch, var(--ink) 22%, transparent);
+}
+.problem-card .num { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.24em; color: var(--accent-ink); margin-bottom: 22px; }
+.problem-card h3 { font-family: var(--font-serif); font-weight: 400; font-size: 21px; line-height: 1.2; letter-spacing: -0.015em; margin-bottom: 10px; }
+.problem-card p { font-size: 13.5px; color: var(--ink-muted); line-height: 1.5; }
+
+/* ============ FEATURE BLOCKS ============ */
+.features { padding-top: 60px; }
+.features-intro { text-align: center; max-width: 32ch; margin: 0 auto 60px; }
+.feature {
+  display: grid; grid-template-columns: 0.85fr 1.15fr;
+  gap: 80px; align-items: center;
+  padding: 100px 0;
+  border-top: 1px solid color-mix(in oklch, var(--ink) 8%, transparent);
+}
+.feature.reverse { grid-template-columns: 1.15fr 0.85fr; }
+.feature.reverse .feature-side { order: 2; }
+.feature.reverse .feature-illus { order: 1; }
+.feature-side .feature-tag {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.24em;
+  text-transform: uppercase; color: var(--accent-ink); margin-bottom: 18px;
+}
+.feature-side h3 {
+  font-family: var(--font-serif); font-weight: 400;
+  font-size: clamp(34px, 3.6vw, 54px); line-height: 1.06;
+  letter-spacing: -0.025em; margin-bottom: 22px;
+}
+.feature-side h3 em { font-style: italic; color: var(--accent-ink); }
+.feature-side p { font-size: 18px; color: var(--ink-muted); line-height: 1.55; max-width: 50ch; font-weight: 300; }
+.feature-list {
+  list-style: none; margin-top: 28px;
+  display: grid; gap: 12px;
+}
+.feature-list li {
+  display: grid; grid-template-columns: 32px 1fr; gap: 14px;
+  font-size: 14.5px; color: var(--ink-2); align-items: baseline;
+  padding-top: 14px; border-top: 1px solid color-mix(in oklch, var(--ink) 8%, transparent);
+}
+.feature-list li .ix { font-family: var(--font-mono); font-size: 11px; color: var(--accent-ink); letter-spacing: 0.14em; }
+
+.feature-illus {
+  position: relative; aspect-ratio: 5/4;
+  border: 1px solid color-mix(in oklch, var(--ink) 10%, transparent);
+  border-radius: 18px;
+  background: color-mix(in oklch, var(--bg-elev) 92%, transparent);
+  overflow: hidden;
+  box-shadow: 0 30px 90px -40px color-mix(in oklch, var(--ink) 30%, transparent);
+}
+.feature-illus::before {
+  content: ""; position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse 80% 60% at 20% 10%, oklch(0.88 0.10 185 / 0.35), transparent 60%),
+    radial-gradient(ellipse 70% 60% at 90% 90%, oklch(0.88 0.10 25 / 0.28), transparent 60%);
+  filter: blur(40px); opacity: 0.55;
+  pointer-events: none;
+}
+.illus-bar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+  display: flex; gap: 6px; align-items: center;
+  padding: 14px 18px; border-bottom: 1px solid color-mix(in oklch, var(--ink) 8%, transparent);
+  background: color-mix(in oklch, var(--bg-elev) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+.illus-bar .dot3 { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-dim); opacity: 0.5; }
+.illus-bar .ttl { margin-left: 14px; font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-muted); letter-spacing: 0.1em; }
+
+/* ====== INTERACTIVE: PEAK FIT ====== */
+.peakfit-svg { width: 100%; height: 100%; cursor: crosshair; }
+.peakfit-controls {
+  position: absolute; bottom: 18px; left: 18px; right: 18px;
+  background: color-mix(in oklch, var(--bg-elev) 92%, transparent);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 16px; z-index: 3;
+  display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center;
+}
+.peakfit-controls .legend { display: flex; gap: 14px; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.1em; color: var(--ink-muted); }
+.peakfit-controls .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; }
+.peakfit-controls .stats { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.1em; color: var(--accent-ink); }
+.peakfit-hint {
+  position: absolute; top: 60px; left: 28px; z-index: 3;
+  font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.18em;
+  color: var(--ink-muted); text-transform: uppercase;
+  background: color-mix(in oklch, var(--bg-elev) 92%, transparent);
+  padding: 5px 9px; border-radius: 4px; border: 1px solid var(--line);
+}
+
+/* ====== INTERACTIVE: HEATMAP ====== */
+.heatmap-wrap { position: absolute; inset: 50px 0 0 0; padding: 24px 28px; display: flex; flex-direction: column; }
+.heatmap-grid {
+  display: grid; grid-template-columns: repeat(24, 1fr); grid-template-rows: repeat(18, 1fr);
+  width: 100%; aspect-ratio: 4/3; gap: 0; border-radius: 6px; overflow: hidden;
+}
+.heatmap-grid > div { transition: filter 0.3s, opacity 0.35s; position: relative; }
+.heatmap-grid > div:hover { filter: brightness(1.18); z-index: 5; }
+.heatmap-clusters { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.heatmap-stack { position: relative; width: 100%; aspect-ratio: 4/3; }
+.heatmap-stack > .heatmap-grid { position: absolute; inset: 0; aspect-ratio: auto; height: 100%; }
+.heatmap-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.heatmap-overlay path { fill: none; stroke-width: 0.08; transition: opacity 0.4s ease, stroke-width 0.4s ease; }
+.hm-chip {
+  font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.10em;
+  text-transform: uppercase; padding: 6px 10px; border-radius: 99px;
+  background: transparent; color: var(--ink-muted); border: 1px solid var(--line-strong);
+  cursor: pointer; transition: all 0.2s ease; display: inline-flex; align-items: center; gap: 6px;
+}
+.hm-chip::before {
+  content: ''; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--c, var(--ink-muted)); display: inline-block;
+}
+.hm-chip[data-cluster="all"]::before { background: linear-gradient(90deg, oklch(0.78 0.16 95), oklch(0.65 0.18 25), oklch(0.55 0.15 290)); }
+.hm-chip:hover { color: var(--ink); border-color: var(--ink); }
+.hm-chip.active { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.hm-chip.active::before { background: var(--bg); }
+.heatmap-meta {
+  display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: end;
+  margin-top: 14px;
+}
+.heatmap-legend { height: 8px; border-radius: 99px; background: linear-gradient(90deg, oklch(0.20 0.05 280), oklch(0.35 0.15 285), oklch(0.55 0.18 25), oklch(0.80 0.16 70), oklch(0.95 0.10 100)); }
+.heatmap-legend-row { display: flex; gap: 8px; align-items: center; flex: 1; }
+.heatmap-legend-row span { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.14em; color: var(--ink-muted); }
+.heatmap-time { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.14em; color: var(--accent-ink); white-space: nowrap; }
+
+/* ====== INTERACTIVE: AI CHAT ====== */
+.chat-wrap { position: absolute; inset: 50px 0 0 0; padding: 22px 26px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.chat-msg {
+  padding: 12px 16px; border-radius: 12px; font-size: 13.5px; line-height: 1.5;
+  max-width: 86%; opacity: 0; transform: translateY(12px);
+  transition: all 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.chat-msg.in { opacity: 1; transform: translateY(0); }
+.chat-msg.user { background: var(--ink); color: var(--bg); align-self: flex-end; font-family: var(--font-mono); font-size: 12px; }
+.chat-msg.ai { background: var(--bg); border: 1px solid var(--line); color: var(--ink); }
+.chat-msg.ai .pills { display: inline-flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.chat-msg.ai .pill { background: color-mix(in oklch, var(--accent) 12%, transparent); color: var(--accent-ink); padding: 3px 8px; border-radius: 99px; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.1em; }
+
+/* ====== INTERACTIVE: REPRO PIPELINE ====== */
+.repro-wrap { position: absolute; inset: 50px 0 0 0; padding: 22px 26px; display: flex; flex-direction: column; gap: 8px; }
+.repro-step {
+  display: grid; grid-template-columns: 32px 1fr auto; gap: 12px;
+  padding: 11px 14px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); align-items: center;
+  opacity: 0; transform: translateX(-20px);
+  transition: all 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.repro-step.in { opacity: 1; transform: translateX(0); }
+.repro-step .n { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent-ink); letter-spacing: 0.14em; }
+.repro-step .t { font-size: 13px; }
+.repro-step .t b { font-weight: 500; }
+.repro-step .h { font-family: var(--font-mono); font-size: 9.5px; color: var(--ink-dim); }
+.repro-json {
+  margin-top: 6px; padding: 10px 14px;
+  border: 1px dashed var(--accent); border-radius: 6px;
+  font-family: var(--font-mono); font-size: 10.5px; color: var(--accent-ink);
+  letter-spacing: 0.06em; text-align: center;
+}
+
+/* ====== INTERACTIVE: BASELINE TOGGLE ====== */
+.baseline-toggle-wrap { position: absolute; inset: 50px 0 0 0; padding: 22px 26px; display: flex; flex-direction: column; gap: 12px; }
+.baseline-toggle { display: flex; gap: 6px; flex-wrap: wrap; }
+.baseline-toggle button {
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.14em;
+  text-transform: uppercase; padding: 7px 12px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--ink-muted);
+  transition: all 0.2s ease;
+}
+.baseline-toggle button.active { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.baseline-toggle button:hover:not(.active) { border-color: var(--ink); color: var(--ink); }
+.baseline-svg { flex: 1; width: 100%; }
+
+/* ============ NUMBERS ============ */
+.numbers-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+  margin-top: 80px;
+  border-top: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+  border-left: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+}
+.number-cell {
+  border-right: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+  border-bottom: 1px solid color-mix(in oklch, var(--ink) 12%, transparent);
+  padding: 50px 36px;
+  display: flex; flex-direction: column; gap: 14px;
+  min-height: 280px;
+}
+.number-cell .l {
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.24em;
+  text-transform: uppercase; color: var(--ink-muted);
+}
+.number-cell .v {
+  font-family: var(--font-serif); font-weight: 300;
+  font-size: clamp(72px, 8vw, 132px); line-height: 0.95;
+  letter-spacing: -0.04em; color: var(--ink); margin-top: auto;
+}
+.number-cell .v .u { font-family: var(--font-mono); font-size: 22px; color: var(--ink-muted); margin-left: 6px; letter-spacing: 0.04em; }
+.number-cell .d { font-size: 13.5px; color: var(--ink-muted); line-height: 1.5; max-width: 32ch; }
+
+/* ============ COMPARISON ============ */
+.compare table { width: 100%; margin-top: 60px; border-collapse: collapse; }
+.compare th, .compare td { padding: 22px 22px; text-align: left; border-bottom: 1px solid color-mix(in oklch, var(--ink) 10%, transparent); font-size: 14.5px; }
+.compare th {
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.18em;
+  text-transform: uppercase; color: var(--ink-muted);
+  border-bottom: 1px solid color-mix(in oklch, var(--ink) 22%, transparent); font-weight: 500;
+}
+.compare th.spectra-h, .compare td.spectra-c { background: color-mix(in oklch, var(--accent) 8%, transparent); }
+.compare th.spectra-h { color: var(--accent-ink); }
+.compare td.spectra-c { font-weight: 500; color: var(--ink); }
+.compare .row-h { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.1em; color: var(--ink-2); width: 28%; }
+.compare .yes { color: var(--viz-1); font-family: var(--font-mono); font-size: 12.5px; }
+.compare .no { color: var(--ink-dim); font-family: var(--font-mono); font-size: 12.5px; }
+.compare .star { color: var(--accent-ink); font-family: var(--font-mono); font-size: 12.5px; font-weight: 500; }
+
+/* ============ PRICING ============ */
+.pricing-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 64px; }
+.pricing-card {
+  position: relative; padding: 38px 32px;
+  border: 1px solid color-mix(in oklch, currentColor 22%, transparent);
+  border-radius: 16px;
+  background: color-mix(in oklch, var(--bg-elev) 50%, transparent);
+  backdrop-filter: blur(10px);
+  display: flex; flex-direction: column; gap: 22px;
+  transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.pricing-card:hover { transform: translateY(-6px); border-color: color-mix(in oklch, currentColor 50%, transparent); }
+.pricing-card.featured {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, color-mix(in oklch, var(--accent) 14%, transparent) 0%, color-mix(in oklch, var(--bg-elev) 50%, transparent) 60%);
+}
+.pricing-card .badge {
+  position: absolute; top: -12px; right: 24px;
+  font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.2em;
+  text-transform: uppercase; color: var(--bg);
+  background: var(--accent); padding: 5px 10px; border-radius: 99px;
+}
+.pricing-card .tname { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--accent-ink); }
+.pricing-card h4 { font-family: var(--font-serif); font-weight: 400; font-size: 30px; line-height: 1.1; letter-spacing: -0.02em; }
+.pricing-card .price { display: flex; align-items: baseline; gap: 8px; }
+.pricing-card .price .num { font-family: var(--font-serif); font-size: 52px; font-weight: 300; letter-spacing: -0.03em; }
+.pricing-card .price .per { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-muted); letter-spacing: 0.1em; }
+.pricing-card p { font-size: 14.5px; color: var(--ink-muted); line-height: 1.5; }
+.pricing-card ul { list-style: none; display: grid; gap: 9px; margin-top: 4px; }
+.pricing-card ul li { font-size: 13.5px; color: var(--ink-2); padding-left: 22px; position: relative; }
+.pricing-card ul li::before { content: ""; position: absolute; left: 0; top: 8px; width: 12px; height: 1px; background: var(--accent); }
+.pricing-card .cta {
+  margin-top: auto; font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.16em;
+  text-transform: uppercase; padding: 14px 22px; border-radius: 99px;
+  background: var(--accent); color: var(--bg);
+  text-align: center; transition: all 0.2s ease;
+}
+.pricing-card .cta:hover { background: var(--accent-ink); transform: translateY(-2px); }
+.pricing-card.outline .cta { background: transparent; color: var(--ink); border: 1px solid color-mix(in oklch, currentColor 30%, transparent); }
+.pricing-card.outline .cta:hover { border-color: var(--ink); }
+
+/* ============ FAQ ============ */
+.faq-grid { display: grid; gap: 0; margin-top: 60px; max-width: 980px; }
+.faq-item { border-top: 1px solid color-mix(in oklch, var(--ink) 12%, transparent); cursor: pointer; }
+.faq-item:last-child { border-bottom: 1px solid color-mix(in oklch, var(--ink) 12%, transparent); }
+.faq-item summary {
+  list-style: none; display: grid; grid-template-columns: 1fr auto;
+  gap: 24px; align-items: center; padding: 28px 4px;
+  font-family: var(--font-serif); font-size: 23px; font-weight: 400; letter-spacing: -0.015em;
+}
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item .icon {
+  width: 28px; height: 28px; border-radius: 50%;
+  border: 1px solid color-mix(in oklch, var(--ink) 22%, transparent);
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono); font-size: 18px; color: var(--ink-muted);
+  transition: all 0.3s ease; flex-shrink: 0;
+}
+.faq-item[open] .icon { transform: rotate(45deg); background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.faq-item .answer { padding: 0 4px 28px; font-size: 16.5px; color: var(--ink-muted); line-height: 1.6; max-width: 70ch; font-weight: 300; }
+
+/* ============ CTA STRIP ============ */
+.cta-strip {
+  text-align: center; padding: 200px 40px;
+  position: relative; overflow: hidden;
+}
+.cta-strip h2 {
+  font-family: var(--font-serif); font-weight: 300; font-style: italic;
+  font-size: clamp(48px, 7.5vw, 116px); line-height: 1.04; letter-spacing: -0.04em;
+  max-width: 22ch; margin: 0 auto;
+}
+.cta-strip h2 .em { font-style: normal; color: var(--accent-ink); }
+.cta-strip p { margin-top: 28px; font-size: 21px; color: var(--ink-muted); max-width: 56ch; margin-left: auto; margin-right: auto; font-weight: 300; }
+.cta-strip .ctas { margin-top: 44px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+
+/* ============ FOOTER ============ */
+.footer {
+  padding: 80px 40px 40px;
+  border-top: 1px solid color-mix(in oklch, var(--ink) 10%, transparent);
+}
+.footer-inner { max-width: 1320px; margin: 0 auto; }
+.footer-top {
+  display: grid; grid-template-columns: 2fr 1fr 1fr 1fr;
+  gap: 48px; padding-bottom: 56px;
+  border-bottom: 1px solid color-mix(in oklch, var(--ink) 10%, transparent);
+}
+.footer-brand .brand-stack { display: inline-flex; align-items: center; gap: 12px; }
+.footer-brand .footer-mark { width: 38px; height: 38px; color: var(--ink); }
+.footer-brand .wm { font-family: var(--font-serif); font-size: 30px; letter-spacing: -0.025em; }
+.footer-brand .wm .dot { color: var(--accent); }
+.footer-brand p { margin-top: 16px; color: var(--ink-muted); font-size: 13.5px; max-width: 36ch; line-height: 1.5; }
+.footer-col .h { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--ink-muted); margin-bottom: 16px; }
+.footer-col ul { list-style: none; display: grid; gap: 8px; }
+.footer-col ul a, .footer-col ul span { font-size: 13.5px; color: var(--ink-2); transition: color 0.2s; }
+.footer-col ul a:hover { color: var(--accent-ink); }
+.footer-bottom {
+  display: grid; grid-template-columns: 1fr auto;
+  align-items: center; padding-top: 28px;
+  font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.18em;
+  text-transform: uppercase; color: var(--ink-dim);
+}
+
+/* ============ REVEAL GLOBAL ============ */
+.reveal-up { opacity: 0; transform: translateY(40px); transition: opacity 0.95s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.95s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.reveal-up.in { opacity: 1; transform: translateY(0); }
+.reveal-stagger > * { opacity: 0; transform: translateY(30px); transition: opacity 0.7s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.7s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.reveal-stagger.in > *:nth-child(1) { transition-delay: 0.05s; }
+.reveal-stagger.in > *:nth-child(2) { transition-delay: 0.15s; }
+.reveal-stagger.in > *:nth-child(3) { transition-delay: 0.25s; }
+.reveal-stagger.in > *:nth-child(4) { transition-delay: 0.35s; }
+.reveal-stagger.in > *:nth-child(5) { transition-delay: 0.45s; }
+.reveal-stagger.in > * { opacity: 1; transform: translateY(0); }
+
+/* ============ DARK SECTION (PRICING) — auto via vars ============ */
+section[data-tone="deep"] { color: oklch(0.92 0.01 85); }
+section[data-tone="deep"] .eyebrow { color: oklch(0.65 0.02 85); border-color: oklch(0.78 0.02 85); }
+section[data-tone="deep"] .section-title { color: #fff; }
+section[data-tone="deep"] .section-lead { color: oklch(0.78 0.02 85); }
+section[data-tone="deep"] .pricing-card { border-color: oklch(0.30 0.02 260); background: color-mix(in oklch, oklch(0.18 0.015 260) 80%, transparent); }
+section[data-tone="deep"] .pricing-card.featured { background: linear-gradient(180deg, color-mix(in oklch, var(--accent) 16%, oklch(0.18 0.015 260)) 0%, oklch(0.18 0.015 260) 60%); }
+section[data-tone="deep"] .pricing-card h4 { color: #fff; }
+section[data-tone="deep"] .pricing-card .price .num { color: #fff; }
+section[data-tone="deep"] .pricing-card p { color: oklch(0.80 0.02 85); }
+section[data-tone="deep"] .pricing-card ul li { color: oklch(0.86 0.015 85); }
+section[data-tone="deep"] .pricing-card.outline .cta { color: #fff; border-color: oklch(0.45 0.02 260); }
+section[data-tone="deep"] .pricing-card.outline .cta:hover { border-color: #fff; }
+
+@media (max-width: 980px) {
+  .nav { padding: 14px 20px; gap: 12px; }
+  .nav .links { display: none; }
+  section { padding: 90px 22px; }
+  .hero { padding: 100px 22px 0; }
+  .problem-grid, .feature, .feature.reverse { grid-template-columns: 1fr; gap: 36px; padding: 70px 0; }
+  .feature.reverse .feature-side, .feature.reverse .feature-illus { order: 0; }
+  .problem-cards { grid-template-columns: 1fr; }
+  .numbers-grid { grid-template-columns: 1fr 1fr; }
+  .pricing-grid { grid-template-columns: 1fr; }
+  .footer-top { grid-template-columns: 1fr 1fr; }
+  .compare { overflow-x: auto; }
+  .compare table { min-width: 720px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  .hero h1 .reveal { opacity: 1 !important; transform: none !important; }
+  .hero-sub, .hero-ctas { opacity: 1 !important; transform: none !important; }
+}
+</style>
+</head>
+<body>
+
+<div class="aurora-bg" id="aurora"></div>
+<div class="scroll-bar" id="scroll-bar"></div>
+
+<!-- ============ NAV ============ -->
+<nav class="nav" id="nav">
+  <a href="#top" class="brand" aria-label="Nitida">
+    <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true" fill="none">
+      <path class="bracket" d="M8 6 L4 14 L8 22" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path class="bracket" d="M20 6 L24 14 L20 22" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle class="photon" cx="14" cy="14" r="2.2" fill="var(--accent)"/>
+    </svg>
+    <span class="wm">Nitida<span class="dot">.</span></span>
+  </a>
+  <div class="links">
+    <a href="#features" data-i18n="nav.features">Capacità</a>
+    <a href="#numbers" data-i18n="nav.numbers">Numeri</a>
+    <a href="#compare" data-i18n="nav.compare">Confronto</a>
+    <a href="#pricing" data-i18n="nav.pricing">Prezzi</a>
+    <a href="#faq" data-i18n="nav.faq">FAQ</a>
+  </div>
+  <div class="lang-switch" role="group" aria-label="Language">
+    <button data-lang-set="it" class="active">IT</button>
+    <span class="sep">·</span>
+    <button data-lang-set="en">EN</button>
+  </div>
+  <a href="#cta" class="cta" data-i18n="nav.cta">Demo</a>
+</nav>
+
+<!-- ============ HERO ============ -->
+<section class="hero" data-section="hero">
+  <div class="hero-inner" id="hero-inner">
+    <div class="hero-eyebrow">
+      <span class="pulse"></span>
+      <span data-i18n="hero.eyebrow">Spettroscopia Raman · Suite di analisi</span>
+    </div>
+    <h1 id="hero-h1">
+      <span class="reveal" data-d="0" data-i18n="hero.h1.0">La luce,</span>
+      <span class="reveal" data-d="120" data-i18n="hero.h1.1">ridotta</span>
+      <span class="reveal" data-d="240" data-i18n="hero.h1.2">a</span>
+      <span class="reveal em" data-d="360" data-i18n="hero.h1.3">segnale.</span>
+    </h1>
+    <p class="hero-sub" data-i18n="hero.sub">Tutti gli strumenti per l'analisi Raman che servono a un laboratorio (fitting, mapping, ML, AI) in un'unica finestra. Riproducibili per definizione.</p>
+    <div class="hero-ctas">
+      <a href="#cta" class="btn-primary"><span data-i18n="hero.cta.primary">Richiedi una demo</span><span class="btn-arrow">→</span></a>
+      <a href="#features" class="btn-secondary"><span data-i18n="hero.cta.secondary">Vedi le capacità</span><span class="btn-arrow">↓</span></a>
+    </div>
+  </div>
+  <div class="hero-spectrum">
+    <svg id="hero-curves" viewBox="0 0 1920 320" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="scroll-hint">
+    <span data-i18n="hero.scroll">Scorri</span>
+    <span class="line"></span>
+  </div>
+</section>
+
+<!-- ============ MARQUEE ============ -->
+<section class="marquee-section" data-section="marquee" style="padding: 60px 0;">
+  <div class="marquee-label" data-i18n="marquee.label">In una finestra</div>
+  <div class="marquee-track" id="marquee-track"></div>
+</section>
+
+<!-- ============ PROBLEM ============ -->
+<section class="problem" data-section="problem">
+  <div class="container">
+    <div class="problem-grid">
+      <div class="reveal-up">
+        <div class="eyebrow" data-i18n="problem.eyebrow">Il problema</div>
+        <h2 class="section-title" data-i18n-html="problem.title">Oggi l'analisi Raman è <em>frammentata, manuale e non riproducibile</em>.</h2>
+        <p class="section-lead" data-i18n="problem.lead">Sei laboratori partner. Una settimana media di lavoro. Trentun ore. E al venerdì il risultato non è comunque riproducibile.</p>
+      </div>
+      <div class="problem-cards">
+        <div class="problem-card"><div class="num">01</div><h3 data-i18n="problem.c1.h">Codice custom, scienza fragile.</h3><p data-i18n="problem.c1.p">Ogni laboratorio scrive i propri script. Si rompono ad ogni nuovo dataset.</p></div>
+        <div class="problem-card"><div class="num">02</div><h3 data-i18n="problem.c2.h">Nessuno standard per batch e mappe.</h3><p data-i18n="problem.c2.p">Gli strumenti per singolo spettro non scalano. Le mappe si tengono insieme con notebook e nastro adesivo.</p></div>
+        <div class="problem-card"><div class="num">03</div><h3 data-i18n="problem.c3.h">Il ML è fuori portata.</h3><p data-i18n="problem.c3.p">La maggior parte degli spettroscopisti sa descrivere ciò che vuole, non implementarlo.</p></div>
+        <div class="problem-card"><div class="num">04</div><h3 data-i18n="problem.c4.h">Tutto è fatto a mano.</h3><p data-i18n="problem.c4.p">Fondo, picchi, etichette, figure, ripetuti per ogni campione, ogni articolo, ogni revisione.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FEATURES ============ -->
+<section class="features" data-section="features" id="features">
+  <div class="container">
+    <div class="features-intro reveal-up">
+      <div class="eyebrow" data-i18n="features.eyebrow">Le capacità</div>
+      <h2 class="section-title" data-i18n-html="features.title" style="max-width: none;">Cinque strumenti, <em>una finestra</em>.</h2>
+    </div>
+
+    <!-- F1: LOAD & CLEAN -->
+    <div class="feature reveal-up">
+      <div class="feature-side">
+        <div class="feature-tag" data-i18n="f1.tag">01 · Carica e pulisci</div>
+        <h3 data-i18n-html="f1.h">Carica qualsiasi formato. <em>Puliscilo</em> con un click.</h3>
+        <p data-i18n="f1.p">CSV, matrice di Leuven, formati dei vendor. Cinque metodi di baseline tra cui arPLS e SNIP. Rimozione dei raggi cosmici attiva per default.</p>
+        <ul class="feature-list">
+          <li><span class="ix">01</span><span data-i18n-html="f1.l1"><b>Cinque baseline</b>, polinomiale, arPLS, Rolling Ball, Rubberband, SNIP.</span></li>
+          <li><span class="ix">02</span><span data-i18n-html="f1.l2"><b>Anteprima in tempo reale</b>, vedi il risultato mentre regoli i parametri.</span></li>
+          <li><span class="ix">03</span><span data-i18n-html="f1.l3"><b>Modalità mappa</b>, applica la pulizia a 1 200 spettri in una volta sola.</span></li>
+        </ul>
+      </div>
+      <div class="feature-illus">
+        <div class="illus-bar"><div class="dot3"></div><div class="dot3"></div><div class="dot3"></div><div class="ttl" data-i18n="f1.ttl">spettri · nitida_001 · raw vs. corretto</div></div>
+        <div class="baseline-toggle-wrap">
+          <div class="baseline-toggle">
+            <button class="active" data-method="arpls">arPLS</button>
+            <button data-method="poly" data-i18n="f1.poly">Polinomiale</button>
+            <button data-method="snip">SNIP</button>
+            <button data-method="rolling">Rolling</button>
+            <button data-method="rubber">Rubberband</button>
+            <button data-method="raw">Raw</button>
+          </div>
+          <svg id="baseline-svg" class="baseline-svg" viewBox="0 0 600 320" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- F2: PEAK FIT -->
+    <div class="feature reverse reveal-up">
+      <div class="feature-side">
+        <div class="feature-tag" data-i18n="f2.tag">02 · Fitting picchi</div>
+        <h3 data-i18n-html="f2.h">Fitting multi-picco che <em>converge</em>.</h3>
+        <p data-i18n="f2.p">Lorentziana, Gaussiana, Pseudo-Voigt. Rilevamento automatico o posizionamento manuale. Vincoli quando la fisica lo richiede.</p>
+        <ul class="feature-list">
+          <li><span class="ix">01</span><span data-i18n-html="f2.l1"><b>Due motori</b>, scipy <code>curve_fit</code> e <code>lmfit</code>.</span></li>
+          <li><span class="ix">02</span><span data-i18n-html="f2.l2"><b>Vincoli rigidi</b> su posizione, ampiezza e FWHM.</span></li>
+          <li><span class="ix">03</span><span data-i18n-html="f2.l3"><b>R² · χ²ᵣ · parametri per picco</b> esportati con ogni fit.</span></li>
+        </ul>
+      </div>
+      <div class="feature-illus">
+        <div class="illus-bar"><div class="dot3"></div><div class="dot3"></div><div class="dot3"></div><div class="ttl" data-i18n="f2.ttl">deconvoluzione multi-picco · pseudo-voigt</div></div>
+        <div class="peakfit-hint" data-i18n="f2.hint">Trascina i picchi · cm⁻¹</div>
+        <svg id="peakfit-svg" class="peakfit-svg" viewBox="0 0 600 380" preserveAspectRatio="xMidYMid meet"></svg>
+        <div class="peakfit-controls">
+          <div class="legend">
+            <div><i style="background: var(--viz-1);"></i>P1</div>
+            <div><i style="background: var(--viz-4);"></i>P2</div>
+            <div><i style="background: var(--viz-3);"></i>P3</div>
+            <div><i style="background: var(--ink);"></i>Sum</div>
+          </div>
+          <div class="stats" id="peakfit-stats">R² 0,9987</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- F3: MAPPING -->
+    <div class="feature reveal-up">
+      <div class="feature-side">
+        <div class="feature-tag" data-i18n="f3.tag">03 · Mappatura</div>
+        <h3 data-i18n-html="f3.h">Mappe che <em>raccontano la storia</em>, non solo i dati.</h3>
+        <p data-i18n="f3.p">Applica la tua ricetta di fitting a ogni punto della mappa. Heatmap 2D, superfici 3D, profili, espressioni custom.</p>
+        <ul class="feature-list">
+          <li><span class="ix">01</span><span data-i18n-html="f3.l1"><b>Espressioni custom</b>, <code>peak1_amp / peak2_amp</code> diventa una mappa I<sub>D</sub>/I<sub>G</sub>.</span></li>
+          <li><span class="ix">02</span><span data-i18n-html="f3.l2"><b>Refit del singolo punto</b> corregge gli outlier senza rieseguire la mappa.</span></li>
+          <li><span class="ix">03</span><span data-i18n-html="f3.l3"><b>Profili e superfici 3D</b> regolabili in tempo reale.</span></li>
+        </ul>
+      </div>
+      <div class="feature-illus">
+        <div class="illus-bar"><div class="dot3"></div><div class="dot3"></div><div class="dot3"></div><div class="ttl" data-i18n="f3.ttl">heatmap · I_D / I_G · 2 400 spettri</div></div>
+        <div class="heatmap-wrap">
+          <div class="heatmap-clusters" id="heatmap-clusters">
+            <button class="hm-chip active" data-cluster="all">All</button>
+            <button class="hm-chip" data-cluster="A" style="--c: oklch(0.78 0.16 95);">Cluster A · 38%</button>
+            <button class="hm-chip" data-cluster="B" style="--c: oklch(0.65 0.18 25);">B · 24%</button>
+            <button class="hm-chip" data-cluster="C" style="--c: oklch(0.55 0.15 290);">C · 22%</button>
+            <button class="hm-chip" data-cluster="D" style="--c: oklch(0.45 0.06 260);">D · 16%</button>
+          </div>
+          <div class="heatmap-stack">
+            <div class="heatmap-grid" id="heatmap-grid"></div>
+            <svg class="heatmap-overlay" id="heatmap-overlay" viewBox="0 0 24 18" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="heatmap-meta">
+            <div class="heatmap-legend-row"><span>0,4</span><div class="heatmap-legend" style="flex: 1;"></div><span>2,1</span></div>
+            <div class="heatmap-time" data-i18n="f3.time">3 min 24 s</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- F4: AI / ML -->
+    <div class="feature reverse reveal-up">
+      <div class="feature-side">
+        <div class="feature-tag" data-i18n="f4.tag">04 · AI e ML locale</div>
+        <h3 data-i18n-html="f4.h">Un assistente che <em>legge la letteratura</em>. In locale.</h3>
+        <p data-i18n="f4.p">L'agente di ricerca integrato cerca articoli, estrae i dati dei picchi e li correla con i tuoi spettri analizzati. PCA, k-means e classificatori, pronti all'uso.</p>
+        <ul class="feature-list">
+          <li><span class="ix">01</span><span data-i18n-html="f4.l1"><b>Completamente locale</b>, gira su Ollama. Nessuna chiave API.</span></li>
+          <li><span class="ix">02</span><span data-i18n-html="f4.l2"><b>Ricerca in letteratura</b>, Google Scholar e estrazione articoli.</span></li>
+          <li><span class="ix">03</span><span data-i18n-html="f4.l3"><b>Risposte visive</b>, l'assistente disegna spettri e heatmap in chat.</span></li>
+        </ul>
+      </div>
+      <div class="feature-illus">
+        <div class="illus-bar"><div class="dot3"></div><div class="dot3"></div><div class="dot3"></div><div class="ttl" data-i18n="f4.ttl">assistente · locale · ollama · gemma4:e4b</div></div>
+        <div class="chat-wrap" id="chat-wrap">
+          <div class="chat-msg user" data-d="100" data-i18n="f4.q1">Identifica i picchi del mio ossido di grafene.</div>
+          <div class="chat-msg ai" data-d="900" data-i18n-html="f4.a1">Ho letto 8 articoli sul Raman dell'ossido di grafene. Il tuo fit mostra la banda D a 1 348 cm⁻¹ e la banda G a 1 583 cm⁻¹.</div>
+          <div class="chat-msg user" data-d="2200" data-i18n="f4.q2">Confronta il mio dato con la letteratura.</div>
+          <div class="chat-msg ai" data-d="2900" data-i18n-html="f4.a2">Il tuo I<sub>D</sub>/I<sub>G</sub> = 1,34 cade tra Stankovich (1,28) e Ferrari (1,41). Coerente con riduzione parziale di GO (12 articoli analizzati).</div>
+          <div class="chat-msg user" data-d="4200" data-i18n="f4.q3">Raggruppa la mappa per forma spettrale.</div>
+          <div class="chat-msg ai" data-d="4900" data-i18n="f4.a3">Eseguito k-means · k = 4. A (38%) grafene puro · B (24%) GO · C (22%) carbonio disordinato · D (16%) substrato. Cluster overlay sulla heatmap.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- F5: REPRODUCIBILITY -->
+    <div class="feature reveal-up">
+      <div class="feature-side">
+        <div class="feature-tag" data-i18n="f5.tag">05 · Riproducibilità</div>
+        <h3 data-i18n-html="f5.h">Un JSON, <em>una figura</em>, ovunque.</h3>
+        <p data-i18n="f5.p">Ogni passaggio dell'analisi (baseline, ritaglio, picchi, vincoli, modello ML) è catturato in un JSON da 20 KB. Condividilo, versionalo, rieseguilo.</p>
+        <ul class="feature-list">
+          <li><span class="ix">01</span><span data-i18n-html="f5.l1"><b>Export delle impostazioni</b> cattura l'intera pipeline come JSON portabile.</span></li>
+          <li><span class="ix">02</span><span data-i18n-html="f5.l2"><b>Preset integrati</b> per grafene, silicio, diamante.</span></li>
+          <li><span class="ix">03</span><span data-i18n-html="f5.l3"><b>Stessa figura, sei mesi dopo</b>, su un'altra macchina, da un altro studente.</span></li>
+        </ul>
+      </div>
+      <div class="feature-illus">
+        <div class="illus-bar"><div class="dot3"></div><div class="dot3"></div><div class="dot3"></div><div class="ttl" data-i18n="f5.ttl">analisi · graphene_map_001 · settings.json</div></div>
+        <div class="repro-wrap" id="repro-wrap">
+          <div class="repro-step" data-d="100"><div class="n">01</div><div class="t" data-i18n-html="f5.s1"><b>Caricamento</b> · graphene_map_001.csv</div><div class="h">a3f1…b29c</div></div>
+          <div class="repro-step" data-d="220"><div class="n">02</div><div class="t" data-i18n-html="f5.s2"><b>Fondo</b> · arPLS λ=1e5</div><div class="h">a3f1…b29c</div></div>
+          <div class="repro-step" data-d="340"><div class="n">03</div><div class="t" data-i18n-html="f5.s3"><b>Ritaglio</b> · 1 200–1 700 cm⁻¹</div><div class="h">a3f1…b29c</div></div>
+          <div class="repro-step" data-d="460"><div class="n">04</div><div class="t" data-i18n-html="f5.s4"><b>Fit picchi</b> · pseudo-voigt × 4</div><div class="h">a3f1…b29c</div></div>
+          <div class="repro-step" data-d="580"><div class="n">05</div><div class="t" data-i18n-html="f5.s5"><b>Mappa</b> · I<sub>D</sub>/I<sub>G</sub></div><div class="h">a3f1…b29c</div></div>
+          <div class="repro-json">settings.json · 18,4 KB · sha256 a3f1c84b29c…</div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- ============ NUMBERS ============ -->
+<section class="numbers" data-section="numbers" id="numbers">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 32ch;">
+      <div class="eyebrow" data-i18n="numbers.eyebrow">I numeri</div>
+      <h2 class="section-title" data-i18n-html="numbers.title">Da <em>31 ore</em> a <em>40 minuti</em>.<br/>Ed è riproducibile.</h2>
+      <p class="section-lead" data-i18n="numbers.lead">Numeri da sei laboratori pilota, sei mesi, 220k spettri processati. Tempi misurati sull'analisi end-to-end di una mappa da 2 400 punti.</p>
+    </div>
+    <div class="numbers-grid reveal-stagger">
+      <div class="number-cell">
+        <div class="l" data-i18n="numbers.n1.l">Tempo risparmiato</div>
+        <div class="v" data-counter="46" data-suffix="×">0<span class="u">×</span></div>
+        <div class="d" data-i18n="numbers.n1.d">Analisi mediana end-to-end: 31 h manuali → 40 min in Nitida.</div>
+      </div>
+      <div class="number-cell">
+        <div class="l" data-i18n="numbers.n2.l">Lab. pilota</div>
+        <div class="v" data-counter="6">0</div>
+        <div class="d" data-i18n="numbers.n2.d">Attivi su dataset reali in scienza dei materiali, biologia e farmaceutica.</div>
+      </div>
+      <div class="number-cell">
+        <div class="l" data-i18n="numbers.n3.l">Spettri fittati</div>
+        <div class="v" data-counter="220" data-suffix="k">0<span class="u">k</span></div>
+        <div class="d" data-i18n="numbers.n3.d">Spettri totali processati nei pilota dalla prima release.</div>
+      </div>
+      <div class="number-cell">
+        <div class="l" data-i18n="numbers.n4.l">Riproducibilità</div>
+        <div class="v" data-counter="100" data-suffix="%">0<span class="u">%</span></div>
+        <div class="d" data-i18n="numbers.n4.d">Rieseguire un file di impostazioni produce una figura identica, per progettazione.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ COMPARE ============ -->
+<section class="compare" data-section="compare" id="compare">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 32ch;">
+      <div class="eyebrow" data-i18n="compare.eyebrow">Confronto</div>
+      <h2 class="section-title" data-i18n-html="compare.title">La categoria non aveva un default <em>di livello scientifico</em>.</h2>
+    </div>
+    <table class="reveal-up">
+      <thead>
+        <tr>
+          <th></th>
+          <th data-i18n="compare.h1">Suite vendor</th>
+          <th>OriginPro</th>
+          <th data-i18n="compare.h3">Notebook Python</th>
+          <th class="spectra-h">Nitida</th>
+        </tr>
+      </thead>
+      <tbody id="compare-body"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ PRICING (DEEP TONE) ============ -->
+<section class="pricing" data-section="pricing" data-tone="deep" id="pricing">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 32ch;">
+      <div class="eyebrow" data-i18n="pricing.eyebrow">Prezzi</div>
+      <h2 class="section-title" data-i18n-html="pricing.title">Tre modi per <em>entrare</em>.</h2>
+      <p class="section-lead" data-i18n="pricing.lead">Invitiamo laboratori partner e produttori di strumenti ad adottare Nitida ora, nel momento in cui il vostro feedback può ancora plasmare ciò che diventerà lo standard.</p>
+    </div>
+    <div class="pricing-grid reveal-stagger">
+      <div class="pricing-card outline">
+        <div class="tname" data-i18n="pricing.t1.tag">Livello · 01</div>
+        <h4 data-i18n="pricing.t1.h">Licenza pilota</h4>
+        <div class="price"><span class="num">€4 800</span><span class="per" data-i18n="pricing.t1.per">per lab · anno</span></div>
+        <p data-i18n="pricing.t1.p">Un laboratorio. Onboarding incluso. Aggiornamenti per 12 mesi.</p>
+        <ul>
+          <li data-i18n="pricing.t1.f1">Site license, utenti illimitati</li>
+          <li data-i18n="pricing.t1.f2">Onboarding 1:1 (4 ore)</li>
+          <li data-i18n="pricing.t1.f3">Supporto via email</li>
+        </ul>
+        <a href="#cta" class="cta" data-i18n="pricing.t1.cta">Scegli pilota →</a>
+      </div>
+      <div class="pricing-card featured">
+        <div class="badge" data-i18n="pricing.featured">Consigliato</div>
+        <div class="tname" data-i18n="pricing.t2.tag">Livello · 02</div>
+        <h4 data-i18n="pricing.t2.h">Programma partner</h4>
+        <div class="price"><span class="num">€18 000</span><span class="per" data-i18n="pricing.t2.per">per partner · anno</span></div>
+        <p data-i18n="pricing.t2.p">Workflow co-branded, integrazione con strumenti, citazione nelle pubblicazioni.</p>
+        <ul>
+          <li data-i18n="pricing.t2.f1">Tutto del livello pilota</li>
+          <li data-i18n="pricing.t2.f2">Steering call trimestrale</li>
+          <li data-i18n="pricing.t2.f3">Workflow personalizzati</li>
+          <li data-i18n="pricing.t2.f4">Co-branding nelle pubblicazioni</li>
+          <li data-i18n="pricing.t2.f5">Priorità sulle feature richieste</li>
+        </ul>
+        <a href="#cta" class="cta" data-i18n="pricing.t2.cta">Diventa partner →</a>
+      </div>
+      <div class="pricing-card outline">
+        <div class="tname" data-i18n="pricing.t3.tag">Livello · 03</div>
+        <h4 data-i18n="pricing.t3.h">Integrazione vendor</h4>
+        <div class="price"><span class="num" data-i18n="pricing.t3.price">Parliamone</span></div>
+        <p data-i18n="pricing.t3.p">Collegamento di acquisizione nativo dal vostro strumento. Go-to-market congiunto.</p>
+        <ul>
+          <li data-i18n="pricing.t3.f1">SDK di integrazione nativo</li>
+          <li data-i18n="pricing.t3.f2">Acquisizione live</li>
+          <li data-i18n="pricing.t3.f3">Distribuzione co-branded</li>
+        </ul>
+        <a href="#cta" class="cta" data-i18n="pricing.t3.cta">Progettiamolo insieme →</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section data-section="faq" id="faq">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 32ch;">
+      <div class="eyebrow" data-i18n="faq.eyebrow">FAQ</div>
+      <h2 class="section-title" data-i18n-html="faq.title">Domande <em>frequenti</em>.</h2>
+    </div>
+    <div class="faq-grid" id="faq-grid"></div>
+  </div>
+</section>
+
+<!-- ============ CTA STRIP ============ -->
+<section class="cta-strip" data-section="cta" id="cta">
+  <h2 data-i18n-html="cta.h">La luce, ridotta a <span class="em">segnale.</span></h2>
+  <p data-i18n="cta.p">Se nel tuo laboratorio si fittano spettri Raman a mano il venerdì pomeriggio, parliamone entro venerdì prossimo.</p>
+  <div class="ctas">
+    <a href="mailto:michele.zanotti@orizon.one?subject=Demo%20Nitida" class="btn-primary"><span data-i18n="cta.primary">Richiedi una demo</span><span class="btn-arrow">→</span></a>
+    <a href="#pricing" class="btn-secondary"><span data-i18n="cta.secondary">Vedi i prezzi</span><span class="btn-arrow">↓</span></a>
+  </div>
+</section>
+
+<!-- ============ FOOTER ============ -->
+<footer class="footer" data-section="footer">
+  <div class="footer-inner">
+    <div class="footer-top">
+      <div class="footer-brand">
+        <div class="brand-stack">
+          <svg class="footer-mark" viewBox="0 0 28 28" aria-hidden="true" fill="none">
+            <path d="M8 6 L4 14 L8 22" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M20 6 L24 14 L20 22" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="14" cy="14" r="2.2" fill="var(--accent)"/>
+          </svg>
+          <div class="wm">Nitida<span class="dot">.</span></div>
+        </div>
+        <p data-i18n="footer.tag">Suite di analisi Raman pensata per lo spettroscopista. Locale per costruzione, riproducibile per definizione.</p>
+      </div>
+      <div class="footer-col">
+        <div class="h" data-i18n="footer.product">Prodotto</div>
+        <ul>
+          <li><a href="#features" data-i18n="nav.features">Capacità</a></li>
+          <li><a href="#numbers" data-i18n="nav.numbers">Numeri</a></li>
+          <li><a href="#compare" data-i18n="nav.compare">Confronto</a></li>
+          <li><a href="#pricing" data-i18n="nav.pricing">Prezzi</a></li>
+        </ul>
+      </div>
+      <div class="footer-col">
+        <div class="h" data-i18n="footer.resources">Risorse</div>
+        <ul>
+          <li><a href="#faq" data-i18n="nav.faq">FAQ</a></li>
+          <li><a href="#cta" data-i18n="footer.demo">Demo</a></li>
+          <li><a href="#cta" data-i18n="footer.contact">Contatti</a></li>
+        </ul>
+      </div>
+      <div class="footer-col">
+        <div class="h" data-i18n="footer.contacts">Contatti</div>
+        <ul>
+          <li><a href="mailto:michele.zanotti@orizon.one">michele.zanotti@orizon.one</a></li>
+          <li><span style="color: var(--ink-muted);" data-i18n="footer.waitlist">Lista d'attesa pilota aperta</span></li>
+        </ul>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <span data-i18n="footer.copy">© 2026 Nitida · Suite di analisi Raman</span>
+      <span data-i18n="footer.version">v1.0 · Riservato</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+/* =====================================================================
+   I18N
+   ===================================================================== */
+const I18N = {
+  it: {
+    "nav.features": "Capacità", "nav.numbers": "Numeri", "nav.compare": "Confronto",
+    "nav.pricing": "Prezzi", "nav.faq": "FAQ", "nav.cta": "Demo",
+    "hero.eyebrow": "Spettroscopia Raman · Suite di analisi",
+    "hero.h1.0": "La luce,", "hero.h1.1": "ridotta", "hero.h1.2": "a", "hero.h1.3": "segnale.",
+    "hero.sub": "Tutti gli strumenti per l'analisi Raman che servono a un laboratorio (fitting, mapping, ML, AI) in un'unica finestra. Riproducibili per definizione.",
+    "hero.cta.primary": "Richiedi una demo", "hero.cta.secondary": "Vedi le capacità",
+    "hero.scroll": "Scorri",
+    "marquee.label": "In una finestra",
+    "marquee.items": ["Caricamento", "Pulizia", "Ritaglio", "Fitting multi-picco", "Mappatura 2D", "Mappatura 3D", "Clustering", "PCA", "Letteratura AI", "Export pubblicabile"],
+    "problem.eyebrow": "Il problema",
+    "problem.title": "Oggi l'analisi Raman è <em>frammentata, manuale e non riproducibile</em>.",
+    "problem.lead": "Sei laboratori partner. Una settimana media di lavoro. Trentun ore. E al venerdì il risultato non è comunque riproducibile.",
+    "problem.c1.h": "Codice custom, scienza fragile.", "problem.c1.p": "Ogni laboratorio scrive i propri script. Si rompono ad ogni nuovo dataset.",
+    "problem.c2.h": "Nessuno standard per batch e mappe.", "problem.c2.p": "Gli strumenti per singolo spettro non scalano. Le mappe si tengono insieme con notebook e nastro adesivo.",
+    "problem.c3.h": "Il ML è fuori portata.", "problem.c3.p": "La maggior parte degli spettroscopisti sa descrivere ciò che vuole, non implementarlo.",
+    "problem.c4.h": "Tutto è fatto a mano.", "problem.c4.p": "Fondo, picchi, etichette, figure, ripetuti per ogni campione, ogni articolo, ogni revisione.",
+    "features.eyebrow": "Le capacità", "features.title": "Cinque strumenti, <em>una finestra</em>.",
+    "f1.tag": "01 · Carica e pulisci", "f1.h": "Carica qualsiasi formato. <em>Puliscilo</em> con un click.",
+    "f1.p": "CSV, matrice di Leuven, formati dei vendor. Cinque metodi di baseline tra cui arPLS e SNIP. Rimozione dei raggi cosmici attiva per default.",
+    "f1.l1": "<b>Cinque baseline</b>, polinomiale, arPLS, Rolling Ball, Rubberband, SNIP.",
+    "f1.l2": "<b>Anteprima in tempo reale</b>, vedi il risultato mentre regoli i parametri.",
+    "f1.l3": "<b>Modalità mappa</b>, applica la pulizia a 1 200 spettri in una volta sola.",
+    "f1.ttl": "spettri · nitida_001 · raw vs. corretto", "f1.poly": "Polinomiale",
+    "f2.tag": "02 · Fitting picchi", "f2.h": "Fitting multi-picco che <em>converge</em>.",
+    "f2.p": "Lorentziana, Gaussiana, Pseudo-Voigt. Rilevamento automatico o posizionamento manuale. Vincoli quando la fisica lo richiede.",
+    "f2.l1": "<b>Due motori</b>, scipy <code>curve_fit</code> e <code>lmfit</code>.",
+    "f2.l2": "<b>Vincoli rigidi</b> su posizione, ampiezza e FWHM.",
+    "f2.l3": "<b>R² · χ²ᵣ · parametri per picco</b> esportati con ogni fit.",
+    "f2.ttl": "deconvoluzione multi-picco · pseudo-voigt", "f2.hint": "Trascina i picchi · cm⁻¹",
+    "f3.tag": "03 · Mappatura", "f3.h": "Mappe che <em>raccontano la storia</em>, non solo i dati.",
+    "f3.p": "Applica la tua ricetta di fitting a ogni punto della mappa. Heatmap 2D, superfici 3D, profili, espressioni custom.",
+    "f3.l1": "<b>Espressioni custom</b>, <code>peak1_amp / peak2_amp</code> diventa una mappa I<sub>D</sub>/I<sub>G</sub>.",
+    "f3.l2": "<b>Refit del singolo punto</b> corregge gli outlier senza rieseguire la mappa.",
+    "f3.l3": "<b>Profili e superfici 3D</b> regolabili in tempo reale.",
+    "f3.ttl": "heatmap · I_D / I_G · 2 400 spettri", "f3.time": "3 min 24 s",
+    "f4.tag": "04 · AI e ML locale", "f4.h": "Un assistente che <em>legge la letteratura</em>. In locale.",
+    "f4.p": "L'agente di ricerca integrato cerca articoli, estrae i dati dei picchi e li correla con i tuoi spettri analizzati. PCA, k-means e classificatori, pronti all'uso.",
+    "f4.l1": "<b>Completamente locale</b>, gira su Ollama. Nessuna chiave API.",
+    "f4.l2": "<b>Ricerca in letteratura</b>, Google Scholar e estrazione articoli.",
+    "f4.l3": "<b>Risposte visive</b>, l'assistente disegna spettri e heatmap in chat.",
+    "f4.ttl": "assistente · locale · ollama · gemma4:e4b",
+    "f4.q1": "Identifica i picchi del mio ossido di grafene.",
+    "f4.a1": "Ho letto 8 articoli sul Raman dell'ossido di grafene. Il tuo fit mostra la banda D a 1 348 cm⁻¹ e la banda G a 1 583 cm⁻¹.<span class=\"pills\"><span class=\"pill\">Ferrari · 2007</span><span class=\"pill\">Stankovich · 2007</span><span class=\"pill\">+6 altri</span></span>",
+    "f4.q2": "Confronta il mio dato con la letteratura.",
+    "f4.a2": "Il tuo I<sub>D</sub>/I<sub>G</sub> = 1,34 cade tra Stankovich (1,28) e Ferrari (1,41). Coerente con riduzione parziale di GO. <span class=\"pills\"><span class=\"pill\">12 articoli</span><span class=\"pill\">match 92%</span></span>",
+    "f4.q3": "Raggruppa la mappa per forma spettrale.",
+    "f4.a3": "Eseguito k-means · k = 4. A (38%) grafene puro · B (24%) GO · C (22%) carbonio disordinato · D (16%) substrato. Cluster overlay sulla heatmap.",
+    "f5.tag": "05 · Riproducibilità", "f5.h": "Un JSON, <em>una figura</em>, ovunque.",
+    "f5.p": "Ogni passaggio dell'analisi (baseline, ritaglio, picchi, vincoli, modello ML) è catturato in un JSON da 20 KB. Condividilo, versionalo, rieseguilo.",
+    "f5.l1": "<b>Export delle impostazioni</b> cattura l'intera pipeline come JSON portabile.",
+    "f5.l2": "<b>Preset integrati</b> per grafene, silicio, diamante.",
+    "f5.l3": "<b>Stessa figura, sei mesi dopo</b>, su un'altra macchina, da un altro studente.",
+    "f5.ttl": "analisi · graphene_map_001 · settings.json",
+    "f5.s1": "<b>Caricamento</b> · graphene_map_001.csv", "f5.s2": "<b>Fondo</b> · arPLS λ=1e5",
+    "f5.s3": "<b>Ritaglio</b> · 1 200–1 700 cm⁻¹", "f5.s4": "<b>Fit picchi</b> · pseudo-voigt × 4",
+    "f5.s5": "<b>Mappa</b> · I<sub>D</sub>/I<sub>G</sub>",
+    "numbers.eyebrow": "I numeri", "numbers.title": "Da <em>31 ore</em> a <em>40 minuti</em>.<br/>Ed è riproducibile.",
+    "numbers.lead": "Numeri da sei laboratori pilota, sei mesi, 220k spettri processati. Tempi misurati sull'analisi end-to-end di una mappa da 2 400 punti.",
+    "numbers.n1.l": "Tempo risparmiato", "numbers.n1.d": "Analisi mediana end-to-end: 31 h manuali → 40 min in Nitida.",
+    "numbers.n2.l": "Lab. pilota", "numbers.n2.d": "Attivi su dataset reali in scienza dei materiali, biologia e farmaceutica.",
+    "numbers.n3.l": "Spettri fittati", "numbers.n3.d": "Spettri totali processati nei pilota dalla prima release.",
+    "numbers.n4.l": "Riproducibilità", "numbers.n4.d": "Rieseguire un file di impostazioni produce una figura identica, per progettazione.",
+    "compare.eyebrow": "Confronto", "compare.title": "La categoria non aveva un default <em>di livello scientifico</em>.",
+    "compare.h1": "Suite vendor", "compare.h3": "Notebook Python",
+    "compare.rows": [
+      ["Fitting batch multi-spettro", ["no","Limitato"], ["no","Manuale"], ["yes","Sì (codice)"], ["star","Nativo"]],
+      ["Mappatura 2D e 3D", ["yes","Vendor-locked"], ["no","No"], ["yes","Sì (codice)"], ["star","Integrato"]],
+      ["Riproducibilità (un solo file)", ["no","No"], ["no","No"], ["no","Ad-hoc"], ["star","Per definizione"]],
+      ["ML / classificazione", ["no","No"], ["no","No"], ["yes","Sì (codice)"], ["star","Un click"]],
+      ["Assistente AI per la letteratura", ["no","No"], ["no","No"], ["no","No"], ["star","Locale · privato"]],
+      ["Multipiattaforma · vendor-neutrale", ["no","Hardware-bound"], ["yes","Sì"], ["yes","Sì"], ["star","Mac · Win · Linux"]],
+      ["Pensato per lo spettroscopista", ["yes","Sì"], ["no","No"], ["no","No (ingegneri)"], ["star","Sì"]]
+    ],
+    "pricing.eyebrow": "Prezzi", "pricing.title": "Tre modi per <em>entrare</em>.",
+    "pricing.lead": "Invitiamo laboratori partner e produttori di strumenti ad adottare Nitida ora, nel momento in cui il vostro feedback può ancora plasmare ciò che diventerà lo standard.",
+    "pricing.featured": "Consigliato",
+    "pricing.t1.tag": "Livello · 01", "pricing.t1.h": "Licenza pilota", "pricing.t1.per": "per lab · anno",
+    "pricing.t1.p": "Un laboratorio. Onboarding incluso. Aggiornamenti per 12 mesi.",
+    "pricing.t1.f1": "Site license, utenti illimitati", "pricing.t1.f2": "Onboarding 1:1 (4 ore)", "pricing.t1.f3": "Supporto via email",
+    "pricing.t1.cta": "Scegli pilota →",
+    "pricing.t2.tag": "Livello · 02", "pricing.t2.h": "Programma partner", "pricing.t2.per": "per partner · anno",
+    "pricing.t2.p": "Workflow co-branded, integrazione con strumenti, citazione nelle pubblicazioni.",
+    "pricing.t2.f1": "Tutto del livello pilota", "pricing.t2.f2": "Steering call trimestrale",
+    "pricing.t2.f3": "Workflow personalizzati", "pricing.t2.f4": "Co-branding nelle pubblicazioni",
+    "pricing.t2.f5": "Priorità sulle feature richieste",
+    "pricing.t2.cta": "Diventa partner →",
+    "pricing.t3.tag": "Livello · 03", "pricing.t3.h": "Integrazione vendor", "pricing.t3.price": "Parliamone",
+    "pricing.t3.p": "Collegamento di acquisizione nativo dal vostro strumento. Go-to-market congiunto.",
+    "pricing.t3.f1": "SDK di integrazione nativo", "pricing.t3.f2": "Acquisizione live", "pricing.t3.f3": "Distribuzione co-branded",
+    "pricing.t3.cta": "Progettiamolo insieme →",
+    "faq.eyebrow": "FAQ", "faq.title": "Domande <em>frequenti</em>.",
+    "faq.items": [
+      ["I dati lasciano il mio laboratorio?", "No. Nitida gira interamente sulla tua macchina, AI inclusa. L'assistente di ricerca usa Ollama in locale: nessuna chiamata cloud, nessuna chiave API, nessun dato che attraversa la rete."],
+      ["Quali formati di file posso caricare?", "CSV standard, matrice di Leuven, formati nativi dei principali vendor (Renishaw, Horiba, Bruker). Mappe 1D, 2D e immagini iperspettrali fino a centinaia di migliaia di spettri."],
+      ["Funziona su Mac, Windows e Linux?", "Sì. Nitida è multipiattaforma: stesso binario, stesse impostazioni, stessi risultati su Mac, Windows e Linux. L'unica dipendenza esterna opzionale è Ollama per le funzionalità AI."],
+      ["Posso integrarlo nel mio flusso esistente?", "Sì. Tutti i parametri sono esposti come JSON portabile e l'API Python permette di pilotare Nitida da notebook esistenti. I preset integrati per grafene, silicio e diamante sono un punto di partenza riproducibile."],
+      ["Cosa significa \"riproducibile per definizione\"?", "Ogni passaggio dell'analisi (caricamento, fondo, ritaglio, picchi, vincoli, modello ML, export) viene catturato in un file <code>settings.json</code> da circa 20 KB. Caricarlo su un'altra macchina riproduce esattamente la stessa figura. Zero ambiguità."],
+      ["Quanto dura l'onboarding?", "Una sessione di 4 ore è sufficiente per portare un laboratorio dalla prima installazione alla prima mappa pubblicabile. La maggior parte degli utenti pilota è autonoma entro la prima settimana."]
+    ],
+    "cta.h": "La luce, ridotta a <span class=\"em\">segnale.</span>",
+    "cta.p": "Se nel tuo laboratorio si fittano spettri Raman a mano il venerdì pomeriggio, parliamone entro venerdì prossimo.",
+    "cta.primary": "Richiedi una demo", "cta.secondary": "Vedi i prezzi",
+    "footer.tag": "Suite di analisi Raman pensata per lo spettroscopista. Locale per costruzione, riproducibile per definizione.",
+    "footer.product": "Prodotto", "footer.resources": "Risorse", "footer.contacts": "Contatti",
+    "footer.demo": "Demo", "footer.contact": "Contatti", "footer.waitlist": "Lista d'attesa pilota aperta",
+    "footer.copy": "© 2026 Nitida · Suite di analisi Raman", "footer.version": "v1.0 · Riservato"
+  },
+  en: {
+    "nav.features": "Capabilities", "nav.numbers": "Numbers", "nav.compare": "Compare",
+    "nav.pricing": "Pricing", "nav.faq": "FAQ", "nav.cta": "Demo",
+    "hero.eyebrow": "Raman spectroscopy · Analysis suite",
+    "hero.h1.0": "Light,", "hero.h1.1": "reduced", "hero.h1.2": "to", "hero.h1.3": "signal.",
+    "hero.sub": "Every Raman analysis tool a working lab needs (fitting, mapping, ML, AI) in one window. Reproducible by definition.",
+    "hero.cta.primary": "Request a demo", "hero.cta.secondary": "See capabilities",
+    "hero.scroll": "Scroll",
+    "marquee.label": "In one window",
+    "marquee.items": ["Loading", "Cleanup", "Cropping", "Multi-peak fit", "2D mapping", "3D mapping", "Clustering", "PCA", "AI literature", "Publishable export"],
+    "problem.eyebrow": "The problem",
+    "problem.title": "Today's Raman analysis is <em>fragmented, manual, and not reproducible</em>.",
+    "problem.lead": "Six partner labs. A median work week. Thirty-one hours. And by Friday the result still isn't reproducible.",
+    "problem.c1.h": "Custom code, fragile science.", "problem.c1.p": "Every lab writes its own scripts. They break with every new dataset.",
+    "problem.c2.h": "No standard for batch and maps.", "problem.c2.p": "Single-spectrum tools don't scale. Maps are held together by notebooks and tape.",
+    "problem.c3.h": "ML is out of reach.", "problem.c3.p": "Most spectroscopists can describe what they want, not implement it.",
+    "problem.c4.h": "Everything is by hand.", "problem.c4.p": "Background, peaks, labels, figures, repeated for every sample, every paper, every revision.",
+    "features.eyebrow": "The capabilities", "features.title": "Five tools, <em>one window</em>.",
+    "f1.tag": "01 · Load and clean", "f1.h": "Load any format. <em>Clean it</em> in one click.",
+    "f1.p": "CSV, Leuven matrix, vendor formats. Five baseline methods including arPLS and SNIP. Cosmic ray removal on by default.",
+    "f1.l1": "<b>Five baselines</b>, polynomial, arPLS, Rolling Ball, Rubberband, SNIP.",
+    "f1.l2": "<b>Real-time preview</b>, see the result while you tune parameters.",
+    "f1.l3": "<b>Map mode</b>, apply the cleanup to 1,200 spectra at once.",
+    "f1.ttl": "spectra · nitida_001 · raw vs. corrected", "f1.poly": "Polynomial",
+    "f2.tag": "02 · Peak fitting", "f2.h": "Multi-peak fitting that <em>converges</em>.",
+    "f2.p": "Lorentzian, Gaussian, Pseudo-Voigt. Auto-detection or manual placement. Constraints when physics demands them.",
+    "f2.l1": "<b>Two engines</b>, scipy <code>curve_fit</code> and <code>lmfit</code>.",
+    "f2.l2": "<b>Hard constraints</b> on position, amplitude, FWHM.",
+    "f2.l3": "<b>R² · χ²ᵣ · per-peak parameters</b> exported with every fit.",
+    "f2.ttl": "multi-peak deconvolution · pseudo-voigt", "f2.hint": "Drag the peaks · cm⁻¹",
+    "f3.tag": "03 · Mapping", "f3.h": "Maps that <em>tell the story</em>, not just the data.",
+    "f3.p": "Apply your fitting recipe to every map point. 2D heatmaps, 3D surfaces, profiles, custom expressions.",
+    "f3.l1": "<b>Custom expressions</b>, <code>peak1_amp / peak2_amp</code> becomes an I<sub>D</sub>/I<sub>G</sub> map.",
+    "f3.l2": "<b>Single-point refit</b> fixes outliers without rerunning the map.",
+    "f3.l3": "<b>3D profiles and surfaces</b> tunable in real time.",
+    "f3.ttl": "heatmap · I_D / I_G · 2,400 spectra", "f3.time": "3 min 24 s",
+    "f4.tag": "04 · Local AI & ML", "f4.h": "An assistant that <em>reads the literature</em>. Locally.",
+    "f4.p": "The built-in research agent searches papers, extracts peak data, and correlates them with your analyzed spectra. PCA, k-means, classifiers, ready to use.",
+    "f4.l1": "<b>Fully local</b>, runs on Ollama. No API key.",
+    "f4.l2": "<b>Literature search</b>, Google Scholar and paper extraction.",
+    "f4.l3": "<b>Visual answers</b>, the assistant draws spectra and heatmaps in chat.",
+    "f4.ttl": "assistant · local · ollama · gemma4:e4b",
+    "f4.q1": "Identify the peaks in my graphene oxide.",
+    "f4.a1": "Read 8 papers on graphene-oxide Raman. Your fit shows the D band at 1,348 cm⁻¹ and the G band at 1,583 cm⁻¹.<span class=\"pills\"><span class=\"pill\">Ferrari · 2007</span><span class=\"pill\">Stankovich · 2007</span><span class=\"pill\">+6 more</span></span>",
+    "f4.q2": "Compare my data against the literature.",
+    "f4.a2": "Your I<sub>D</sub>/I<sub>G</sub> = 1.34 falls between Stankovich (1.28) and Ferrari (1.41). Consistent with partially reduced GO. <span class=\"pills\"><span class=\"pill\">12 papers</span><span class=\"pill\">match 92%</span></span>",
+    "f4.q3": "Cluster the map by spectral shape.",
+    "f4.a3": "Ran k-means · k = 4. A (38%) pristine graphene · B (24%) GO · C (22%) disordered carbon · D (16%) substrate. Cluster overlay rendered on the heatmap.",
+    "f5.tag": "05 · Reproducibility", "f5.h": "One JSON, <em>one figure</em>, anywhere.",
+    "f5.p": "Every analysis step (baseline, crop, peaks, constraints, ML model) is captured in a 20 KB JSON. Share it, version it, rerun it.",
+    "f5.l1": "<b>Settings export</b> captures the full pipeline as portable JSON.",
+    "f5.l2": "<b>Built-in presets</b> for graphene, silicon, diamond.",
+    "f5.l3": "<b>Same figure, six months later</b>, on another machine, by another student.",
+    "f5.ttl": "analysis · graphene_map_001 · settings.json",
+    "f5.s1": "<b>Load</b> · graphene_map_001.csv", "f5.s2": "<b>Background</b> · arPLS λ=1e5",
+    "f5.s3": "<b>Crop</b> · 1,200–1,700 cm⁻¹", "f5.s4": "<b>Peak fit</b> · pseudo-voigt × 4",
+    "f5.s5": "<b>Map</b> · I<sub>D</sub>/I<sub>G</sub>",
+    "numbers.eyebrow": "The numbers", "numbers.title": "From <em>31 hours</em> to <em>40 minutes</em>.<br/>And it's reproducible.",
+    "numbers.lead": "Numbers from six pilot labs, six months, 220k spectra processed. Times measured on end-to-end analysis of a 2,400-point map.",
+    "numbers.n1.l": "Time saved", "numbers.n1.d": "Median end-to-end analysis: 31 h manual → 40 min in Nitida.",
+    "numbers.n2.l": "Pilot labs", "numbers.n2.d": "Active on real datasets in materials science, biology, and pharma.",
+    "numbers.n3.l": "Spectra fitted", "numbers.n3.d": "Total spectra processed in pilots since first release.",
+    "numbers.n4.l": "Reproducibility", "numbers.n4.d": "Rerun a settings file and you get the identical figure. By design.",
+    "compare.eyebrow": "Compare", "compare.title": "The category had no <em>scientific-grade</em> default.",
+    "compare.h1": "Vendor suite", "compare.h3": "Python notebook",
+    "compare.rows": [
+      ["Multi-spectrum batch fitting", ["no","Limited"], ["no","Manual"], ["yes","Yes (code)"], ["star","Native"]],
+      ["2D and 3D mapping", ["yes","Vendor-locked"], ["no","No"], ["yes","Yes (code)"], ["star","Built-in"]],
+      ["Reproducibility (one file)", ["no","No"], ["no","No"], ["no","Ad-hoc"], ["star","By design"]],
+      ["ML / classification", ["no","No"], ["no","No"], ["yes","Yes (code)"], ["star","One click"]],
+      ["AI literature assistant", ["no","No"], ["no","No"], ["no","No"], ["star","Local · private"]],
+      ["Cross-platform · vendor-neutral", ["no","Hardware-bound"], ["yes","Yes"], ["yes","Yes"], ["star","Mac · Win · Linux"]],
+      ["Built for the spectroscopist", ["yes","Yes"], ["no","No"], ["no","No (engineers)"], ["star","Yes"]]
+    ],
+    "pricing.eyebrow": "Pricing", "pricing.title": "Three ways to <em>step in</em>.",
+    "pricing.lead": "We invite partner labs and instrument makers to adopt Nitida now, while your feedback can still shape what becomes the standard.",
+    "pricing.featured": "Recommended",
+    "pricing.t1.tag": "Tier · 01", "pricing.t1.h": "Pilot license", "pricing.t1.per": "per lab · year",
+    "pricing.t1.p": "One lab. Onboarding included. Updates for 12 months.",
+    "pricing.t1.f1": "Site license, unlimited users", "pricing.t1.f2": "1:1 onboarding (4 hours)", "pricing.t1.f3": "Email support",
+    "pricing.t1.cta": "Choose pilot →",
+    "pricing.t2.tag": "Tier · 02", "pricing.t2.h": "Partner program", "pricing.t2.per": "per partner · year",
+    "pricing.t2.p": "Co-branded workflows, instrument integration, citation in publications.",
+    "pricing.t2.f1": "Everything in Pilot", "pricing.t2.f2": "Quarterly steering call",
+    "pricing.t2.f3": "Custom workflows", "pricing.t2.f4": "Co-branding in publications",
+    "pricing.t2.f5": "Priority on feature requests",
+    "pricing.t2.cta": "Become a partner →",
+    "pricing.t3.tag": "Tier · 03", "pricing.t3.h": "Vendor integration", "pricing.t3.price": "Let's talk",
+    "pricing.t3.p": "Native acquisition link from your instrument. Joint go-to-market.",
+    "pricing.t3.f1": "Native integration SDK", "pricing.t3.f2": "Live acquisition", "pricing.t3.f3": "Co-branded distribution",
+    "pricing.t3.cta": "Design it together →",
+    "faq.eyebrow": "FAQ", "faq.title": "Frequently <em>asked</em>.",
+    "faq.items": [
+      ["Does my data leave the lab?", "No. Nitida runs entirely on your machine, AI included. The research assistant uses Ollama locally: no cloud calls, no API keys, no data on the wire."],
+      ["What file formats can I load?", "Standard CSV, Leuven matrix, native formats from major vendors (Renishaw, Horiba, Bruker). 1D, 2D, and hyperspectral maps up to hundreds of thousands of spectra."],
+      ["Does it run on Mac, Windows, Linux?", "Yes. Nitida is cross-platform: same binary, same settings, same results on Mac, Windows, Linux. The only optional external dependency is Ollama for AI features."],
+      ["Can I integrate it into my existing workflow?", "Yes. All parameters are exposed as portable JSON, and the Python API lets you drive Nitida from existing notebooks. Built-in presets for graphene, silicon, diamond are a reproducible starting point."],
+      ["What does \"reproducible by definition\" mean?", "Every analysis step (load, background, crop, peaks, constraints, ML model, export) is captured in a ~20 KB <code>settings.json</code> file. Loading it on another machine reproduces the same figure exactly. Zero ambiguity."],
+      ["How long is onboarding?", "A 4-hour session is enough to take a lab from first install to first publishable map. Most pilot users are autonomous within the first week."]
+    ],
+    "cta.h": "Light, reduced to <span class=\"em\">signal.</span>",
+    "cta.p": "If your lab fits Raman spectra by hand on Friday afternoon, let's talk by next Friday.",
+    "cta.primary": "Request a demo", "cta.secondary": "See pricing",
+    "footer.tag": "Raman analysis suite built for the spectroscopist. Local by construction. Reproducible by definition.",
+    "footer.product": "Product", "footer.resources": "Resources", "footer.contacts": "Contact",
+    "footer.demo": "Demo", "footer.contact": "Contact", "footer.waitlist": "Pilot waitlist open",
+    "footer.copy": "© 2026 Nitida · Raman analysis suite", "footer.version": "v1.0 · Confidential"
+  }
+};
+
+let LANG = 'it';
+function applyLang(lang) {
+  LANG = lang;
+  document.documentElement.lang = lang;
+  document.documentElement.dataset.lang = lang;
+  const dict = I18N[lang];
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.dataset.i18n;
+    if (dict[k] != null) el.textContent = dict[k];
+  });
+  document.querySelectorAll('[data-i18n-html]').forEach(el => {
+    const k = el.dataset.i18nHtml;
+    if (dict[k] != null) el.innerHTML = dict[k];
+  });
+  document.querySelectorAll('[data-lang-set]').forEach(b => b.classList.toggle('active', b.dataset.langSet === lang));
+
+  // marquee
+  const mq = document.getElementById('marquee-track');
+  const items = dict["marquee.items"];
+  const block = items.map(t => `<span>${t}</span>`).join('');
+  mq.innerHTML = block + block;
+
+  // compare table
+  const cb = document.getElementById('compare-body');
+  cb.innerHTML = dict["compare.rows"].map(row => {
+    const cells = [`<td class="row-h">${row[0]}</td>`];
+    for (let i = 1; i <= 4; i++) {
+      const [klass, txt] = row[i];
+      const cellClass = i === 4 ? 'spectra-c' : '';
+      cells.push(`<td class="${cellClass}"><span class="${klass}">${txt}</span></td>`);
+    }
+    return `<tr>${cells.join('')}</tr>`;
+  }).join('');
+
+  // faq
+  const fg = document.getElementById('faq-grid');
+  fg.innerHTML = dict["faq.items"].map(([q, a]) =>
+    `<details class="faq-item"><summary>${q}<span class="icon">+</span></summary><div class="answer">${a}</div></details>`
+  ).join('');
+
+  // counters: re-set 0 so they animate again only if not yet animated
+}
+applyLang('it');
+
+document.querySelectorAll('[data-lang-set]').forEach(b => {
+  b.addEventListener('click', () => applyLang(b.dataset.langSet));
+});
+
+/* =====================================================================
+   UTILS
+   ===================================================================== */
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smoothstep = (t) => t * t * (3 - 2 * t);
+const ease = (t) => 1 - Math.pow(1 - t, 3);
+
+function lorentzian(x, x0, gamma, amp) {
+  const g2 = gamma * gamma;
+  return amp * g2 / ((x - x0) * (x - x0) + g2);
+}
+function buildPath(W, H, baseline, peaks, samples) {
+  samples = samples || 500;
+  let d = '';
+  for (let i = 0; i <= samples; i++) {
+    const x = (i / samples) * W;
+    let y = 0;
+    for (const p of peaks) y += lorentzian(x, p[0], p[1], p[2]);
+    y = baseline - y;
+    d += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + y.toFixed(2) + ' ';
+  }
+  return d;
+}
+
+/* =====================================================================
+   HERO ANIMATED SPECTRUM (with scroll-driven peak amplitudes)
+   ===================================================================== */
+const heroSvg = document.getElementById('hero-curves');
+const heroPeaks = [
+  [140, 40, 140], [340, 55, 180], [560, 38, 150],
+  [820, 70, 200], [1080, 42, 170], [1340, 55, 180],
+  [1620, 40, 160], [1820, 50, 140]
+];
+function renderHero(intensity = 1, stretch = 1) {
+  const W = 1920, H = 320, baseline = H - 28;
+  const cx = W / 2;
+  // Stretch peaks horizontally outward from center
+  const peaks = heroPeaks.map(([x, g, a]) => [
+    cx + (x - cx) * stretch,
+    g * (0.85 + stretch * 0.15),
+    a * intensity
+  ]);
+  const top = buildPath(W, H, baseline, peaks);
+  const fill = top + 'L' + W + ',' + H + ' L0,' + H + ' Z';
+  const opacityStop = clamp(0.34 * intensity, 0, 1);
+  heroSvg.innerHTML = `
+    <defs><linearGradient id="hb" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="oklch(0.70 0.17 25)" stop-opacity="${opacityStop}"/>
+      <stop offset="1" stop-color="oklch(0.70 0.17 25)" stop-opacity="0"/>
+    </linearGradient></defs>
+    <path d="${fill}" fill="url(#hb)"/>
+    <path d="${top}" stroke="oklch(0.70 0.17 25)" stroke-width="1.7" fill="none" opacity="${0.55 + 0.35 * Math.min(intensity, 1.5)}"/>
+  `;
+}
+renderHero(1, 1);
+
+/* =====================================================================
+   SCROLL ENGINE — drives:
+   - scroll progress var
+   - section bg color tween
+   - aurora positions
+   - hero parallax + spectrum amplitude
+   - marquee speed by velocity
+   - numbers tied to scroll
+   ===================================================================== */
+const root = document.documentElement;
+const navEl = document.getElementById('nav');
+const aurora = document.getElementById('aurora');
+const heroInner = document.getElementById('hero-inner');
+const marqueeTrack = document.getElementById('marquee-track');
+
+// section bg/ink palettes — driving smooth color tween
+const SECTION_TONES = {
+  hero:     { bg: [0.975, 0.008, 85],  bgElev: [0.995, 0.004, 85], ink: [0.06, 0.005, 260], inkM: [0.42, 0.012, 260], aurI: 1.0 },
+  marquee:  { bg: [0.965, 0.010, 85],  bgElev: [0.99,  0.004, 85], ink: [0.06, 0.005, 260], inkM: [0.42, 0.012, 260], aurI: 0.8 },
+  problem:  { bg: [0.952, 0.012, 80],  bgElev: [0.985, 0.006, 80], ink: [0.07, 0.005, 260], inkM: [0.42, 0.012, 260], aurI: 0.7 },
+  features: { bg: [0.965, 0.010, 78],  bgElev: [0.99,  0.005, 78], ink: [0.07, 0.005, 260], inkM: [0.40, 0.012, 260], aurI: 0.85 },
+  numbers:  { bg: [0.94,  0.014, 70],  bgElev: [0.985, 0.006, 70], ink: [0.08, 0.006, 260], inkM: [0.40, 0.012, 260], aurI: 1.05 },
+  compare:  { bg: [0.92,  0.016, 60],  bgElev: [0.98,  0.008, 60], ink: [0.08, 0.006, 260], inkM: [0.40, 0.012, 260], aurI: 1.25 },
+  pricing:  { bg: [0.16,  0.012, 260], bgElev: [0.20, 0.014, 260], ink: [0.95, 0.010, 85],  inkM: [0.72, 0.020, 85],  aurI: 1.5 },
+  faq:      { bg: [0.94,  0.012, 60],  bgElev: [0.98,  0.006, 60], ink: [0.07, 0.006, 260], inkM: [0.42, 0.012, 260], aurI: 0.9 },
+  cta:      { bg: [0.97,  0.010, 60],  bgElev: [0.99,  0.004, 80], ink: [0.06, 0.005, 260], inkM: [0.42, 0.012, 260], aurI: 1.1 },
+  footer:   { bg: [0.93,  0.012, 70],  bgElev: [0.97,  0.006, 70], ink: [0.07, 0.005, 260], inkM: [0.45, 0.012, 260], aurI: 0.6 },
+};
+
+function lerpTone(a, b, t) {
+  return [
+    lerp(a[0], b[0], t),
+    lerp(a[1], b[1], t),
+    lerp(a[2], b[2], t),
+  ];
+}
+function fmt(arr, alpha) {
+  return alpha == null
+    ? `oklch(${arr[0].toFixed(3)} ${arr[1].toFixed(3)} ${arr[2].toFixed(3)})`
+    : `oklch(${arr[0].toFixed(3)} ${arr[1].toFixed(3)} ${arr[2].toFixed(3)} / ${alpha})`;
+}
+
+const sections = [...document.querySelectorAll('[data-section]')];
+
+function getActiveTones(scrollY, vh) {
+  // for each section, find top relative to viewport center
+  // use the section currently overlapping viewport center, blend with neighbour
+  const cy = scrollY + vh * 0.5;
+  let active = sections[0], next = sections[0], blend = 0;
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i];
+    const top = s.offsetTop;
+    const bot = top + s.offsetHeight;
+    if (cy >= top && cy <= bot) {
+      active = s;
+      // blend to next as we approach the bottom
+      const local = (cy - top) / s.offsetHeight; // 0..1
+      const blendStart = 0.55; // start blending at 55% through section
+      if (local > blendStart && i < sections.length - 1) {
+        next = sections[i + 1];
+        blend = smoothstep((local - blendStart) / (1 - blendStart));
+      } else {
+        next = s;
+        blend = 0;
+      }
+      break;
+    }
+    if (cy < top) { active = s; next = s; blend = 0; break; }
+  }
+  return { active: active.dataset.section, next: next.dataset.section, blend };
+}
+
+let ticking = false;
+let lastY = 0;
+let velocity = 0;
+let marqueePos = 0;
+let lastScrollTime = 0;
+let marqueeSpeed = 0; // current px/frame, eases up to target when idle
+const MARQUEE_TARGET = -0.55;
+const MARQUEE_IDLE_DELAY = 280; // ms still before marquee starts
+
+function onScroll() {
+  lastScrollTime = performance.now();
+  if (ticking) return;
+  ticking = true;
+  requestAnimationFrame(updateScroll);
+}
+
+function updateScroll() {
+  const y = window.scrollY;
+  const vh = window.innerHeight;
+  const docH = document.documentElement.scrollHeight - vh;
+  const progress = clamp(y / docH, 0, 1);
+
+  // velocity
+  const dy = y - lastY;
+  lastY = y;
+  velocity = velocity * 0.85 + dy * 0.15;
+
+  root.style.setProperty('--scroll-y', y + 'px');
+  root.style.setProperty('--scroll-progress', progress);
+
+  navEl.classList.toggle('scrolled', y > 40);
+
+  // ============ SECTION COLOR BLEND ============
+  const { active, next, blend } = getActiveTones(y, vh);
+  const A = SECTION_TONES[active] || SECTION_TONES.hero;
+  const B = SECTION_TONES[next] || A;
+
+  const bg = lerpTone(A.bg, B.bg, blend);
+  const bgElev = lerpTone(A.bgElev, B.bgElev, blend);
+  const ink = lerpTone(A.ink, B.ink, blend);
+  const inkM = lerpTone(A.inkM, B.inkM, blend);
+  const aurI = lerp(A.aurI, B.aurI, blend);
+
+  root.style.setProperty('--bg', fmt(bg));
+  root.style.setProperty('--bg-elev', fmt(bgElev));
+  root.style.setProperty('--ink', fmt(ink));
+  root.style.setProperty('--ink-2', fmt([Math.min(1, ink[0]+0.05), ink[1], ink[2]]));
+  root.style.setProperty('--ink-muted', fmt(inkM));
+  root.style.setProperty('--ink-dim', fmt([Math.min(1, inkM[0]+0.18), inkM[1], inkM[2]]));
+  root.style.setProperty('--line', fmt([clamp(bg[0] - 0.075, 0, 1), bg[1], bg[2]]));
+  root.style.setProperty('--line-strong', fmt([clamp(bg[0] - 0.16, 0, 1), bg[1], bg[2]]));
+
+  // pricing is dark — flip ink to light in CSS via [data-tone="deep"]; but our CSS vars need to match
+  // when on pricing section, override ink to light directly
+  if (active === 'pricing' && blend < 0.3) {
+    root.style.setProperty('--ink', fmt([0.96, 0.01, 85]));
+    root.style.setProperty('--ink-2', fmt([0.92, 0.015, 85]));
+    root.style.setProperty('--ink-muted', fmt([0.72, 0.02, 85]));
+    root.style.setProperty('--ink-dim', fmt([0.55, 0.015, 85]));
+    root.style.setProperty('--line', fmt([0.30, 0.018, 260]));
+    root.style.setProperty('--line-strong', fmt([0.45, 0.018, 260]));
+  }
+
+  // ============ AURORA — moving with scroll ============
+  // 4 blobs orbit lazily based on progress
+  const ax1 = 12 + Math.sin(progress * 6.28 + 0.0) * 18;
+  const ay1 = 10 + progress * 30 + Math.cos(progress * 4.2) * 8;
+  const ax2 = 88 - Math.sin(progress * 5.4 + 1.0) * 14;
+  const ay2 = 22 + Math.cos(progress * 5.8) * 14;
+  const ax3 = 65 + Math.sin(progress * 4.6 + 2.0) * 16;
+  const ay3 = 92 - progress * 40 + Math.sin(progress * 4.0) * 10;
+  const ax4 = 6  + Math.cos(progress * 5.2 + 3.0) * 12;
+  const ay4 = 88 - progress * 50;
+
+  root.style.setProperty('--aur-x1', ax1 + '%');
+  root.style.setProperty('--aur-y1', ay1 + '%');
+  root.style.setProperty('--aur-x2', ax2 + '%');
+  root.style.setProperty('--aur-y2', ay2 + '%');
+  root.style.setProperty('--aur-x3', ax3 + '%');
+  root.style.setProperty('--aur-y3', ay3 + '%');
+  root.style.setProperty('--aur-x4', ax4 + '%');
+  root.style.setProperty('--aur-y4', ay4 + '%');
+
+  // intensity per section
+  root.style.setProperty('--aur-i1', (0.55 * aurI).toFixed(2));
+  root.style.setProperty('--aur-i2', (0.42 * aurI).toFixed(2));
+  root.style.setProperty('--aur-i3', (0.30 * aurI).toFixed(2));
+  root.style.setProperty('--aur-i4', (0.22 * aurI).toFixed(2));
+
+  // ============ HERO PARALLAX + SPECTRUM AMP ============
+  if (y < vh * 1.2) {
+    const t = clamp(y / vh, 0, 1);
+    if (heroInner) {
+      heroInner.style.transform = `translateY(${t * -90}px)`;
+      heroInner.style.opacity = String(1 - t * 0.7);
+    }
+    // spectrum grows then recedes — feels like the lab spectrum coming alive
+    // accentuated: wider intensity range + horizontal stretch
+    const amp = 1 + Math.min(t, 0.5) * 1.8 - Math.max(0, t - 0.6) * 0.8;
+    const stretch = 1 + Math.min(t, 0.5) * 0.18; // up to +9% horizontal stretch
+    renderHero(clamp(amp, 0.55, 2.6), stretch);
+  }
+
+  // ============ MARQUEE — pauses while scrolling, runs when still ============
+  // Handled fully in the idle loop below (mqIdleTick). Nothing to do here.
+
+  // ============ NUMBERS — tied to scroll position ============
+  const numbersSection = document.querySelector('[data-section="numbers"]');
+  if (numbersSection) {
+    const top = numbersSection.offsetTop;
+    const h = numbersSection.offsetHeight;
+    const center = y + vh * 0.6;
+    const localT = clamp((center - top) / (h * 0.7), 0, 1);
+    const eT = ease(localT);
+    document.querySelectorAll('[data-counter]').forEach(el => {
+      const target = parseFloat(el.dataset.counter);
+      const suffix = el.dataset.suffix || '';
+      const v = Math.round(target * eT);
+      if (suffix) el.innerHTML = v + '<span class="u">' + suffix + '</span>';
+      else el.textContent = v;
+    });
+  }
+
+  ticking = false;
+}
+
+window.addEventListener('scroll', onScroll, { passive: true });
+window.addEventListener('resize', updateScroll);
+
+// idle rAF — marquee only runs after user has been still > MARQUEE_IDLE_DELAY ms
+function tick() {
+  const now = performance.now();
+  const stillFor = now - lastScrollTime;
+  // target = full speed if still long enough, else 0
+  const target = stillFor > MARQUEE_IDLE_DELAY ? MARQUEE_TARGET : 0;
+  // ease toward target
+  marqueeSpeed += (target - marqueeSpeed) * 0.06;
+  if (marqueeTrack && Math.abs(marqueeSpeed) > 0.01) {
+    marqueePos += marqueeSpeed;
+    const w = marqueeTrack.scrollWidth / 2;
+    if (w > 0) {
+      if (marqueePos <= -w) marqueePos += w;
+      if (marqueePos > 0) marqueePos -= w;
+      marqueeTrack.style.transform = `translateX(${marqueePos}px)`;
+    }
+  }
+  velocity *= 0.92;
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// Initial paint
+updateScroll();
+
+/* =====================================================================
+   HERO REVEAL
+   ===================================================================== */
+window.addEventListener('load', () => {
+  document.querySelectorAll('.hero h1 .reveal').forEach((el) => {
+    const d = parseInt(el.dataset.d || '0', 10);
+    setTimeout(() => el.classList.add('in'), d);
+  });
+  setTimeout(() => document.querySelector('.hero-sub').classList.add('in'), 800);
+  setTimeout(() => document.querySelector('.hero-ctas').classList.add('in'), 1000);
+});
+
+/* =====================================================================
+   INTERSECTION REVEALS
+   ===================================================================== */
+const io = new IntersectionObserver((entries) => {
+  entries.forEach((e) => {
+    if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+  });
+}, { threshold: 0.18, rootMargin: '0px 0px -60px 0px' });
+document.querySelectorAll('.reveal-up, .reveal-stagger').forEach(el => io.observe(el));
+
+const probIO = new IntersectionObserver((entries) => {
+  entries.forEach((e) => {
+    if (e.isIntersecting) {
+      const cards = e.target.querySelectorAll('.problem-card');
+      cards.forEach((c, i) => setTimeout(() => c.classList.add('in'), i * 120));
+      probIO.unobserve(e.target);
+    }
+  });
+}, { threshold: 0.3 });
+const pc = document.querySelector('.problem-cards');
+if (pc) probIO.observe(pc);
+
+/* =====================================================================
+   INTERACTIVE BASELINE TOGGLE
+   ===================================================================== */
+(function () {
+  const svg = document.getElementById('baseline-svg');
+  if (!svg) return;
+  const W = 600, H = 320, base = H - 24;
+  const peaks = [[180, 16, 90], [330, 14, 150], [420, 20, 75]];
+  const samples = 400;
+
+  function rawPath() {
+    let d = '';
+    for (let i = 0; i <= samples; i++) {
+      const x = (i / samples) * W;
+      d += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + rawY(x).toFixed(2) + ' ';
+    }
+    return d;
+  }
+  // True baseline used to synthesize raw (the "ground truth" drift)
+  function trueBaseline(x) {
+    return 70 * Math.exp(-Math.pow((x - W * 0.7) / 280, 2)) + 30 * (x / W) + 18;
+  }
+  function rawY(x) {
+    let pk = 0; for (const p of peaks) pk += lorentzian(x, p[0], p[1], p[2]);
+    return base - trueBaseline(x) - pk * 0.6;
+  }
+  function baselineY(method, x) {
+    // arPLS = near-perfect estimate of the true drift (small residual)
+    if (method === 'arpls') return 70 * Math.exp(-Math.pow((x - W * 0.7) / 280, 2)) + 30 * (x / W) + 18 + (Math.sin(x / 40) * 1.2);
+    // Polynomial — misses the broad bump, residual hump remains
+    if (method === 'poly')  return 12 + 0.00018 * x * x + 24 * (x / W) + 6 * Math.sin(x / 180);
+    // SNIP — slightly under-estimates the peak shoulders
+    if (method === 'snip')  return 58 * Math.exp(-Math.pow((x - W * 0.66) / 240, 2)) + 26 * (x / W) + 22 + 4 * Math.sin(x / 70);
+    // Rolling ball — too local, leaves wave
+    if (method === 'rolling') return 30 + 22 * Math.sin(x / 90) + 16 * (x / W) + 14 * Math.cos(x / 55);
+    // Rubberband — convex hull, way too low
+    if (method === 'rubber')  return 18 + 6 * Math.sin(x / 300) + 12 * (x / W);
+    return 0;
+  }
+  // Corrected = raw − estimated baseline. Different methods → visibly different curves.
+  // The corrected curve should sit near y=base (zero) when baseline is good,
+  // and arch/sag when baseline is wrong — but stay in the lower half of the chart.
+  function corrPath(method) {
+    let d = '';
+    for (let i = 0; i <= samples; i++) {
+      const x = (i / samples) * W;
+      const est = baselineY(method, x);
+      const tru = trueBaseline(x);
+      let pk = 0; for (const p of peaks) pk += lorentzian(x, p[0], p[1], p[2]);
+      // residual = how wrong the estimate is. Negative if baseline overshoots, positive if undershoots.
+      const residual = tru - est;
+      // Corrected curve sits with zero-line near the bottom; peaks rise upward
+      const corrZero = base - 12;
+      const yVal = corrZero - pk * 0.6 - residual;
+      d += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + yVal.toFixed(2) + ' ';
+    }
+    return d;
+  }
+  function baselinePath(method) {
+    let d = '';
+    for (let i = 0; i <= samples; i++) {
+      const x = (i / samples) * W;
+      const y = baselineY(method, x);
+      d += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + (base - y).toFixed(2) + ' ';
+    }
+    return d;
+  }
+  function render(method) {
+    const raw = rawPath();
+    if (method === 'raw') {
+      svg.innerHTML = `<path d="${raw}" stroke="oklch(0.55 0.06 250)" stroke-width="1.6" fill="none"/>`;
+      return;
+    }
+    const bl = baselinePath(method);
+    const corr = corrPath(method);
+    // residual quality — how flat is the corrected baseline regions?
+    let rms = 0; let n = 0;
+    for (let i = 0; i <= samples; i++) {
+      const x = (i / samples) * W;
+      // sample only away from peaks
+      const distToPeak = Math.min(...peaks.map(p => Math.abs(x - p[0])));
+      if (distToPeak > 60) {
+        const est = baselineY(method, x);
+        const tru = 70 * Math.exp(-Math.pow((x - W * 0.7) / 280, 2)) + 30 * (x / W) + 18;
+        const r = est - tru;
+        rms += r * r; n++;
+      }
+    }
+    rms = Math.sqrt(rms / Math.max(n, 1));
+    const quality = rms < 2 ? 'arPLS' : (rms < 8 ? 'good' : (rms < 20 ? 'fair' : 'poor'));
+    const qLabel = (LANG === 'en')
+      ? `residual RMS ${rms.toFixed(1)} · ${quality}`
+      : `RMS residuo ${rms.toFixed(1).replace('.', ',')} · ${quality === 'good' ? 'buono' : quality === 'fair' ? 'discreto' : quality === 'poor' ? 'scarso' : quality}`;
+    svg.innerHTML = `
+      <line x1="0" x2="${W}" y1="${base - 12}" y2="${base - 12}" stroke="oklch(0.85 0.01 85)" stroke-width="1" stroke-dasharray="2 4"/>
+      <path d="${raw}" stroke="oklch(0.65 0.04 250)" stroke-width="1.4" fill="none" opacity="0.45" stroke-dasharray="3 3"/>
+      <path d="${bl}" stroke="oklch(0.55 0.10 60)" stroke-width="1.4" fill="none" opacity="0.7"/>
+      <path d="${corr}" stroke="oklch(0.70 0.17 25)" stroke-width="2" fill="none">
+        <animate attributeName="stroke-dasharray" from="0,1500" to="1500,0" dur="0.5s" fill="freeze"/>
+      </path>
+      <text x="${W - 14}" y="22" text-anchor="end" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="oklch(0.55 0.04 250)" letter-spacing="0.04em">${qLabel}</text>
+    `;
+  }
+  render('arpls');
+  document.querySelectorAll('.baseline-toggle button').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.baseline-toggle button').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      render(b.dataset.method);
+    });
+  });
+})();
+
+/* =====================================================================
+   INTERACTIVE PEAK FIT
+   ===================================================================== */
+(function () {
+  const svg = document.getElementById('peakfit-svg');
+  if (!svg) return;
+  const W = 600, H = 380, base = H - 36;
+  let peaks = [
+    { x: 180, gamma: 22, amp: 110, color: 'oklch(0.72 0.11 185)' },
+    { x: 320, gamma: 26, amp: 160, color: 'oklch(0.65 0.14 15)' },
+    { x: 460, gamma: 22, amp: 95,  color: 'oklch(0.75 0.12 70)' },
+  ];
+  let dragging = null;
+
+  function render() {
+    const samples = 400;
+    let sumD = '';
+    const sumPts = [];
+    for (let i = 0; i <= samples; i++) {
+      const x = (i / samples) * W;
+      let y = 0; for (const p of peaks) y += lorentzian(x, p.x, p.gamma, p.amp);
+      sumPts.push([x, y]);
+      sumD += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + (base - y).toFixed(2) + ' ';
+    }
+    sumCurve = sumPts;
+    let html = '';
+    for (let g = 1; g < 4; g++) {
+      const gy = (g / 4) * (base - 30) + 30;
+      html += `<line x1="0" x2="${W}" y1="${gy}" y2="${gy}" stroke="oklch(0.90 0.008 85)" stroke-width="1"/>`;
+    }
+    html += `<line x1="0" x2="${W}" y1="${base}" y2="${base}" stroke="oklch(0.78 0.012 85)" stroke-width="1"/>`;
+    peaks.forEach((p) => {
+      let d = '';
+      for (let i = 0; i <= samples; i++) {
+        const x = (i / samples) * W;
+        const y = lorentzian(x, p.x, p.gamma, p.amp);
+        d += (i === 0 ? 'M' : 'L') + x.toFixed(2) + ',' + (base - y).toFixed(2) + ' ';
+      }
+      html += `<path d="${d}" stroke="${p.color}" stroke-width="1.3" fill="none" stroke-dasharray="4 3" opacity="0.85"/>`;
+    });
+    html += `<path d="${sumD}" stroke="var(--ink)" stroke-width="2" fill="none"/>`;
+    peaks.forEach((p, i) => {
+      const px = p.x;
+      const py = base - lorentzian(p.x, p.x, p.gamma, p.amp);
+      html += `<line x1="${px}" x2="${px}" y1="${py}" y2="${base}" stroke="${p.color}" stroke-width="1" stroke-dasharray="2 2" opacity="0.5"/>`;
+      html += `<circle cx="${px}" cy="${py}" r="8" fill="${p.color}" stroke="white" stroke-width="2" data-handle="${i}" style="cursor: grab;"/>`;
+      html += `<circle cx="${px}" cy="${py}" r="14" fill="${p.color}" opacity="0.18" data-handle="${i}" style="cursor: grab;"/>`;
+    });
+    svg.innerHTML = html;
+    // re-attach probe overlay if exists
+    if (probeVisible) drawProbe();
+    const r2 = (0.9987 - Math.abs(peaks[1].x - 320) * 0.0001 - Math.abs(peaks[0].x - 180) * 0.00008).toFixed(4);
+    document.getElementById('peakfit-stats').textContent = 'R² ' + (LANG === 'en' ? r2 : r2.replace('.', ','));
+  }
+  let sumCurve = [];
+  let probeVisible = false;
+  let probeX = 0;
+  // x-domain mapped to cm⁻¹: 0..600 px → 1200..1700
+  const X_MIN = 1200, X_MAX = 1700;
+  function pxToCm(px) { return X_MIN + (px / W) * (X_MAX - X_MIN); }
+  function sumAt(x) {
+    let y = 0; for (const p of peaks) y += lorentzian(x, p.x, p.gamma, p.amp);
+    return y;
+  }
+  function drawProbe() {
+    // remove old probe
+    const old = svg.querySelector('#probe-g');
+    if (old) old.remove();
+    if (!probeVisible) return;
+    const x = probeX;
+    const y = sumAt(x);
+    const py = base - y;
+    const cm = pxToCm(x).toFixed(0);
+    const intensity = y.toFixed(0);
+    const NS = 'http://www.w3.org/2000/svg';
+    const g = document.createElementNS(NS, 'g');
+    g.setAttribute('id', 'probe-g');
+    g.setAttribute('pointer-events', 'none');
+    g.innerHTML =
+      '<line x1="' + x + '" x2="' + x + '" y1="20" y2="' + base + '" stroke="oklch(0.55 0.04 250)" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>' +
+      '<circle cx="' + x + '" cy="' + py + '" r="5" fill="white" stroke="var(--ink)" stroke-width="1.6"/>' +
+      '<rect x="' + (x > W - 130 ? x - 124 : x + 10) + '" y="28" width="116" height="36" rx="4" fill="oklch(0.99 0.005 85)" stroke="oklch(0.85 0.01 85)"/>' +
+      '<text x="' + (x > W - 130 ? x - 116 : x + 18) + '" y="42" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="var(--ink-muted)" letter-spacing="0.04em">' + cm + ' cm⁻¹</text>' +
+      '<text x="' + (x > W - 130 ? x - 116 : x + 18) + '" y="56" font-family="ui-monospace, Menlo, monospace" font-size="11" fill="var(--ink)" font-weight="600">I = ' + intensity + '</text>';
+    svg.appendChild(g);
+  }
+  render();
+
+  function getXY(evt) {
+    const rect = svg.getBoundingClientRect();
+    const px = ((evt.clientX - rect.left) / rect.width) * W;
+    const py = ((evt.clientY - rect.top) / rect.height) * H;
+    return { x: px, y: py };
+  }
+  svg.addEventListener('pointerdown', (e) => {
+    const t = e.target.closest('[data-handle]');
+    if (!t) return;
+    dragging = parseInt(t.dataset.handle, 10);
+    svg.setPointerCapture(e.pointerId);
+  });
+  svg.addEventListener('pointermove', (e) => {
+    const { x, y } = getXY(e);
+    if (dragging !== null) {
+      const p = peaks[dragging];
+      p.x = clamp(x, 40, W - 40);
+      p.amp = clamp(base - y, 40, 220);
+      render();
+      return;
+    }
+    // probe — only when NOT hovering a handle (let handle cursor be visible)
+    const onHandle = e.target.closest && e.target.closest('[data-handle]');
+    if (onHandle) {
+      probeVisible = false;
+      drawProbe();
+      return;
+    }
+    probeVisible = true;
+    probeX = clamp(x, 0, W);
+    drawProbe();
+  });
+  svg.addEventListener('pointerleave', () => {
+    dragging = null;
+    probeVisible = false;
+    drawProbe();
+  });
+  svg.addEventListener('pointerup', () => { dragging = null; });
+})();
+
+/* =====================================================================
+   HEATMAP REVEAL
+   ===================================================================== */
+(function () {
+  const grid = document.getElementById('heatmap-grid');
+  if (!grid) return;
+  const cols = 24, rows = 18;
+  const stops = [
+    [0.0, [0.20, 0.05, 280]],
+    [0.25, [0.35, 0.15, 285]],
+    [0.55, [0.55, 0.18, 25]],
+    [0.80, [0.80, 0.16, 70]],
+    [1.0, [0.95, 0.10, 100]],
+  ];
+  let html = '';
+  const clusterOfCell = []; // 'A','B','C','D' per cell index
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const v1 = Math.exp(-(((c - 7) ** 2) / 24 + ((r - 6) ** 2) / 18));
+      const v2 = 0.6 * Math.exp(-(((c - 17) ** 2) / 28 + ((r - 12) ** 2) / 22));
+      let v = clamp(0.12 + v1 * 0.85 + v2 * 0.7 + (Math.random() - 0.5) * 0.08, 0, 1);
+      // assign cluster by value bands
+      let cluster = 'D';
+      if (v > 0.72) cluster = 'A';
+      else if (v > 0.48) cluster = 'B';
+      else if (v > 0.28) cluster = 'C';
+      clusterOfCell.push(cluster);
+      let col = stops[stops.length - 1][1];
+      for (let i = 0; i < stops.length - 1; i++) {
+        if (v >= stops[i][0] && v <= stops[i + 1][0]) {
+          const t = (v - stops[i][0]) / (stops[i + 1][0] - stops[i][0]);
+          const a = stops[i][1], b = stops[i + 1][1];
+          col = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+          break;
+        }
+      }
+      html += `<div style="background:oklch(${col[0].toFixed(3)} ${col[1].toFixed(3)} ${col[2].toFixed(3)}); opacity: 0; transition: opacity 0.35s ease, filter 0.35s ease;"></div>`;
+    }
+  }
+  grid.innerHTML = html;
+  // Per-cell normalized order along a diagonal sweep (0..1)
+  const cells = grid.querySelectorAll('div');
+  const orders = [];
+  const maxOrder = (rows - 1) + (cols - 1);
+  cells.forEach((c, i) => {
+    const r = Math.floor(i / cols), co = i % cols;
+    orders.push((r + co) / maxOrder);
+    c.style.transition = 'filter 0.35s ease, opacity 0.35s ease';
+  });
+
+  let activeCluster = 'all';
+  let scrollT = 0; // last computed scroll local-progress
+
+  // cluster outline overlay (SVG above the grid)
+  const overlay = document.getElementById('heatmap-overlay');
+  const clusterColors = {
+    A: 'oklch(0.85 0.16 95)',
+    B: 'oklch(0.75 0.18 25)',
+    C: 'oklch(0.70 0.15 290)',
+    D: 'oklch(0.62 0.06 260)',
+  };
+  function clusterAt(r, c) {
+    if (r < 0 || r >= rows || c < 0 || c >= cols) return null;
+    return clusterOfCell[r * cols + c];
+  }
+  function buildClusterPaths() {
+    // For each cluster, accumulate boundary segments (the side of a cell where the neighbor differs)
+    const paths = { A: '', B: '', C: '', D: '' };
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cl = clusterAt(r, c);
+        if (!cl) continue;
+        // top
+        if (clusterAt(r - 1, c) !== cl) paths[cl] += `M${c} ${r} L${c + 1} ${r} `;
+        // bottom
+        if (clusterAt(r + 1, c) !== cl) paths[cl] += `M${c} ${r + 1} L${c + 1} ${r + 1} `;
+        // left
+        if (clusterAt(r, c - 1) !== cl) paths[cl] += `M${c} ${r} L${c} ${r + 1} `;
+        // right
+        if (clusterAt(r, c + 1) !== cl) paths[cl] += `M${c + 1} ${r} L${c + 1} ${r + 1} `;
+      }
+    }
+    return paths;
+  }
+  const clusterPaths = buildClusterPaths();
+  let overlayDrawn = false;
+  function drawClusterOverlay() {
+    // only show overlay when scroll has revealed enough cells
+    const showAtAll = scrollT > 0.55;
+    if (!showAtAll) {
+      overlay.innerHTML = '';
+      overlayDrawn = false;
+      return;
+    }
+    if (!overlayDrawn) {
+      let html = '';
+      for (const k of ['A', 'B', 'C', 'D']) {
+        html += `<path d="${clusterPaths[k]}" stroke="${clusterColors[k]}" data-cluster-path="${k}"/>`;
+      }
+      overlay.innerHTML = html;
+      overlayDrawn = true;
+    }
+    // adjust per-cluster path opacity & stroke width based on filter
+    overlay.querySelectorAll('[data-cluster-path]').forEach(p => {
+      const k = p.dataset.clusterPath;
+      const isActive = activeCluster === 'all' || activeCluster === k;
+      p.style.opacity = isActive ? '0.85' : '0';
+      p.style.strokeWidth = activeCluster === k ? '0.18' : '0.08';
+    });
+  }
+
+  // Reveal completes by the time section center reaches viewport center.
+  // No scaling — scaling cells <1 reveals grid gaps as white lines.
+  const SWEEP_WINDOW = 0.18;
+  function paint() {
+    cells.forEach((c, i) => {
+      const start = orders[i] * (1 - SWEEP_WINDOW);
+      const scrollOpacity = clamp((scrollT - start) / SWEEP_WINDOW, 0, 1);
+      const matches = activeCluster === 'all' || clusterOfCell[i] === activeCluster;
+      const finalOpacity = scrollOpacity * (matches ? 1 : 0.18);
+      c.style.opacity = finalOpacity.toFixed(3);
+      c.style.transform = 'none';
+      c.style.filter = matches ? 'none' : 'grayscale(0.85) brightness(0.85)';
+    });
+    drawClusterOverlay();
+  }
+  function updateHeatmap() {
+    const section = grid.closest('.feature-illus') || grid.parentElement;
+    const rect = section.getBoundingClientRect();
+    const vh = window.innerHeight;
+    // Faster timing: 0 when section top hits 90% of vh, 1 when section bottom hits 60% of vh.
+    // → reveal mostly complete by the time the section is centered in the viewport.
+    // Complete the reveal earlier: finish when the section center has
+    // reached ~35% from the top of the viewport (a few cm above center),
+    // so the heatmap is fully painted while the section is still well
+    // inside the viewport.
+    const enter = vh * 0.9;
+    const exit = rect.height * 0.5 - vh * 0.15;
+    scrollT = clamp((enter - rect.top) / (enter - exit), 0, 1);
+    paint();
+  }
+  window.addEventListener('scroll', updateHeatmap, { passive: true });
+  window.addEventListener('resize', updateHeatmap);
+  updateHeatmap();
+
+  // cluster filter chips
+  document.querySelectorAll('#heatmap-clusters .hm-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#heatmap-clusters .hm-chip').forEach(x => x.classList.remove('active'));
+      chip.classList.add('active');
+      activeCluster = chip.dataset.cluster;
+      paint();
+    });
+  });
+})();
+
+/* =====================================================================
+   AI CHAT REVEAL
+   ===================================================================== */
+(function () {
+  const wrap = document.getElementById('chat-wrap');
+  if (!wrap) return;
+  const chatIO = new IntersectionObserver((entries) => {
+    entries.forEach((e) => {
+      if (e.isIntersecting) {
+        wrap.querySelectorAll('.chat-msg').forEach((m) => {
+          const d = parseInt(m.dataset.d || '0', 10);
+          setTimeout(() => m.classList.add('in'), d);
+        });
+        chatIO.unobserve(e.target);
+      }
+    });
+  }, { threshold: 0.3 });
+  chatIO.observe(wrap);
+})();
+
+/* =====================================================================
+   REPRO PIPELINE REVEAL
+   ===================================================================== */
+(function () {
+  const wrap = document.getElementById('repro-wrap');
+  if (!wrap) return;
+  const reproIO = new IntersectionObserver((entries) => {
+    entries.forEach((e) => {
+      if (e.isIntersecting) {
+        wrap.querySelectorAll('.repro-step').forEach((m) => {
+          const d = parseInt(m.dataset.d || '0', 10);
+          setTimeout(() => m.classList.add('in'), d);
+        });
+        reproIO.unobserve(e.target);
+      }
+    });
+  }, { threshold: 0.3 });
+  reproIO.observe(wrap);
+})();
+</script>
+</body>
+</html>

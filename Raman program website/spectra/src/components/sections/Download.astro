@@ -1,0 +1,126 @@
+---
+import type { Locale } from '~/i18n';
+import { t } from '~/i18n';
+
+interface Props { locale: Locale; }
+const { locale } = Astro.props;
+const m = t(locale);
+
+const OWNER = import.meta.env.GITHUB_OWNER ?? 'zano97';
+const REPO = import.meta.env.GITHUB_REPO ?? 'Raman_program';
+const TOKEN = import.meta.env.GITHUB_TOKEN;
+const releasesUrl = `https://github.com/${OWNER}/${REPO}/releases`;
+let latestUrl = `${releasesUrl}/latest`;
+
+// Match assets by EXTENSION, not by fixed names (names change every version).
+const PATTERNS: Record<'mac' | 'windows' | 'linux', RegExp> = {
+  mac: /\.dmg$/i,
+  windows: /\.(msi|exe|nsis\.zip)$/i,
+  linux: /\.(AppImage|deb)$/i,
+};
+const links: Record<'mac' | 'windows' | 'linux', string | null> = { mac: null, windows: null, linux: null };
+
+// BUILD-TIME ONLY: this fetch runs in Node during `pnpm build`, so the
+// resolved URLs are baked into static HTML. The browser never fetches GitHub —
+// CSP stays `connect-src 'self'` and the site stays cookieless. Robust to the
+// "no release yet" case: on 404/empty the buttons fall back to /releases/latest.
+try {
+  const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'nitida-site-build',
+      ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
+    },
+  });
+  if (res.ok) {
+    const rel: any = await res.json();
+    if (rel?.html_url) latestUrl = rel.html_url;
+    for (const a of rel?.assets ?? []) {
+      (Object.keys(PATTERNS) as Array<keyof typeof PATTERNS>).forEach((os) => {
+        if (!links[os] && PATTERNS[os].test(a.name)) links[os] = a.browser_download_url;
+      });
+    }
+  } else if (res.status === 404) {
+    console.warn(`[download] no release yet for ${OWNER}/${REPO} — buttons point to /releases.`);
+  } else {
+    console.warn(`[download] GitHub API ${res.status} for ${OWNER}/${REPO} — buttons point to /releases.`);
+  }
+} catch (err) {
+  console.warn('[download] release lookup failed — buttons point to /releases:', err);
+}
+
+const buttons = [
+  { os: 'mac', label: m.download.mac, href: links.mac },
+  { os: 'windows', label: m.download.windows, href: links.windows },
+  { os: 'linux', label: m.download.linux, href: links.linux },
+];
+const anyRelease = buttons.some((b) => b.href);
+---
+
+<section class="download" data-section="download" id="download">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 38ch;">
+      <div class="eyebrow">{m.download.eyebrow}</div>
+      <h2 class="section-title" set:html={m.download.titleHtml} />
+      <p class="section-lead">{m.download.lead}</p>
+    </div>
+
+    <div class="dl-grid reveal-stagger">
+      {buttons.map((b) => (
+        <a
+          class:list={["dl-btn", { soon: !b.href }]}
+          href={b.href ?? latestUrl}
+          rel="noopener"
+        >
+          <span class="dl-os">{b.label}</span>
+          <span class="dl-cta">{b.href ? "↓" : m.download.soon}</span>
+        </a>
+      ))}
+    </div>
+
+    {!anyRelease && (
+      <p class="dl-note">
+        {m.download.soonNote} <a href={releasesUrl}>{`${OWNER}/${REPO}`}</a>
+      </p>
+    )}
+  </div>
+</section>
+
+<style>
+  .download { padding: 96px 40px; }
+  .download .container { max-width: 1320px; margin: 0 auto; }
+  .dl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 48px; }
+  .dl-btn {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 22px 26px; border-radius: 14px;
+    border: 1px solid color-mix(in oklch, var(--ink) 16%, transparent);
+    background: color-mix(in oklch, var(--bg-elev) 55%, transparent);
+    backdrop-filter: blur(10px);
+    transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.25s ease;
+  }
+  .dl-btn:hover { transform: translateY(-4px); border-color: var(--accent); }
+  .dl-os { font-family: var(--font-mono); font-size: 13px; letter-spacing: 0.08em; color: var(--ink); }
+  .dl-cta {
+    font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+    color: var(--bg); background: var(--accent);
+    width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 999px; flex: none;
+  }
+  /* "Coming soon" buttons stay neutral — coral is reserved for live actions. */
+  .dl-btn.soon { opacity: 0.85; }
+  .dl-btn.soon:hover { transform: none; border-color: color-mix(in oklch, var(--ink) 28%, transparent); }
+  .dl-btn.soon .dl-cta {
+    background: transparent; color: var(--ink-muted);
+    width: auto; height: auto; padding: 4px 10px;
+    border: 1px solid color-mix(in oklch, var(--ink) 22%, transparent);
+  }
+  .dl-note {
+    margin-top: 24px; font-family: var(--font-mono); font-size: 11.5px;
+    letter-spacing: 0.04em; color: var(--ink-muted);
+  }
+  .dl-note a { color: var(--accent-ink); }
+
+  @media (max-width: 980px) {
+    .dl-grid { grid-template-columns: 1fr; }
+  }
+</style>

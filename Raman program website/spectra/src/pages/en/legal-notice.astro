@@ -1,0 +1,77 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { t } from '~/i18n';
+const m = t('en');
+---
+
+<BaseLayout
+  locale="en"
+  pagePath="/legal-notice"
+  title={`Legal notice · ${m.meta.title}`}
+  description={m.legal.legalNotice.lead}
+>
+  <section class="legal-page">
+    <div class="container">
+      <div class="meta">{m.legal.legalNotice.meta}</div>
+      <h1>{m.legal.legalNotice.title}</h1>
+      <p>{m.legal.legalNotice.lead}</p>
+
+      <div class="notice">
+        Page being completed: company details will be filled in before the
+        official launch of the site.
+      </div>
+
+      <h2>Operator details</h2>
+      <p>
+        The information required by article 2250 of the Italian Civil Code
+        and article 7 of Italian Legislative Decree 70/2003 (E-Commerce
+        Decree) will be published here, including:
+      </p>
+      <ul>
+        <!--
+          TODO BEFORE GO-LIVE — replace placeholders with real values:
+
+          - Company name:    ____________________________
+          - Legal form:      S.r.l. / S.p.A. / Sole proprietor
+          - Registered office: ____________________________
+          - VAT number:      IT____________________________
+          - Tax code:        ____________________________
+          - REA number:      ____________________________ (if registered)
+          - Share capital:   € __________ paid (if applicable)
+          - Certified email: ____________________________
+          - Email:           michele.zanotti@orizon.one
+        -->
+        <li>Company name and legal form</li>
+        <li>Registered office</li>
+        <li>VAT number and tax code</li>
+        <li>Italian Companies Register number (REA)</li>
+        <li>Share capital (if applicable)</li>
+        <li>Certified email (PEC) and contact email</li>
+      </ul>
+
+      <h2>Trademarks and content</h2>
+      <p>
+        "Nitida" is a trademark in use. All site content (text, graphics,
+        source code, illustrations) belongs to the operator and is protected
+        by Italian and international copyright law (Italian Law 633/1941).
+        No part may be reproduced without prior written permission.
+      </p>
+
+      <h2>Liability</h2>
+      <p>
+        The information on this site is provided for informational and
+        commercial purposes. Performance figures shown in the
+        <em>Numbers</em> section of the home page are indicative figures
+        based on typical workflows. Nitida is a tool for scientific
+        research use and is not intended for clinical diagnostic use.
+      </p>
+
+      <h2>Jurisdiction</h2>
+      <p>
+        Any dispute relating to the use of this site is subject to the
+        jurisdiction of the courts at the operator's registered office,
+        unless mandatory provisions of law require otherwise.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

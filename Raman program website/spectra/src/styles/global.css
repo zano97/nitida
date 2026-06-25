@@ -1,0 +1,76 @@
+@import './fonts.css';
+@import './tokens.css';
+@import './base.css';
+@import './animations.css';
+@import './aurora.css';
+
+/* Pricing dark-tone overrides — applied via [data-tone="deep"] */
+section[data-tone="deep"] { color: oklch(0.92 0.01 85); }
+section[data-tone="deep"] .eyebrow { color: oklch(0.65 0.02 85); border-color: oklch(0.78 0.02 85); }
+section[data-tone="deep"] .section-title { color: #fff; }
+section[data-tone="deep"] .section-lead { color: oklch(0.78 0.02 85); }
+section[data-tone="deep"] .pricing-card { border-color: oklch(0.30 0.02 260); background: color-mix(in oklch, oklch(0.18 0.015 260) 80%, transparent); }
+section[data-tone="deep"] .pricing-card.featured { background: linear-gradient(180deg, color-mix(in oklch, var(--accent) 16%, oklch(0.18 0.015 260)) 0%, oklch(0.18 0.015 260) 60%); }
+section[data-tone="deep"] .pricing-card h4 { color: #fff; }
+section[data-tone="deep"] .pricing-card .price .num { color: #fff; }
+section[data-tone="deep"] .pricing-card p { color: oklch(0.80 0.02 85); }
+section[data-tone="deep"] .pricing-card ul li { color: oklch(0.86 0.015 85); }
+section[data-tone="deep"] .pricing-card.outline .cta { color: #fff; border-color: oklch(0.45 0.02 260); }
+section[data-tone="deep"] .pricing-card.outline .cta:hover { border-color: #fff; }
+section[data-tone="deep"] .pricing-vat { color: oklch(0.65 0.02 85); }
+
+/* Asterisk for marketing-claim disclaimers */
+.disclaimer-note {
+  margin-top: 28px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--ink-dim);
+  text-transform: uppercase;
+}
+
+.pricing-vat {
+  margin-top: 18px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+/* Legal pages typography — borrows section base */
+.legal-page {
+  padding-top: 160px;
+  padding-bottom: 120px;
+}
+.legal-page .container { max-width: 760px; }
+.legal-page h1 {
+  font-family: var(--font-serif); font-weight: 400;
+  font-size: clamp(36px, 5vw, 64px); line-height: 1.05; letter-spacing: -0.025em;
+  margin-bottom: 24px;
+}
+.legal-page h2 {
+  font-family: var(--font-serif); font-weight: 400; font-size: 26px;
+  letter-spacing: -0.015em; margin-top: 44px; margin-bottom: 14px;
+}
+.legal-page p, .legal-page li {
+  font-size: 16px; color: var(--ink-2); line-height: 1.65; font-weight: 300;
+  margin-bottom: 14px;
+}
+.legal-page ul { padding-left: 22px; margin-bottom: 14px; }
+.legal-page a { color: var(--accent-ink); border-bottom: 1px solid color-mix(in oklch, var(--accent-ink) 30%, transparent); }
+.legal-page a:hover { border-bottom-color: var(--accent-ink); }
+.legal-page .meta {
+  font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.18em;
+  text-transform: uppercase; color: var(--ink-muted); margin-bottom: 36px;
+}
+.legal-page .notice {
+  border: 1px dashed var(--accent);
+  padding: 16px 18px;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--accent-ink);
+  margin: 28px 0;
+  letter-spacing: 0.04em;
+}

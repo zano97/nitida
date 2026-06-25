@@ -1,0 +1,102 @@
+---
+import type { Locale } from '~/i18n';
+import { t, localePath } from '~/i18n';
+
+interface Props { locale: Locale; }
+const { locale } = Astro.props;
+const m = t(locale);
+const home = localePath(locale);
+const tiers = [m.pricing.t1, m.pricing.t2, m.pricing.t3];
+
+// Subscribe via Polar (Merchant of Record). Top-level navigation — no fetch,
+// so the CSP (connect-src 'self', cookieless) is untouched. Optional coupon
+// passes through as ?discount_code=XYZ.
+const CHECKOUT = import.meta.env.PUBLIC_POLAR_CHECKOUT_LINK as string | undefined;
+const DISCOUNT = import.meta.env.PUBLIC_POLAR_DISCOUNT_CODE as string | undefined;
+const checkoutUrl = CHECKOUT
+  ? DISCOUNT
+    ? `${CHECKOUT}${CHECKOUT.includes('?') ? '&' : '?'}discount_code=${encodeURIComponent(DISCOUNT)}`
+    : CHECKOUT
+  : null;
+// Paid tiers (pilot, partner) → Polar checkout; vendor-integration → contact.
+const ctaHref = (i: number) => (i < 2 && checkoutUrl ? checkoutUrl : home + '#cta');
+const ctaExternal = (i: number) => i < 2 && Boolean(checkoutUrl);
+---
+
+<section class="pricing" data-section="pricing" data-tone="deep" id="pricing">
+  <div class="container">
+    <div class="reveal-up" style="max-width: 32ch;">
+      <div class="eyebrow">{m.pricing.eyebrow}</div>
+      <h2 class="section-title" set:html={m.pricing.titleHtml} />
+      <p class="section-lead">{m.pricing.lead}</p>
+    </div>
+    <div class="pricing-grid reveal-stagger">
+      {tiers.map((tier, i) => {
+        const klass = i === 1 ? 'pricing-card featured' : 'pricing-card outline';
+        return (
+          <div class={klass}>
+            {i === 1 && <div class="badge">{m.pricing.featured}</div>}
+            <div class="tname">{tier.tag}</div>
+            <h4>{tier.h}</h4>
+            <div class="price">
+              <span class="num">{tier.price}</span>
+              {tier.per && <span class="per">{tier.per}</span>}
+            </div>
+            <p>{tier.p}</p>
+            <ul>
+              {tier.features.map((feat) => <li>{feat}</li>)}
+            </ul>
+            <a href={ctaHref(i)} class="cta" {...(ctaExternal(i) ? { rel: 'noopener' } : {})}>{tier.cta}</a>
+          </div>
+        );
+      })}
+    </div>
+    <p class="pricing-vat">{m.pricing.vat}</p>
+  </div>
+</section>
+
+<style>
+  .pricing-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 64px; }
+  .pricing-card {
+    position: relative; padding: 38px 32px;
+    border: 1px solid color-mix(in oklch, currentColor 22%, transparent);
+    border-radius: 16px;
+    background: color-mix(in oklch, var(--bg-elev) 50%, transparent);
+    backdrop-filter: blur(10px);
+    display: flex; flex-direction: column; gap: 22px;
+    transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .pricing-card:hover { transform: translateY(-6px); border-color: color-mix(in oklch, currentColor 50%, transparent); }
+  .pricing-card.featured {
+    border-color: var(--accent);
+    background: linear-gradient(180deg, color-mix(in oklch, var(--accent) 14%, transparent) 0%, color-mix(in oklch, var(--bg-elev) 50%, transparent) 60%);
+  }
+  .pricing-card .badge {
+    position: absolute; top: -12px; right: 24px;
+    font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--bg);
+    background: var(--accent); padding: 5px 10px; border-radius: 99px;
+  }
+  .pricing-card .tname { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.24em; text-transform: uppercase; color: var(--accent-ink); }
+  .pricing-card h4 { font-family: var(--font-serif); font-weight: 400; font-size: 30px; line-height: 1.1; letter-spacing: -0.02em; }
+  .pricing-card .price { display: flex; align-items: baseline; gap: 8px; }
+  .pricing-card .price .num { font-family: var(--font-serif); font-size: 52px; font-weight: 300; letter-spacing: -0.03em; }
+  .pricing-card .price .per { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-muted); letter-spacing: 0.1em; }
+  .pricing-card p { font-size: 14.5px; color: var(--ink-muted); line-height: 1.5; }
+  .pricing-card ul { list-style: none; display: grid; gap: 9px; margin-top: 4px; padding: 0; }
+  .pricing-card ul li { font-size: 13.5px; color: var(--ink-2); padding-left: 22px; position: relative; }
+  .pricing-card ul li::before { content: ""; position: absolute; left: 0; top: 8px; width: 12px; height: 1px; background: var(--accent); }
+  .pricing-card .cta {
+    margin-top: auto; font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.16em;
+    text-transform: uppercase; padding: 14px 22px; border-radius: 99px;
+    background: var(--accent); color: var(--bg);
+    text-align: center; transition: all 0.2s ease;
+  }
+  .pricing-card .cta:hover { background: var(--accent-ink); transform: translateY(-2px); }
+  .pricing-card.outline .cta { background: transparent; color: var(--ink); border: 1px solid color-mix(in oklch, currentColor 30%, transparent); }
+  .pricing-card.outline .cta:hover { border-color: var(--ink); }
+
+  @media (max-width: 980px) {
+    .pricing-grid { grid-template-columns: 1fr; }
+  }
+</style>

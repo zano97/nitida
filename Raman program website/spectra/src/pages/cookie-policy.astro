@@ -1,0 +1,63 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { t } from '~/i18n';
+const m = t('it');
+---
+
+<BaseLayout
+  locale="it"
+  pagePath="/cookie-policy"
+  title={`Cookie · ${m.meta.title}`}
+  description={m.legal.cookie.lead}
+>
+  <section class="legal-page">
+    <div class="container">
+      <div class="meta">{m.legal.cookie.meta}</div>
+      <h1>{m.legal.cookie.title}</h1>
+      <p>{m.legal.cookie.lead}</p>
+
+      <h2>Cosa sono i cookie</h2>
+      <p>
+        I cookie sono piccoli file di testo che i siti web possono salvare sul
+        dispositivo dell'utente per memorizzare informazioni tra una visita e
+        l'altra. Possono essere "tecnici" (necessari al funzionamento del
+        sito), "analitici" (per misurare il traffico) o "di profilazione"
+        (per personalizzare la pubblicità).
+      </p>
+
+      <h2>Quali cookie utilizza Nitida</h2>
+      <p><strong>Nessuno.</strong></p>
+      <p>
+        Questo sito è completamente statico. Non utilizziamo:
+      </p>
+      <ul>
+        <li>cookie tecnici di sessione (non c'è un'area login);</li>
+        <li>cookie analitici (Google Analytics, Plausible, Matomo, ecc.);</li>
+        <li>cookie di profilazione o pubblicitari;</li>
+        <li>cookie di terze parti (social media, video embed, ecc.);</li>
+        <li>tecnologie equivalenti come <em>localStorage</em> o <em>fingerprinting</em>.</li>
+      </ul>
+      <p>
+        Per questo motivo non viene mostrato alcun banner di consenso ai
+        cookie: non ci sono cookie da accettare. Questa scelta è coerente con
+        il
+        <a href="https://www.garanteprivacy.it/web/guest/home/docweb/-/docweb-display/docweb/9677876" rel="noopener">Provvedimento del Garante del 10 giugno 2021</a>
+        in materia di cookie e altri strumenti di tracciamento.
+      </p>
+
+      <h2>Risorse di terze parti</h2>
+      <p>
+        I caratteri tipografici (IBM Plex, distribuiti con licenza Apache 2.0)
+        sono ospitati direttamente sui nostri server: nessuna richiesta viene
+        inviata a Google Fonts o ad altri CDN durante la navigazione.
+      </p>
+
+      <h2>Modifiche</h2>
+      <p>
+        Se in futuro decidessimo di introdurre cookie analitici o altre
+        tecnologie di tracciamento, questa pagina verrà aggiornata e verrà
+        attivato un sistema di consenso conforme alla normativa.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

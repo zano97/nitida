@@ -1,0 +1,27 @@
+---
+import type { Locale } from '~/i18n';
+import Hero from '~/components/sections/Hero.astro';
+import Marquee from '~/components/sections/Marquee.astro';
+import Problem from '~/components/sections/Problem.astro';
+import Features from '~/components/sections/Features.astro';
+import Numbers from '~/components/sections/Numbers.astro';
+import Compare from '~/components/sections/Compare.astro';
+import Pricing from '~/components/sections/Pricing.astro';
+import Download from '~/components/sections/Download.astro';
+import Faq from '~/components/sections/Faq.astro';
+import Cta from '~/components/sections/Cta.astro';
+
+interface Props { locale: Locale; }
+const { locale } = Astro.props;
+---
+
+<Hero locale={locale} />
+<Marquee locale={locale} />
+<Problem locale={locale} />
+<Features locale={locale} />
+<Numbers locale={locale} />
+<Compare locale={locale} />
+<Pricing locale={locale} />
+<Download locale={locale} />
+<Faq locale={locale} />
+<Cta locale={locale} />

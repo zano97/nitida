@@ -1,0 +1,78 @@
+---
+import BaseLayout from '~/layouts/BaseLayout.astro';
+import { t } from '~/i18n';
+const m = t('it');
+---
+
+<BaseLayout
+  locale="it"
+  pagePath="/note-legali"
+  title={`Note legali · ${m.meta.title}`}
+  description={m.legal.legalNotice.lead}
+>
+  <section class="legal-page">
+    <div class="container">
+      <div class="meta">{m.legal.legalNotice.meta}</div>
+      <h1>{m.legal.legalNotice.title}</h1>
+      <p>{m.legal.legalNotice.lead}</p>
+
+      <div class="notice">
+        Pagina in completamento: i dati societari verranno inseriti prima della
+        pubblicazione ufficiale del sito.
+      </div>
+
+      <h2>Identificativi del titolare</h2>
+      <p>
+        Le informazioni richieste dall'art. 2250 del Codice Civile e
+        dall'art. 7 del D.Lgs. 70/2003 (Decreto e-commerce) saranno
+        pubblicate qui. Tra queste:
+      </p>
+      <ul>
+        <!--
+          TODO PRIMA DEL GO-LIVE — sostituire i placeholder con i dati reali:
+
+          - Ragione sociale: ____________________________
+          - Forma giuridica:  S.r.l. / S.p.A. / Ditta individuale
+          - Sede legale:      ____________________________
+          - P.IVA:            IT____________________________
+          - Codice fiscale:   ____________________________
+          - REA:              ____________________________ (se iscritti)
+          - Capitale sociale: € __________ i.v. (se applicabile)
+          - PEC:              ____________________________
+          - Email:            michele.zanotti@orizon.one
+        -->
+        <li>Ragione sociale e forma giuridica</li>
+        <li>Sede legale</li>
+        <li>Partita IVA e Codice Fiscale</li>
+        <li>Numero di iscrizione al Registro delle Imprese (REA)</li>
+        <li>Capitale sociale (se applicabile)</li>
+        <li>PEC e contatto email</li>
+      </ul>
+
+      <h2>Marchi e contenuti</h2>
+      <p>
+        "Nitida" è un marchio in uso. Tutti i contenuti del sito (testi,
+        grafica, codice sorgente, illustrazioni) sono di proprietà del
+        titolare e tutelati dalla normativa italiana e internazionale sul
+        diritto d'autore (L. 633/1941). Nessuna parte può essere riprodotta
+        senza autorizzazione scritta.
+      </p>
+
+      <h2>Responsabilità sui contenuti</h2>
+      <p>
+        Le informazioni riportate sul sito hanno finalità informative e
+        commerciali. I numeri di prestazione indicati nella sezione
+        <em>Numeri</em> della home page sono dati indicativi su workflow
+        tipici. Nitida è uno strumento per uso di ricerca scientifica e non
+        è destinato a uso diagnostico clinico.
+      </p>
+
+      <h2>Foro competente</h2>
+      <p>
+        Per ogni controversia relativa all'uso del sito è competente il foro
+        della sede legale del titolare, salvo diverse disposizioni di legge
+        inderogabili.
+      </p>
+    </div>
+  </section>
+</BaseLayout>

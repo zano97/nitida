@@ -1,0 +1,48 @@
+:root {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-serif: "IBM Plex Serif", ui-serif, Georgia, serif;
+
+  --bg: oklch(0.975 0.008 85);
+  --bg-elev: oklch(0.995 0.004 85);
+  --ink: #0A0A0B;
+  --ink-2: #1E1E22;
+  --ink-muted: #5A5A62;
+  --ink-dim: #9A9AA2;
+  --line: oklch(0.90 0.008 85);
+  --line-strong: oklch(0.82 0.012 85);
+  --accent: oklch(0.703 0.127 37);   /* canonical coral #E28165 (brand book v1.0) */
+  --accent-ink: oklch(0.486 0.130 38);
+
+  --viz-1: oklch(0.72 0.11 185);
+  --viz-2: oklch(0.68 0.14 255);
+  --viz-3: oklch(0.75 0.12 70);
+  --viz-4: oklch(0.65 0.14 15);
+  --viz-5: oklch(0.70 0.12 310);
+
+  --aur-x1: 12%; --aur-y1: 10%;
+  --aur-x2: 88%; --aur-y2: 22%;
+  --aur-x3: 65%; --aur-y3: 92%;
+  --aur-x4: 6%;  --aur-y4: 88%;
+  --aur-i1: 0.55; --aur-i2: 0.42; --aur-i3: 0.30; --aur-i4: 0.22;
+
+  --scroll-y: 0;
+  --scroll-progress: 0;
+}
+
+/* sRGB fallback for browsers without OKLCH (Safari < 15.4) */
+@supports not (color: oklch(0 0 0)) {
+  :root {
+    --bg: #f6f1e9;
+    --bg-elev: #fbf7f0;
+    --line: #e8e3da;
+    --line-strong: #d4cdbf;
+    --accent: #E28165;
+    --accent-ink: #9a3f1f;
+    --viz-1: #6db4a8;
+    --viz-2: #6e8fc4;
+    --viz-3: #c79a4a;
+    --viz-4: #c45a47;
+    --viz-5: #a98bc3;
+  }
+}
