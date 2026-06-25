@@ -4,6 +4,12 @@ import path from "node:path";
 
 export default defineConfig({
   plugins: [react()],
+  // Relative base so built assets load over Tauri's `tauri://` protocol
+  // (and still work when the web build is served from a sub-path).
+  base: "./",
+  // Tauri reads these at build time; keep Vite from clobbering its output.
+  clearScreen: false,
+  envPrefix: ["VITE_", "TAURI_ENV_"],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

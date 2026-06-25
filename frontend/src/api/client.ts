@@ -3,7 +3,15 @@ import type { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 const STORAGE_KEY = "nitida.sessionId";
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
+
+// Inside the Tauri desktop app the UI is served over `tauri://` and cannot use
+// Vite's dev proxy, so it talks to the bundled Python sidecar directly on
+// loopback. On the web it uses the configured base (dev: localhost:8000/api;
+// production web build: /api).
+const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const BASE_URL = IS_TAURI
+  ? "http://127.0.0.1:8000/api"
+  : (import.meta.env.VITE_API_BASE_URL ?? "/api");
 
 export function getStoredSessionId(): string | null {
   try {

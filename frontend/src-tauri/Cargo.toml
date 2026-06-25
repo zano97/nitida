@@ -1,0 +1,31 @@
+[package]
+name = "nitida"
+version = "2.0.0"
+description = "Nitida — Raman Analysis Suite"
+authors = ["Zanotti Lab · KU Leuven"]
+edition = "2021"
+rust-version = "1.77.2"
+
+# The library carries the app logic so it can be shared with mobile targets.
+[lib]
+name = "nitida_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+# Spawn + supervise the bundled Python backend as a sidecar process.
+tauri-plugin-shell = "2"
+# Persist the (non-secret) license cache: key + last server timestamp + last
+# successful online validation. Lives in the OS app-data dir.
+tauri-plugin-store = "2"
+# Focus the existing window instead of launching a second backend.
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# Enabled by `tauri build`; keeps `tauri dev` using the dev server.
+custom-protocol = ["tauri/custom-protocol"]
