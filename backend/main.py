@@ -19,7 +19,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from services.session import session_manager
-from licensing import manager as license_manager
 
 
 BUNDLED = os.environ.get("SPECTRA_BUNDLED") == "1"
@@ -31,7 +30,6 @@ from api.routes_visualization import router as visualization_router
 from api.routes_settings import router as settings_router
 from api.routes_ai import router as ai_router
 from api.routes_mva import router as mva_router
-from api.routes_license import router as license_router
 
 # Check optional dependencies
 try:
@@ -84,35 +82,9 @@ app.add_middleware(
 )
 
 
-# License gate — runs BEFORE the session middleware so an unlicensed app
-# can't even spin up sessions. Whitelists health checks and the license
-# endpoints themselves (otherwise the user can't activate).
-_LICENSE_BYPASS_PATHS = {"/api/health"}
-_LICENSE_BYPASS_PREFIXES = ("/api/license/",)
-
-
-@app.middleware("http")
-async def license_middleware(request: Request, call_next):
-    path = request.url.path
-    if (
-        request.method == "OPTIONS"
-        or not path.startswith("/api/")
-        or path in _LICENSE_BYPASS_PATHS
-        or any(path.startswith(p) for p in _LICENSE_BYPASS_PREFIXES)
-    ):
-        return await call_next(request)
-
-    status = license_manager.get_status()
-    if status.state != "VALID":
-        return JSONResponse(
-            status_code=403,
-            content={
-                "error": "LICENSE_INVALID",
-                "state": status.state,
-                "detail": status.message,
-            },
-        )
-    return await call_next(request)
+# Licensing is handled client-side by the desktop app via Polar (Merchant of
+# Record) — see frontend/src/api/license.ts. The local backend (sidecar) trusts
+# its host app, so there is no server-side license gate here.
 
 
 # Session middleware
@@ -148,7 +120,6 @@ app.include_router(visualization_router, prefix="/api/viz", tags=["Visualization
 app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
 app.include_router(ai_router, prefix="/api/ai", tags=["AI"])
 app.include_router(mva_router, prefix="/api/mva", tags=["Multivariate"])
-app.include_router(license_router, prefix="/api/license", tags=["License"])
 
 
 @app.get("/api/status")

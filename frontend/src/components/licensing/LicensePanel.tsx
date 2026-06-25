@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Copy, LogOut, RefreshCw } from "lucide-react";
+import { ExternalLink, LogOut, RefreshCw } from "lucide-react";
 import { Panel } from "@/components/ui/Panel";
 import { Button } from "@/components/ui/button";
 import {
-  deactivateLicense,
+  clearLicense,
+  customerPortalUrl,
   getLicenseStatus,
+  openCustomerPortal,
   type LicenseState,
   type LicenseStatus,
 } from "@/api/license";
@@ -15,23 +17,20 @@ type StateVariant = "ok" | "warn" | "err" | "muted";
 
 const STATE_PRESENTATION: Record<LicenseState, { label: string; variant: StateVariant }> = {
   VALID: { label: "Active", variant: "ok" },
-  NOT_YET_VALID: { label: "Pending", variant: "warn" },
-  EXPIRED: { label: "Expired", variant: "err" },
+  GRACE: { label: "Offline", variant: "warn" },
   UNLICENSED: { label: "Unlicensed", variant: "err" },
-  WRONG_MACHINE: { label: "Wrong machine", variant: "err" },
-  INVALID_SIGNATURE: { label: "Invalid", variant: "err" },
-  WRONG_PRODUCT: { label: "Wrong product", variant: "err" },
-  MALFORMED: { label: "Malformed", variant: "err" },
+  EXPIRED: { label: "Expired", variant: "err" },
+  REVOKED: { label: "Revoked", variant: "err" },
+  NEEDS_RECONNECT: { label: "Reconnect", variant: "warn" },
+  DEVICE_LIMIT: { label: "Device limit", variant: "err" },
+  INVALID: { label: "Invalid", variant: "err" },
+  MISCONFIGURED: { label: "Setup", variant: "err" },
 };
-
-function daysBetween(fromISO: string, toISO: string): number {
-  const ms = new Date(toISO).getTime() - new Date(fromISO).getTime();
-  return Math.ceil(ms / 86_400_000);
-}
 
 export function LicensePanel() {
   const [confirming, setConfirming] = useState(false);
   const [working, setWorking] = useState(false);
+  const portal = customerPortalUrl();
 
   const { data, refetch, isFetching } = useQuery<LicenseStatus>({
     queryKey: ["license", "status"],
@@ -41,75 +40,31 @@ export function LicensePanel() {
 
   if (!data) {
     return (
-      <Panel title="License" sub="Activation">
-        <div className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-          Loading…
+      <Panel title="License" sub="Polar">
+        <div className="mono" style={{ fontSize: "var(--fs-sm)", color: "var(--ink-muted)" }}>
+          loading…
         </div>
       </Panel>
     );
   }
 
   const presentation = STATE_PRESENTATION[data.state] ?? STATE_PRESENTATION.UNLICENSED;
-  const fingerprint = data.fingerprint.replace(/^sha256:/, "");
-  const today = new Date().toISOString().slice(0, 10);
-  const daysLeft = data.expires_at ? daysBetween(today, data.expires_at) : null;
-
   const rows: Array<[string, React.ReactNode]> = [
-    ["Customer", data.customer_name ?? "—"],
-    ["Email", data.customer_email ?? "—"],
-    [
-      "Valid until",
-      data.expires_at ? (
-        <>
-          {data.expires_at}
-          {daysLeft !== null && (
-            <span style={{ color: "var(--ink-muted)", marginLeft: 6 }}>
-              · {daysLeft} days left
-            </span>
-          )}
-        </>
-      ) : (
-        "—"
-      ),
-    ],
-    [
-      "License ID",
-      data.license_id ? <span className="mono">{data.license_id.slice(0, 8)}…</span> : "—",
-    ],
-    [
-      "Machine ID",
-      <span className="mono">{fingerprint.slice(0, 16)}…{fingerprint.slice(-4)}</span>,
-    ],
+    ["Key", data.keyDisplay ? <span className="mono">{data.keyDisplay}</span> : "—"],
+    ["Customer", data.customerName ?? "—"],
+    ["Email", data.customerEmail ?? "—"],
+    ["Valid until", data.expiresAt ?? "—"],
+    ["Status", <span className="mono">{data.message}</span>],
   ];
 
-  async function copyDetails() {
-    if (!data) return;
-    const text = [
-      `Nitida license`,
-      `Customer: ${data.customer_name ?? "—"} <${data.customer_email ?? "—"}>`,
-      `License ID: ${data.license_id ?? "—"}`,
-      `State: ${data.state}`,
-      `Valid until: ${data.expires_at ?? "—"}`,
-      `Machine ID: ${data.fingerprint}`,
-    ].join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success("License details copied");
-    } catch {
-      toast.error("Could not copy to clipboard");
-    }
-  }
-
-  async function doDeactivate() {
+  async function doRemove() {
     try {
       setWorking(true);
-      await deactivateLicense();
+      await clearLicense();
       toast.success("License removed — reloading…");
-      setTimeout(() => window.location.reload(), 900);
-    } catch (err) {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data
-        ?.detail;
-      toast.error(detail ?? "Deactivation failed");
+      setTimeout(() => window.location.reload(), 800);
+    } catch {
+      toast.error("Could not remove the license");
       setWorking(false);
     }
   }
@@ -117,7 +72,7 @@ export function LicensePanel() {
   return (
     <Panel
       title="License"
-      sub="Activation"
+      sub="Polar"
       right={
         <>
           <span className={`chip ${presentation.variant}`}>{presentation.label}</span>
@@ -127,14 +82,14 @@ export function LicensePanel() {
             type="button"
             onClick={() => refetch()}
             disabled={isFetching}
-            title="Refresh status"
+            title="Re-validate now"
           >
             <RefreshCw size={12} />
           </Button>
         </>
       }
     >
-      <div className="mono" style={{ fontSize: 12 }}>
+      <div className="mono" style={{ fontSize: "var(--fs-sm)" }}>
         {rows.map(([k, v], i) => (
           <div
             key={k}
@@ -163,24 +118,23 @@ export function LicensePanel() {
           alignItems: "center",
         }}
       >
-        <Button size="sm" variant="outline" type="button" onClick={copyDetails}>
-          <Copy className="mr-1.5 h-3.5 w-3.5" /> Copy details
-        </Button>
+        {portal ? (
+          <Button size="sm" variant="outline" type="button" onClick={() => openCustomerPortal()}>
+            <ExternalLink className="mr-1.5 h-3.5 w-3.5" /> My license
+          </Button>
+        ) : (
+          <span />
+        )}
         {!confirming ? (
-          <Button
-            size="sm"
-            variant="destructive"
-            type="button"
-            onClick={() => setConfirming(true)}
-          >
-            <LogOut className="mr-1.5 h-3.5 w-3.5" /> Deactivate
+          <Button size="sm" variant="destructive" type="button" onClick={() => setConfirming(true)}>
+            <LogOut className="mr-1.5 h-3.5 w-3.5" /> Remove from device
           </Button>
         ) : (
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <span
               className="mono"
               style={{
-                fontSize: 11,
+                fontSize: "var(--fs-xs)",
                 color: "var(--ink-muted)",
                 letterSpacing: "0.08em",
                 textTransform: "uppercase",
@@ -197,14 +151,8 @@ export function LicensePanel() {
             >
               Cancel
             </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              type="button"
-              onClick={doDeactivate}
-              disabled={working}
-            >
-              {working ? "Removing…" : "Remove license"}
+            <Button size="sm" variant="destructive" type="button" onClick={doRemove} disabled={working}>
+              {working ? "Removing…" : "Remove key"}
             </Button>
           </div>
         )}
@@ -218,8 +166,8 @@ export function LicensePanel() {
           lineHeight: 1.6,
         }}
       >
-        Deactivating removes the license from this computer. Use it when moving Nitida to
-        another workstation, or to re-enter a different license key.
+        Licenses are issued and managed by Polar. Removing the key from this device frees a seat —
+        re-enter it here or on another machine. Manage billing and seats from the customer portal.
       </p>
     </Panel>
   );

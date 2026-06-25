@@ -1,80 +1,251 @@
-import { api } from "./client";
+// Polar-backed licensing (Merchant of Record). No license server of our own:
+// Polar issues, validates and revokes keys. The desktop app validates the
+// customer's key against Polar and gates access client-side.
+//
+// Anti-tamper (works offline, but can't be cheated forever):
+//   • Trust the server clock (HTTP `Date` header), never the local clock, for
+//     expiry and for the rollback guard.
+//   • Mandatory online re-validation every RECHECK_DAYS, with a limited offline
+//     GRACE window after that before the app locks.
+//   • If the local clock is behind the last server time we saw, treat it as
+//     tampered and force a reconnect.
+import { readRecord, writeRecord, clearRecord, openExternal } from "@/lib/licenseStore";
+
+const ORG_ID = import.meta.env.VITE_POLAR_ORGANIZATION_ID as string | undefined;
+const BENEFIT_ID = import.meta.env.VITE_POLAR_BENEFIT_ID as string | undefined;
+const PORTAL_URL = import.meta.env.VITE_POLAR_CUSTOMER_PORTAL_URL as string | undefined;
+const RECHECK_DAYS = Number(import.meta.env.VITE_LICENSE_RECHECK_DAYS ?? 7);
+const GRACE_DAYS = Number(import.meta.env.VITE_LICENSE_GRACE_DAYS ?? 3);
+
+const POLAR_BASE = "https://api.polar.sh/v1/customer-portal/license-keys";
+const DAY = 86_400_000;
+const CLOCK_SKEW = 5 * 60_000; // tolerate 5 min of honest clock skew
 
 export type LicenseState =
   | "VALID"
+  | "GRACE"
   | "UNLICENSED"
   | "EXPIRED"
-  | "NOT_YET_VALID"
-  | "WRONG_MACHINE"
-  | "INVALID_SIGNATURE"
-  | "WRONG_PRODUCT"
-  | "MALFORMED";
+  | "REVOKED"
+  | "NEEDS_RECONNECT"
+  | "DEVICE_LIMIT"
+  | "INVALID"
+  | "MISCONFIGURED";
 
 export interface LicenseStatus {
   state: LicenseState;
+  /** Honest one-line message, shown in mono per the brand voice. */
   message: string;
-  expires_at: string | null;
-  customer_name: string | null;
-  customer_email: string | null;
-  license_id: string | null;
-  fingerprint: string;
+  expiresAt: string | null;
+  customerName: string | null;
+  customerEmail: string | null;
+  /** Masked key for display, e.g. "••••-A1B2". */
+  keyDisplay: string | null;
+  offline: boolean;
 }
 
-export interface ActivationRequestInput {
-  name: string;
-  email: string;
-  organization?: string;
+interface LicenseRecord {
+  key: string;
+  activationId?: string;
+  status: string; // granted | revoked | disabled
+  expiresAt: string | null;
+  customerName: string | null;
+  customerEmail: string | null;
+  lastServerTime: number; // ms — last server time observed (rollback guard)
+  lastValidatedServerTime: number; // ms — server time at last successful validation
 }
 
-export interface ActivationRequestResult {
-  /** Absolute path where the backend saved the JSON file. */
-  path: string;
-  /** Filename only, e.g. "nitida_activation_request_20260424-143052.json". */
-  filename: string;
+const ALLOWED: ReadonlySet<LicenseState> = new Set(["VALID", "GRACE"]);
+/** Whether a given state grants access to the app. */
+export function isAllowed(state: LicenseState): boolean {
+  return ALLOWED.has(state);
 }
 
-export interface InstallLicenseResult {
-  success: boolean;
-  state: LicenseState;
-  message: string;
-  expires_at: string | null;
+const MESSAGES: Record<LicenseState, string> = {
+  VALID: "license valid",
+  GRACE: "offline — reconnect soon to keep your license active",
+  UNLICENSED: "no license key on this device",
+  EXPIRED: "license expired — renew from the customer portal",
+  REVOKED: "license revoked",
+  NEEDS_RECONNECT: "reconnect required — go online to re-validate",
+  DEVICE_LIMIT: "device limit reached for this license",
+  INVALID: "license key not recognized",
+  MISCONFIGURED: "licensing not configured (missing Polar organization id)",
+};
+
+function mask(key: string): string {
+  return `••••-${key.trim().slice(-4).toUpperCase()}`;
 }
 
-/** Polls current license status. Silent — the caller renders the UI. */
-export function getLicenseStatus(): Promise<LicenseStatus> {
-  return api.get<LicenseStatus>("/license/status", undefined, { silent: true });
+function serverNow(res: Response): number {
+  const d = res.headers.get("date");
+  const t = d ? Date.parse(d) : NaN;
+  return Number.isFinite(t) ? t : Date.now();
+}
+
+function bare(state: LicenseState, offline = false): LicenseStatus {
+  return {
+    state,
+    message: MESSAGES[state],
+    expiresAt: null,
+    customerName: null,
+    customerEmail: null,
+    keyDisplay: null,
+    offline,
+  };
+}
+
+function fromRecord(rec: LicenseRecord, state: LicenseState, offline: boolean): LicenseStatus {
+  return {
+    state,
+    message: MESSAGES[state],
+    expiresAt: rec.expiresAt,
+    customerName: rec.customerName,
+    customerEmail: rec.customerEmail,
+    keyDisplay: mask(rec.key),
+    offline,
+  };
+}
+
+interface PolarResult {
+  res: Response;
+  body: any;
+}
+
+async function polar(path: string, payload: Record<string, unknown>): Promise<PolarResult> {
+  const res = await fetch(`${POLAR_BASE}/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ organization_id: ORG_ID, ...payload }),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { res, body };
+}
+
+function deviceLabel(): string {
+  const p = typeof navigator !== "undefined" ? navigator.platform || "device" : "device";
+  return `Nitida · ${p}`;
+}
+
+/** Persist a fresh validation result and derive the resulting status. */
+async function persist(
+  key: string,
+  activationId: string | undefined,
+  body: any,
+  serverTime: number,
+): Promise<LicenseStatus> {
+  const status: string = body?.status ?? "granted";
+  const expiresAt: string | null = body?.expires_at ?? null;
+  const rec: LicenseRecord = {
+    key,
+    activationId,
+    status,
+    expiresAt,
+    customerName: body?.user?.public_name ?? body?.customer?.name ?? null,
+    customerEmail: body?.user?.email ?? body?.customer?.email ?? null,
+    lastServerTime: serverTime,
+    lastValidatedServerTime: serverTime,
+  };
+  await writeRecord(rec);
+
+  if (status === "revoked" || status === "disabled") return fromRecord(rec, "REVOKED", false);
+  if (expiresAt && serverTime > Date.parse(expiresAt)) return fromRecord(rec, "EXPIRED", false);
+  return fromRecord(rec, "VALID", false);
 }
 
 /**
- * Ask the backend to generate + save the activation-request JSON to the
- * user's Downloads folder. Returns the absolute path so the UI can show
- * it to the user (who then attaches it to their email to the vendor).
- *
- * We used to trigger a browser-style blob download client-side, but that
- * pattern silently fails inside pywebview/WebView2 on Windows (the
- * `<a download>` click after an async fetch is dropped for lack of a
- * "trusted user gesture"). Writing the file server-side is simpler,
- * works uniformly across all platforms, and gives the user a concrete
- * path to point at.
+ * Activate (if the benefit enforces a device limit) and validate a key the
+ * user just entered, then persist. Used by the ActivationScreen.
  */
-export function downloadActivationRequest(
-  input: ActivationRequestInput,
-): Promise<ActivationRequestResult> {
-  return api.post<ActivationRequestResult>("/license/activation-request", input, {
-    silent: true,
-  });
+export async function activateAndStore(rawKey: string): Promise<LicenseStatus> {
+  if (!ORG_ID) return bare("MISCONFIGURED");
+  const key = rawKey.trim();
+  if (!key) return bare("UNLICENSED");
+
+  let activationId: string | undefined;
+  try {
+    if (BENEFIT_ID) {
+      const { res, body } = await polar("activate", { key, label: deviceLabel() });
+      if (res.status === 403) return bare("DEVICE_LIMIT");
+      if (!res.ok) return bare("INVALID");
+      activationId = body?.id;
+    }
+    const { res, body } = await polar("validate", {
+      key,
+      ...(activationId ? { activation_id: activationId } : {}),
+    });
+    if (res.status === 404 || res.status === 400 || res.status === 403) return bare("INVALID");
+    if (!res.ok) return bare("INVALID");
+    return await persist(key, activationId, body, serverNow(res));
+  } catch {
+    // Activation needs connectivity.
+    return { ...bare("NEEDS_RECONNECT"), message: "couldn't reach Polar — check your connection" };
+  }
 }
 
-/** Open the OS file manager at the given path (selecting the file). */
-export function revealInFolder(path: string): Promise<{ ok: boolean }> {
-  return api.post<{ ok: boolean }>("/license/reveal", { path }, { silent: true });
+/**
+ * Evaluate the gate on launch / interval. Reads the cached record, performs a
+ * mandatory online recheck when due, and applies the offline grace + clock
+ * rollback rules.
+ */
+export async function getLicenseStatus(): Promise<LicenseStatus> {
+  if (!ORG_ID) return bare("MISCONFIGURED");
+  const rec = await readRecord<LicenseRecord>();
+  if (!rec?.key) return bare("UNLICENSED");
+
+  const localNow = Date.now();
+  const rollback = localNow + CLOCK_SKEW < rec.lastServerTime; // clock moved backwards
+  const recheckMs = RECHECK_DAYS * DAY;
+  const graceMs = GRACE_DAYS * DAY;
+  const elapsed = localNow - rec.lastValidatedServerTime;
+  const recheckDue = rollback || elapsed >= recheckMs;
+
+  if (recheckDue) {
+    try {
+      const { res, body } = await polar("validate", {
+        key: rec.key,
+        ...(rec.activationId ? { activation_id: rec.activationId } : {}),
+      });
+      if (res.status === 404 || res.status === 400 || res.status === 403) {
+        await clearRecord();
+        return bare("INVALID");
+      }
+      if (res.ok) return await persist(rec.key, rec.activationId, body, serverNow(res));
+      // 5xx etc. — fall through to offline handling.
+    } catch {
+      // network down — fall through to offline handling
+    }
+    // Offline while a recheck is due.
+    if (rollback) return fromRecord(rec, "NEEDS_RECONNECT", true);
+    if (elapsed < recheckMs + graceMs) return fromRecord(rec, "GRACE", true);
+    return fromRecord(rec, "NEEDS_RECONNECT", true);
+  }
+
+  // Within the recheck window — trust the cached verdict (offline-friendly),
+  // but never grant on a previously-failed verdict, and check expiry against
+  // the last trusted server time (never the local clock).
+  if (rec.status === "revoked" || rec.status === "disabled") return fromRecord(rec, "REVOKED", true);
+  if (rec.expiresAt && rec.lastServerTime > Date.parse(rec.expiresAt)) {
+    return fromRecord(rec, "EXPIRED", true);
+  }
+  return fromRecord(rec, "VALID", true);
 }
 
-export function installLicense(licenseText: string): Promise<InstallLicenseResult> {
-  return api.post<InstallLicenseResult>("/license/install", { license: licenseText }, { silent: true });
+/** Stored record for the Settings panel (null if none). */
+export async function getStoredLicense(): Promise<LicenseRecord | null> {
+  return readRecord<LicenseRecord>();
 }
 
-/** Wipe the installed license. Used by the Settings deactivate flow. */
-export function deactivateLicense(): Promise<{ deleted: boolean }> {
-  return api.del<{ deleted: boolean }>("/license/");
+/** Remove the license from this device (Settings → deactivate). */
+export async function clearLicense(): Promise<void> {
+  await clearRecord();
+}
+
+export function customerPortalUrl(): string | null {
+  return PORTAL_URL ?? null;
+}
+
+/** Open the Polar-hosted customer portal ("My license"). */
+export async function openCustomerPortal(): Promise<void> {
+  if (PORTAL_URL) await openExternal(PORTAL_URL);
 }
