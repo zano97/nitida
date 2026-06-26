@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- App Transport Security exception. The webview (tauri://localhost) talks to
+       the bundled Python sidecar over cleartext http://127.0.0.1:8000. macOS ATS
+       blocks cleartext loads in WKWebView, and (per Apple DTS) treats the bare IP
+       127.0.0.1 as NOT covered by NSAllowsLocalNetworking — so the request died
+       at the transport layer as a generic "Network Error" before CORS even ran
+       (curl worked because it isn't subject to ATS). These per-domain exceptions
+       whitelist the loopback sidecar so the webview can reach it. Tauri v2 merges
+       this file into the app's generated Info.plist at bundle time. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+    <key>NSExceptionDomains</key>
+    <dict>
+      <key>127.0.0.1</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+      <key>localhost</key>
+      <dict>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+        <key>NSIncludesSubdomains</key>
+        <true/>
+      </dict>
+    </dict>
+  </dict>
+</dict>
+</plist>
