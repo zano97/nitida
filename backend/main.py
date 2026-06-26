@@ -74,6 +74,13 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://127.0.0.1:5175",
         "http://127.0.0.1:3000",
+        # Tauri desktop webview origins (packaged app): macOS/Linux serve the UI
+        # from tauri://localhost, Windows from http(s)://tauri.localhost. Without
+        # these the sidecar rejects the app's requests as CORS failures, which
+        # surface in the UI as a generic "network error".
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
     ],
     allow_credentials=True,
     allow_methods=["*"],
