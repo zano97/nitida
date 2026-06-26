@@ -346,7 +346,11 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
     # ── 2. Individual peaks (filled from background level, NOT stacked) ──
     if body.show_components:
         global_baseline = float(popt[-1]) if len(popt) > num_peaks * 4 else 0.0
-        base_level = background_curve if has_bg else np.ones_like(raman_shift) * global_baseline
+        # Peaks must rise from the SAME floor the Total Fit sits on. The total is
+        # background_curve + multi_peak (which includes the global baseline popt[-1]),
+        # so the per-peak floor must include global_baseline too — otherwise, when
+        # that baseline is negative, a single peak visually exceeds the total fit.
+        base_level = (background_curve + global_baseline) if has_bg else np.ones_like(raman_shift) * global_baseline
 
         for i in range(num_peaks):
             a = float(popt[i * 4])
