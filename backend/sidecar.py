@@ -13,6 +13,18 @@ import os
 import sys
 import tempfile
 
+# ── multiprocessing spawn safety — MUST run before any heavy import ──────────
+# Map analysis uses multiprocessing.Pool with the "spawn" start method. In a
+# PyInstaller one-file build each worker relaunches THIS binary, re-running this
+# module from the top. Without freeze_support() the child falls through to
+# main() and tries to bind :8000 ("address already in use"), so the worker never
+# runs and map analysis sticks at 0%. freeze_support() detects the spawn child,
+# runs its target function, and exits; in the parent process it is a no-op.
+# (Ported from the legacy launcher.py, which carried the same guard.)
+import multiprocessing  # noqa: E402
+
+multiprocessing.freeze_support()
+
 # Serve in bundled mode (CORS locked to localhost, static frontend not mounted
 # here — the frontend ships inside the Tauri app).
 os.environ.setdefault("SPECTRA_BUNDLED", "1")
