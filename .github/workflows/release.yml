@@ -125,6 +125,13 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # ── Updater artifact signing (minisign — NOT OS code-signing) ──
+          # bundle.createUpdaterArtifacts=true makes the bundler sign each update
+          # archive; it needs the private key + password. Generate the keypair
+          # with `npx @tauri-apps/cli signer generate` and store both as secrets.
+          # (If unset, the createUpdaterArtifacts build FAILS — set them before tagging.)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # ── UNSIGNED build (no signing secrets passed) ──
           # We intentionally do NOT pass APPLE_CERTIFICATE / signing env here:
           # passing them empty makes `security import` fail at codesign on macOS.
@@ -143,6 +150,7 @@ jobs:
           releaseDraft: ${{ steps.rel.outputs.draft }}
           prerelease: ${{ contains(steps.rel.outputs.tag, '-') }}
           args: ${{ matrix.args }}
+          includeUpdaterJson: true   # emit latest.json (the updater manifest)
 
   # Mirror the freshly-built installers to the PUBLIC releases repo so the site
   # and customers can download them (the source repo is private, so its release
@@ -169,11 +177,19 @@ jobs:
             exit 1
           fi
           TAG="${{ github.ref_name }}"
+          # The updater manifest (latest.json) was emitted with URLs pointing at
+          # the PRIVATE build repo + this tag. Rewrite them to the PUBLIC mirror's
+          # stable "latest" alias so the updater can fetch the signed artifacts.
+          if [ -f assets/latest.json ]; then
+            sed -i "s#${{ github.repository }}/releases/download/${TAG}#zano97/nitida-releases/releases/latest/download#g" assets/latest.json
+            echo "rewritten latest.json:"; cat assets/latest.json
+          fi
           if gh release view "$TAG" --repo zano97/nitida-releases >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --repo zano97/nitida-releases --clobber
+            gh release edit "$TAG" --repo zano97/nitida-releases --latest
           else
             gh release create "$TAG" assets/* --repo zano97/nitida-releases \
-              --title "Nitida $TAG" \
+              --title "Nitida $TAG" --latest \
               --notes "Nitida $TAG — desktop installers (macOS / Windows / Linux). Manage your license at the customer portal."
           fi
 

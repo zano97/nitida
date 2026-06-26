@@ -69,8 +69,15 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_store::Builder::new().build())
+        // Enables relaunch()/exit() from the frontend after an update installs.
+        .plugin(tauri_plugin_process::init())
         .manage(Backend::default())
         .setup(|app| {
+            // In-app auto-updater (desktop only). The frontend calls check() /
+            // downloadAndInstall() via @tauri-apps/plugin-updater.
+            #[cfg(desktop)]
+            app.handle()
+                .plugin(tauri_plugin_updater::Builder::new().build())?;
             start_backend(app.handle());
             Ok(())
         })
