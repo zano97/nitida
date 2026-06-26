@@ -12,7 +12,11 @@ struct Backend(Mutex<Option<CommandChild>>);
 /// loopback port and keep its handle for clean shutdown. The frontend talks to
 /// it at http://127.0.0.1:8000/api (see src/api/client.ts).
 fn start_backend(app: &tauri::AppHandle) {
-    let sidecar = match app.shell().sidecar("binaries/nitida-backend") {
+    // Pass the sidecar's BASENAME only (not the `binaries/` externalBin path):
+    // Tauri bundles it next to the main exe as Contents/MacOS/nitida-backend, and
+    // the resolver joins this string to that dir. Using "binaries/nitida-backend"
+    // made it look for MacOS/binaries/nitida-backend → "No such file (os error 2)".
+    let sidecar = match app.shell().sidecar("nitida-backend") {
         Ok(cmd) => cmd
             .env("SPECTRA_BUNDLED", "1")
             .env("NITIDA_HOST", "127.0.0.1")
