@@ -30,6 +30,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "Education",
     "shortDescription": "Raman Analysis Suite",
     "longDescription": "Nitida — a local-first Raman spectroscopy analysis suite: load, baseline, multi-peak fitting, 2D/3D mapping, and a local AI research assistant.",
@@ -48,6 +49,14 @@
       "entitlements": "entitlements.plist",
       "hardenedRuntime": false,
       "infoPlist": "Info.plist"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/zano97/nitida-releases/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM5ODg5NDA2MUY0M0IyRjgKUldUNHNrTWZCcFNJeVZpQ2tYVEF6MzBhWHVYblhNK2xtc1FGbFNQdVBYWG13Z0R0endnR24yNTUK"
     }
   }
 }

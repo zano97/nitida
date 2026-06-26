@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { getDataInfo } from "@/api/data";
 import { useUiStore } from "@/store/uiStore";
 import { QuickSpectrumViewer } from "./QuickSpectrumViewer";
+import { UpdateBanner } from "./UpdateBanner";
 
 type NavStep = {
   to: string;
@@ -95,6 +96,7 @@ export function Sidebar() {
           <QuickSpectrumViewer />
         </div>
       )}
+      {!collapsed && <UpdateBanner />}
     </aside>
   );
 }
