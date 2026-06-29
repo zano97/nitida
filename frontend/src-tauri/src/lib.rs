@@ -1,57 +1,58 @@
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
 use tauri::{Manager, RunEvent};
-use tauri_plugin_shell::process::{CommandChild, CommandEvent};
-use tauri_plugin_shell::ShellExt;
 
 /// Holds the running Python backend so we can terminate it when the app exits.
 #[derive(Default)]
-struct Backend(Mutex<Option<CommandChild>>);
+struct Backend(Mutex<Option<Child>>);
 
-/// Spawn the bundled Python backend (`nitida-backend` sidecar) on a fixed
-/// loopback port and keep its handle for clean shutdown. The frontend talks to
-/// it at http://127.0.0.1:8000/api (see src/api/client.ts).
+/// Spawn the bundled Python backend on a fixed loopback port and keep its handle
+/// for clean shutdown. The backend is a PyInstaller ONE-DIR bundle shipped as a
+/// Tauri `resources` folder at Contents/Resources/nitida-backend/; we launch its
+/// inner executable directly with std::process so startup doesn't pay the
+/// one-file re-extraction cost (~123 s on macOS) and so we don't depend on the
+/// shell plugin's scope. The frontend talks to it at http://127.0.0.1:8000/api
+/// (see src/api/client.ts).
 fn start_backend(app: &tauri::AppHandle) {
-    // Pass the sidecar's BASENAME only (not the `binaries/` externalBin path):
-    // Tauri bundles it next to the main exe as Contents/MacOS/nitida-backend, and
-    // the resolver joins this string to that dir. Using "binaries/nitida-backend"
-    // made it look for MacOS/binaries/nitida-backend → "No such file (os error 2)".
-    let sidecar = match app.shell().sidecar("nitida-backend") {
-        Ok(cmd) => cmd
-            .env("SPECTRA_BUNDLED", "1")
-            .env("NITIDA_HOST", "127.0.0.1")
-            .env("NITIDA_PORT", "8000"),
+    let resource_dir = match app.path().resource_dir() {
+        Ok(d) => d,
         Err(e) => {
-            eprintln!("[nitida] could not resolve backend sidecar: {e}");
+            eprintln!("[nitida] could not resolve resource dir: {e}");
             return;
         }
     };
+    let exe_name = if cfg!(windows) {
+        "nitida-backend.exe"
+    } else {
+        "nitida-backend"
+    };
+    let backend_exe = resource_dir.join("nitida-backend").join(exe_name);
 
-    match sidecar.spawn() {
-        Ok((mut rx, child)) => {
+    let mut cmd = Command::new(&backend_exe);
+    cmd.env("SPECTRA_BUNDLED", "1")
+        .env("NITIDA_HOST", "127.0.0.1")
+        .env("NITIDA_PORT", "8000")
+        // Inherit so the backend's logs surface in a terminal launch and go to
+        // the unified log under a Finder launch — never to a pipe we don't drain.
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+
+    match cmd.spawn() {
+        Ok(child) => {
             app.state::<Backend>().0.lock().unwrap().replace(child);
-            // Forward the sidecar's stdout/stderr to the app console.
-            tauri::async_runtime::spawn(async move {
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        CommandEvent::Stdout(line) | CommandEvent::Stderr(line) => {
-                            eprint!("[backend] {}", String::from_utf8_lossy(&line));
-                        }
-                        CommandEvent::Terminated(payload) => {
-                            eprintln!("[nitida] backend exited: code={:?}", payload.code);
-                        }
-                        _ => {}
-                    }
-                }
-            });
         }
-        Err(e) => eprintln!("[nitida] could not spawn backend sidecar: {e}"),
+        Err(e) => eprintln!(
+            "[nitida] could not spawn backend ({}): {e}",
+            backend_exe.display()
+        ),
     }
 }
 
-/// Kill the backend sidecar if it is still running.
+/// Kill the backend if it is still running. std::process::Child::kill() takes
+/// &mut self, so the handle must be bound mutably.
 fn stop_backend(app: &tauri::AppHandle) {
-    if let Some(child) = app.state::<Backend>().0.lock().unwrap().take() {
+    if let Some(mut child) = app.state::<Backend>().0.lock().unwrap().take() {
         let _ = child.kill();
     }
 }

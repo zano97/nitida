@@ -1,6 +1,7 @@
-import { useEffect, useState, useMemo } from "react";
-import { ChevronRight } from "lucide-react";
+import { useEffect, useState, useMemo, useRef } from "react";
+import { ChevronRight, Loader2 } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
+import { api } from "@/api/client";
 
 /* Generate a cosmetic spectrum path for the splash ghost curve. */
 function makeSplashPath(width = 1200, height = 200) {
@@ -26,11 +27,48 @@ function makeSplashPath(width = 1200, height = 200) {
 
 export function SplashPage({ onEnter }: { onEnter: () => void }) {
   const [progress, setProgress] = useState(0);
+  const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
   const path = useMemo(() => makeSplashPath(1200, 200), []);
 
   useEffect(() => {
-    const id = setInterval(() => setProgress((p) => Math.min(100, p + 3)), 60);
-    return () => clearInterval(id);
+    let cancelled = false;
+    const markReady = () => {
+      if (cancelled) return;
+      readyRef.current = true;
+      setReady(true);
+      setProgress(100);
+    };
+    // REAL readiness: poll the backend until it answers. The bundled Python
+    // sidecar can take a while to boot on first launch, so we wait here instead
+    // of letting the user enter and immediately hit a "network error".
+    const poll = async () => {
+      if (cancelled || readyRef.current) return;
+      try {
+        await api.get("/health", undefined, { silent: true });
+        markReady();
+      } catch {
+        if (!cancelled) setTimeout(poll, 1000);
+      }
+    };
+    void poll();
+    // Failsafe: never lock the user out if /health never answers. Generous
+    // (5 min) because the one-file backend can take ~2 min to boot on macOS,
+    // and we don't want to unlock "Enter" before it's actually ready.
+    const failsafe = setTimeout(markReady, 300_000);
+    // Cosmetic creep toward 90% while booting; snaps to 100% when ready.
+    const ticker = setInterval(() => {
+      if (readyRef.current) {
+        setProgress(100);
+        return;
+      }
+      setProgress((p) => Math.min(90, p + (p < 50 ? 2 : p < 80 ? 0.7 : 0.15)));
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearInterval(ticker);
+      clearTimeout(failsafe);
+    };
   }, []);
 
   return (
@@ -81,7 +119,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
         }}
       >
         <Logo variant="d" size={24} withWordmark showTag />
-        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "4.2.0"} · BUILD 2601</div>
+        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "2.0.5"}</div>
       </div>
 
       <div
@@ -154,12 +192,22 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
               letterSpacing: "0.1em",
             }}
           >
-            <span>INITIALIZING · LMFIT · OLLAMA</span>
-            <span>{String(progress).padStart(3, "0")}%</span>
+            <span>{ready ? "BACKEND PRONTO" : "AVVIO DEL BACKEND…"}</span>
+            <span>{String(Math.round(progress)).padStart(3, "0")}%</span>
           </div>
         </div>
-        <button className="btn accent" style={{ marginTop: 48 }} onClick={onEnter} type="button">
-          Enter workspace <ChevronRight size={14} />
+        <button
+          className="btn accent"
+          style={{ marginTop: 48, opacity: ready ? 1 : 0.55, cursor: ready ? "pointer" : "default" }}
+          onClick={() => ready && onEnter()}
+          disabled={!ready}
+          type="button"
+        >
+          {ready ? (
+            <>Enter workspace <ChevronRight size={14} /></>
+          ) : (
+            <><Loader2 size={14} className="animate-spin" style={{ marginRight: 6 }} /> Avvio del backend…</>
+          )}
         </button>
       </div>
 

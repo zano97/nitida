@@ -206,8 +206,8 @@ export function ModelLoader({ onModelLoaded, onModelUnloaded }: ModelLoaderProps
     chipTone = "accent";
     chipLabel = busyStep === "model" ? "Downloading model…" : "Model not downloaded";
     helper = busyStep === "model"
-      ? "The model downloads once (~2-5 GB depending on version) and stays on disk."
-      : `The ${modelName} model will be fetched from Ollama's registry (~2-5 GB). It's a one-time download.`;
+      ? "The model downloads once (several GB, depending on the model) and stays on disk."
+      : `The ${modelName} model will be fetched from Ollama's registry (several GB). It's a one-time download.`;
     primaryAction = busyStep === "model" ? null : (
       <Button size="sm" variant="accent" type="button" onClick={handleLoad}>
         <Download className="mr-1.5 h-3.5 w-3.5" />
@@ -218,7 +218,7 @@ export function ModelLoader({ onModelLoaded, onModelUnloaded }: ModelLoaderProps
     chipTone = "ok";
     chipLabel = busyStep === "load" ? "Loading into memory…" : "Ready to load";
     helper = busyStep === "load"
-      ? "Warming the model up — takes a few seconds."
+      ? "Loading the model into memory — this can take up to a minute the first time."
       : "Everything is in place — load the model into RAM to start chatting.";
     primaryAction = busyStep === "load" ? null : (
       <Button size="sm" variant="accent" type="button" onClick={handleLoad}>

@@ -87,7 +87,10 @@ jobs:
             libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
             patchelf libssl-dev build-essential file libgtk-3-dev
 
-      # ---- Build the Python backend sidecar (PyInstaller, one-file) -----
+      # ---- Build the Python backend sidecar (PyInstaller, ONE-DIR) ------
+      # One-dir avoids the ~123 s one-file re-extraction on every launch. The
+      # whole dist/nitida-backend/ folder is copied in as a Tauri `resources`
+      # bundle (see tauri.conf.json); lib.rs spawns its inner executable.
       - name: Build backend sidecar
         shell: bash
         run: |
@@ -95,13 +98,10 @@ jobs:
           pip install -r backend/requirements.txt
           pip install "pyinstaller>=6.10" "pyinstaller-hooks-contrib>=2024.9"
           ( cd backend && python -m PyInstaller --clean --noconfirm nitida-backend.spec )
-          TRIPLE="${{ matrix.target }}"
-          EXT=""
-          [ "${{ runner.os }}" = "Windows" ] && EXT=".exe"
-          mkdir -p frontend/src-tauri/binaries
-          cp "backend/dist/nitida-backend${EXT}" \
-             "frontend/src-tauri/binaries/nitida-backend-${TRIPLE}${EXT}"
-          echo "sidecar -> frontend/src-tauri/binaries/nitida-backend-${TRIPLE}${EXT}"
+          rm -rf frontend/src-tauri/nitida-backend
+          cp -R backend/dist/nitida-backend frontend/src-tauri/nitida-backend
+          echo "backend one-dir -> frontend/src-tauri/nitida-backend/"
+          ls -la frontend/src-tauri/nitida-backend
 
       # ---- Frontend deps ------------------------------------------------
       - name: Install frontend dependencies

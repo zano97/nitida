@@ -1435,17 +1435,31 @@ async def pull_model_stream() -> AsyncGenerator[dict, None]:
 
 
 async def load_model_into_memory() -> bool:
-    """Load the model into Ollama memory by sending a minimal request."""
+    """Load the model into Ollama's memory WITHOUT generating any tokens.
+
+    An empty-prompt ``/api/generate`` tells Ollama to mmap + warm the weights
+    and return immediately. This is the canonical "preload" call: it's far
+    faster than a full ``chat("Hello")`` and — crucially — it never enters the
+    chat/tool template, so it cannot hang there. A hard timeout guarantees the
+    loader can't spin forever (the previous async ``chat()`` had no timeout,
+    which surfaced as an endless "Loading into memory…" spinner once the
+    download had finished). ``keep_alive=-1`` keeps the model resident.
+    """
     if not OLLAMA_PKG_AVAILABLE:
         return False
-    try:
-        client = OllamaAsyncClient(host=OLLAMA_HOST)
-        # Send a tiny request to warm up the model
-        await client.chat(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": "Hello"}],
+    import asyncio
+    import requests
+
+    def _load() -> bool:
+        r = requests.post(
+            f"{OLLAMA_HOST}/api/generate",
+            json={"model": MODEL_NAME, "keep_alive": -1},
+            timeout=180,
         )
-        return True
+        return r.status_code == 200
+
+    try:
+        return await asyncio.to_thread(_load)
     except Exception as e:
         logger.error("Failed to load model: %s", e)
         return False
