@@ -16,7 +16,7 @@ let latestUrl = `${releasesUrl}/latest`;
 const PATTERNS: Record<'mac' | 'windows' | 'linux', RegExp> = {
   mac: /\.dmg$/i,
   windows: /\.(msi|exe|nsis\.zip)$/i,
-  linux: /\.(AppImage|deb)$/i,
+  linux: /\.deb$/i,
 };
 const links: Record<'mac' | 'windows' | 'linux', string | null> = { mac: null, windows: null, linux: null };
 
