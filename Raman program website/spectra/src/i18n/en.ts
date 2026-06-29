@@ -210,7 +210,7 @@ export const en: Messages = {
     lead: 'Native desktop app, fully offline. Pick your operating system.',
     mac: 'macOS · .dmg',
     windows: 'Windows · .msi',
-    linux: 'Linux · .AppImage',
+    linux: 'Linux · .deb',
     soon: 'Download coming soon',
     soonNote: 'The first release is being prepared. In the meantime, see all releases on GitHub.',
   },

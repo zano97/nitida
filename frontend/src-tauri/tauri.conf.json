@@ -29,7 +29,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "dmg", "nsis", "msi", "deb", "rpm"],
+    "targets": ["app", "dmg", "nsis", "msi", "deb"],
     "createUpdaterArtifacts": true,
     "category": "Education",
     "shortDescription": "Raman Analysis Suite",
