@@ -9,7 +9,10 @@ const STORAGE_KEY = "nitida.sessionId";
 // loopback. On the web it uses the configured base (dev: localhost:8000/api;
 // production web build: /api).
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const BASE_URL = IS_TAURI
+// Exported so the raw-`fetch` SSE helpers (ai.ts) hit the SAME backend as axios.
+// In the Tauri app the UI origin is tauri://localhost, so a relative "/api" would
+// resolve to tauri://localhost/api (NOT the sidecar) — they must use this base.
+export const BASE_URL = IS_TAURI
   ? "http://127.0.0.1:8000/api"
   : (import.meta.env.VITE_API_BASE_URL ?? "/api");
 
@@ -77,7 +80,11 @@ apiClient.interceptors.response.use(
     // Note: callers should handle their own error toasts. We only emit a generic
     // toast for unhandled errors (e.g. network failures with no caller handler).
     const msg = error?.response?.data?.detail ?? error?.message ?? "Unknown error";
-    if (typeof msg === "string" && !error?.config?.silent && !error?.config?.skipErrorToast) {
+    // Only surface REAL API errors (the server actually responded with one).
+    // Bare connection failures (no `response`) are transient — they fire on every
+    // launch while the sidecar backend is still booting, and on restart — so we let
+    // the UI's loading states handle them instead of a misleading "Network Error".
+    if (error?.response && typeof msg === "string" && !error?.config?.silent && !error?.config?.skipErrorToast) {
       toast.error(msg);
     }
     return Promise.reject(error);
