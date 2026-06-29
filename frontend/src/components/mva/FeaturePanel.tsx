@@ -127,7 +127,7 @@ export function FeaturePanel({ dataMode }: { dataMode: string }) {
           x: refSpec.shifts,
           y: refSpec.intensities,
           mode: "lines",
-          type: "scattergl",
+          type: "scatter",
           name: refSpec.kind,
           line: { color: "oklch(0.72 0.11 185)", width: 1.4 },
           hoverinfo: "x+y",

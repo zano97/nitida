@@ -57,7 +57,7 @@ export function PointInspector({
         {
           x: data.shifts,
           y: data.intensities,
-          type: "scattergl",
+          type: "scatter",
           mode: "lines",
           line: { color: "#0072B2", width: 1.4 },
           hovertemplate: "shift=%{x:.1f} cm⁻¹<br>I=%{y:.3f}<extra></extra>",
@@ -93,7 +93,7 @@ export function PointInspector({
       return {
         data: [
           {
-            x: [cx], y: [cy], type: "scattergl", mode: "markers",
+            x: [cx], y: [cy], type: "scatter", mode: "markers",
             marker: { size: 18, color: "#E53935", symbol: "circle-open", line: { width: 3 } },
             hovertemplate: "selected<br>x=%{x:.2f}  y=%{y:.2f}<extra></extra>",
             showlegend: false,
@@ -152,12 +152,12 @@ export function PointInspector({
     return {
       data: [
         {
-          x: xs, y: ys, type: "scattergl", mode: "markers",
+          x: xs, y: ys, type: "scatter", mode: "markers",
           marker: { size: markerPx, color: "#cbd5e1", symbol: "square", line: { width: 0 } },
           hoverinfo: "skip", showlegend: false,
         },
         {
-          x: [data.xy[0]], y: [data.xy[1]], type: "scattergl", mode: "markers",
+          x: [data.xy[0]], y: [data.xy[1]], type: "scatter", mode: "markers",
           marker: { size: markerPx + 6, color: "#E53935", symbol: "circle-open", line: { width: 3 } },
           hovertemplate: "selected<br>x=%{x:.2f}  y=%{y:.2f}<extra></extra>",
           showlegend: false,

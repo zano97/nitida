@@ -1,14 +1,21 @@
-# PyInstaller spec — Nitida backend Tauri sidecar (single-file executable).
+# PyInstaller spec — Nitida backend Tauri sidecar (ONE-DIR folder).
 #
 #   cd backend && python -m PyInstaller nitida-backend.spec
-#   -> dist/nitida-backend[.exe]
+#   -> dist/nitida-backend/            (folder)
+#        ├─ nitida-backend[.exe]       (the executable)
+#        └─ _internal/                 (Python runtime + all libs/data)
 #
-# CI (Block C) renames it to the Tauri sidecar convention and drops it in
-#   frontend/src-tauri/binaries/nitida-backend-<target-triple>[.exe]
+# CI copies the whole dist/nitida-backend/ folder into the Tauri app as a
+# `resources` bundle; the Rust side spawns Contents/Resources/nitida-backend/
+# nitida-backend[.exe] directly (see src-tauri/src/lib.rs).
+#
+# Why one-dir (was one-file): a one-file build re-extracts the entire ~256 MB
+# payload to a temp dir on EVERY launch, and macOS re-scans each freshly-written
+# dylib — measured at ~123 s to first response. One-dir keeps the libs on disk
+# permanently (scanned once at install), so startup drops to a few seconds.
 #
 # Note: scientific deps (numba/llvmlite/scipy/sklearn/umap) need their data and
-# dynamic libs collected explicitly. One-file keeps it a single externalBin; if
-# first-launch unpack proves slow we can switch to one-dir + Tauri `resources`.
+# dynamic libs collected explicitly.
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas, binaries, hiddenimports = [], [], []
@@ -53,9 +60,8 @@ pyz = PYZ(a.pure)  # noqa: F821
 exe = EXE(  # noqa: F821
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,        # one-dir: binaries/datas go into COLLECT below
     name="nitida-backend",
     debug=False,
     bootloader_ignore_signals=False,
@@ -66,4 +72,14 @@ exe = EXE(  # noqa: F821
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+
+coll = COLLECT(  # noqa: F821
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="nitida-backend",        # -> dist/nitida-backend/ (folder)
 )

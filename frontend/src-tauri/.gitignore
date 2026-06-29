@@ -4,8 +4,10 @@
 # Tauri-generated schemas
 /gen/schemas
 
-# Sidecar binaries — produced per-OS by PyInstaller in CI (Block C) and copied
-# here as `nitida-backend-<target-triple>(.exe)` right before `tauri build`.
+# Backend sidecar — PyInstaller ONE-DIR folder produced in CI and copied here
+# as `nitida-backend/` right before `tauri build` (bundled via `resources`).
 # Built locally with: python -m PyInstaller backend/nitida-backend.spec
+/nitida-backend/
+# Legacy one-file location (kept for older checkouts).
 /binaries/*
 !/binaries/.gitkeep
