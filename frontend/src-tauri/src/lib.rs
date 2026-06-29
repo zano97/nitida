@@ -29,6 +29,21 @@ fn start_backend(app: &tauri::AppHandle) {
     };
     let backend_exe = resource_dir.join("nitida-backend").join(exe_name);
 
+    // macOS: a downloaded .app is quarantined, and Tauri's bundler only signs
+    // code under Contents/{MacOS,Frameworks,...} — NOT Contents/Resources. So the
+    // one-dir backend's (unsigned) inner exe + dylibs could be Gatekeeper-blocked
+    // when spawned. We're already running (the user approved the .app), so strip
+    // the quarantine flag from our own backend folder first (best-effort) — once
+    // de-quarantined, an unsigned binary runs without a Gatekeeper prompt.
+    #[cfg(target_os = "macos")]
+    {
+        let backend_dir = resource_dir.join("nitida-backend");
+        let _ = Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(&backend_dir)
+            .status();
+    }
+
     let mut cmd = Command::new(&backend_exe);
     cmd.env("SPECTRA_BUNDLED", "1")
         .env("NITIDA_HOST", "127.0.0.1")

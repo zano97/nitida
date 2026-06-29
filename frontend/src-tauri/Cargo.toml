@@ -1,6 +1,6 @@
 [package]
 name = "nitida"
-version = "2.0.0"
+version = "2.0.6"
 description = "Nitida — Raman Analysis Suite"
 authors = ["Zanotti Lab · KU Leuven"]
 edition = "2021"
