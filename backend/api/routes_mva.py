@@ -1240,7 +1240,7 @@ def _pca_figure(a: Dict[str, Any], view: str) -> Optional[go.Figure]:
         else:
             # Collection / single: no spatial info, plain categorical colour.
             marker_kwargs["color"] = _CATEGORICAL[0]
-        fig = go.Figure(go.Scattergl(
+        fig = go.Figure(go.Scatter(
             x=scores[:, 0], y=y, mode="markers",
             marker=marker_kwargs,
             showlegend=False,
@@ -1418,7 +1418,7 @@ def _embedding_figure(a: Dict[str, Any], view: str) -> Optional[go.Figure]:
         return m
 
     if view == "embedding":
-        fig = go.Figure(go.Scattergl(
+        fig = go.Figure(go.Scatter(
             x=emb[:, 0], y=emb[:, 1] if emb.shape[1] > 1 else np.zeros(emb.shape[0]),
             mode="markers", marker=_marker(5), showlegend=False,
             customdata=cd,
@@ -1560,7 +1560,7 @@ def _cluster_figure(a: Dict[str, Any], view: str, method: str) -> Optional[go.Fi
         }
         colors = [label_color[int(l)] for l in labels]
         cd, has_xy = _point_customdata(a)
-        fig = go.Figure(go.Scattergl(
+        fig = go.Figure(go.Scatter(
             x=src[:, 0], y=y, mode="markers",
             marker=dict(size=5, color=colors, opacity=0.85, line=dict(width=0)),
             customdata=cd, showlegend=False,
@@ -1687,7 +1687,7 @@ def _plsda_figure(a: Dict[str, Any], view: str) -> Optional[go.Figure]:
         if "scores" not in a:
             return None
         scores = np.asarray(a["scores"])
-        fig = go.Figure(go.Scattergl(
+        fig = go.Figure(go.Scatter(
             x=scores[:, 0], y=scores[:, 1] if scores.shape[1] > 1 else np.zeros(scores.shape[0]),
             mode="markers",
             marker=dict(size=6, color=_CATEGORICAL[0], opacity=0.8, line=dict(width=0)),

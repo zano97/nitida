@@ -91,6 +91,11 @@ export async function loadModel(callbacks: LoadModelCallbacks): Promise<void> {
 
   const decoder = new TextDecoder();
   let buffer = "";
+  // Persist across read() chunks: an `event:`/`data:` pair can be split across
+  // two chunks (the final "done" event very often is). loadModel switches on
+  // eventType with no data.type fallback, so a per-chunk reset would drop the
+  // "done" event → onReady() never fires → stuck on "Loading into memory…".
+  let eventType = "";
 
   while (true) {
     const { done, value } = await reader.read();
@@ -102,7 +107,6 @@ export async function loadModel(callbacks: LoadModelCallbacks): Promise<void> {
     const lines = buffer.split("\n");
     buffer = lines.pop() || ""; // Keep incomplete line in buffer
 
-    let eventType = "";
     for (const line of lines) {
       if (line.startsWith("event: ")) {
         eventType = line.slice(7).trim();

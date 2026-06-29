@@ -23,7 +23,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     // each creating a new server-side session. A single pre-mount request guarantees
     // a valid session id is stored before any children query fires.
     api
-      .get("/status", undefined)
+      // silent: the backend may not be up yet at first launch — the splash polls
+      // /health and waits. A failure here is expected and must NOT toast.
+      .get("/status", undefined, { silent: true })
       .catch((err) => {
         // eslint-disable-next-line no-console
         console.error("[SessionProvider] bootstrap failed:", err);
