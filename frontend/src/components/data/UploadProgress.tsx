@@ -84,7 +84,7 @@ export function UploadProgress({
           {phase === "parsing" && (
             <>
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span>Parsing on the server…</span>
+              <span>Processing…</span>
             </>
           )}
           {phase === "done" && (
