@@ -53,6 +53,16 @@ fn start_backend(app: &tauri::AppHandle) {
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
 
+    // Windows: the PyInstaller backend is a console-subsystem exe. Spawning it
+    // from our GUI app (windows_subsystem="windows") makes Windows pop up a
+    // console window. CREATE_NO_WINDOW suppresses it. cfg(windows) → macOS/Linux
+    // are untouched.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
     match cmd.spawn() {
         Ok(child) => {
             app.state::<Backend>().0.lock().unwrap().replace(child);

@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Nitida API",
     description="Advanced Raman Spectroscopy Analysis API",
-    version="2.0.8",
+    version="2.0.9",
     lifespan=lifespan,
     # Hide /docs in bundled build — they're for developers, not end users.
     docs_url=None if BUNDLED else "/docs",
@@ -143,7 +143,7 @@ async def get_status(request: Request):
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
-    return {"status": "ok", "app": "Nitida", "version": "2.0.8", "bundled": BUNDLED}
+    return {"status": "ok", "app": "Nitida", "version": "2.0.9", "bundled": BUNDLED}
 
 
 @app.post("/api/system/open-url")
