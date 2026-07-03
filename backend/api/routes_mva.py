@@ -632,6 +632,22 @@ async def post_clustering_run(request: Request, body: ClusteringRequest):
 # ---------------------------------------------------------------------------
 
 
+def _finite_matrix(a) -> list:
+    """Matrix → nested lists with NaN/±Inf replaced by None.
+
+    Correlations on map-fit parameters routinely produce NaN (e.g. a constant
+    parameter makes Pearson's r undefined). Starlette's JSONResponse uses
+    json.dumps(allow_nan=False), so a single NaN made the whole request 500
+    AFTER the computation succeeded — the UI spinner finished and no result
+    ever appeared. None serialises to null: the heatmap shows a gap and the
+    top-correlations table already skips non-finite entries.
+    """
+    arr = np.asarray(a, dtype=np.float64)
+    out = arr.astype(object)
+    out[~np.isfinite(arr)] = None
+    return out.tolist()
+
+
 @router.post("/correlation/compute")
 async def post_correlation(request: Request, body: CorrelationRequest):
     session = _sess(request)
@@ -743,8 +759,8 @@ async def post_correlation(request: Request, body: CorrelationRequest):
         return JSONResponse({
             "feature_names": feature_names,
             "target_names": feature_names,
-            "correlation": corr.tolist(),
-            "p_values": pval.tolist(),
+            "correlation": _finite_matrix(corr),
+            "p_values": _finite_matrix(pval),
             "q_values": None,
         })
 
@@ -782,13 +798,13 @@ async def post_correlation(request: Request, body: CorrelationRequest):
         q_adj = np.minimum.accumulate(q_sorted[::-1])[::-1]
         q_flat = np.empty_like(q_adj)
         q_flat[ranked] = np.clip(q_adj, 0, 1)
-        q_values = q_flat.reshape(pval.shape).tolist()
+        q_values = _finite_matrix(q_flat.reshape(pval.shape))
 
     return JSONResponse({
         "feature_names": feature_names,
         "target_names": target_names,
-        "correlation": corr.tolist(),
-        "p_values": pval.tolist(),
+        "correlation": _finite_matrix(corr),
+        "p_values": _finite_matrix(pval),
         "q_values": q_values,
     })
 
