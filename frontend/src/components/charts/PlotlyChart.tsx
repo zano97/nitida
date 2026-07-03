@@ -1,6 +1,7 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import Plot from "react-plotly.js";
-import { Loader2 } from "lucide-react";
+import { Loader2, Maximize2, X } from "lucide-react";
 import type { PlotlyJSON } from "@/types/api";
 import { cn } from "@/lib/utils";
 import { mergeSpectraLayout } from "@/lib/plotly-theme";
@@ -74,6 +75,24 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
     revisionRef.current += 1;
     lastFigureRef.current = figure;
   }
+
+  // Fullscreen view — fixes "squashed" charts (e.g. the Peak Fit figure at
+  // narrow window proportions): any chart can be popped into a viewport-sized
+  // overlay where Plotly autosizes to the full screen.
+  const [expanded, setExpanded] = React.useState(false);
+  React.useEffect(() => {
+    if (!expanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [expanded]);
 
   const layout = {
     ...mergeSpectraLayout(figure.layout as any),
@@ -150,15 +169,104 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
     };
   }, []);
 
+  // The fullscreen copy gets its own layout object (react-plotly mutates the
+  // layout it receives, so the two Plot instances must not share one) with the
+  // fixed height/width dropped so Plotly autosizes to the overlay.
+  const expandedLayout = React.useMemo(() => {
+    if (!expanded) return null;
+    const l: any = {
+      ...mergeSpectraLayout(figure.layout as any),
+      autosize: true,
+      datarevision: revisionRef.current,
+    };
+    delete l.height;
+    delete l.width;
+    return l;
+  }, [expanded, figure]);
+
   return (
     <div
-      className={cn("w-full min-w-0 animate-fade-in", className)}
+      className={cn("group/chart relative w-full min-w-0 animate-fade-in", className)}
       // `height` is fixed (not `minHeight`) so Plotly gets a bounded box
       // to render into and can't push the surrounding Card downwards.
       // `overflow: visible` keeps the heatmap colorbar readable even when
       // high-resolution mode extends the plot area to the right.
       style={{ height, overflow: "visible" }}
     >
+      {/* Fullscreen toggle — top-left so it never overlaps Plotly's modebar. */}
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        title="Fullscreen"
+        aria-label="Open chart fullscreen"
+        className="absolute left-1 top-1 z-10 rounded-md border p-1 opacity-0 transition-opacity group-hover/chart:opacity-70 hover:!opacity-100"
+        style={{ background: "var(--bg-elev, #fff)", borderColor: "var(--line, #ddd)" }}
+      >
+        <Maximize2 className="h-3.5 w-3.5" style={{ color: "var(--ink-muted, #666)" }} />
+      </button>
+      {expanded &&
+        expandedLayout &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 1000,
+              background: "rgba(15, 15, 15, 0.55)",
+              backdropFilter: "blur(2px)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "2vh 2vw",
+            }}
+            onClick={() => setExpanded(false)}
+          >
+            <div
+              style={{
+                position: "relative",
+                width: "96vw",
+                height: "94vh",
+                borderRadius: 12,
+                background: "var(--bg, #fff)",
+                border: "1px solid var(--line, #ddd)",
+                boxShadow: "0 24px 80px rgba(0,0,0,0.35)",
+                padding: 12,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setExpanded(false)}
+                title="Close (Esc)"
+                aria-label="Close fullscreen chart"
+                style={{
+                  position: "absolute",
+                  top: 10,
+                  right: 10,
+                  zIndex: 10,
+                  borderRadius: 8,
+                  border: "1px solid var(--line, #ddd)",
+                  background: "var(--bg-elev, #fff)",
+                  padding: 6,
+                  cursor: "pointer",
+                }}
+              >
+                <X className="h-4 w-4" style={{ color: "var(--ink-muted, #666)" }} />
+              </button>
+              <Plot
+                data={figure.data as any}
+                layout={expandedLayout}
+                revision={revisionRef.current}
+                config={{ ...DEFAULT_CONFIG, ...((figure.config as any) ?? {}) }}
+                style={{ width: "100%", height: "100%" }}
+                useResizeHandler
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
       <Plot
         data={figure.data as any}
         layout={layout}

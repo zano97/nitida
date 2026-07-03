@@ -5,8 +5,9 @@ import { relaunch } from "@tauri-apps/plugin-process";
 export type UpdateStatus =
   | "idle" // checked, nothing available (or running on the web)
   | "available" // an update was found, waiting for the user
-  | "downloading" // download + install in progress
-  | "installed" // installed, about to relaunch
+  | "downloading" // download in progress (app keeps working normally)
+  | "ready" // downloaded — waiting for the user to click "install & restart"
+  | "installing" // installing + about to relaunch (user clicked)
   | "error";
 
 export interface UpdaterState {
@@ -15,6 +16,9 @@ export interface UpdaterState {
   status: UpdateStatus;
   progress: number; // 0..100 (0 if total size unknown)
   error: string | null;
+  /** Phase 1 — download only. Never restarts the app. */
+  download: () => Promise<void>;
+  /** Phase 2 — install + relaunch. ONLY call from an explicit user click. */
   install: () => Promise<void>;
 }
 
@@ -30,6 +34,7 @@ export function useUpdater(): UpdaterState {
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const updateRef = useRef<Update | null>(null);
+  const downloadedRef = useRef(false);
 
   useEffect(() => {
     if (!IS_TAURI) return;
@@ -52,9 +57,12 @@ export function useUpdater(): UpdaterState {
     };
   }, []);
 
-  const install = useCallback(async () => {
+  // Phase 1: download the update in the background. Deliberately does NOT
+  // install or relaunch — the download can take minutes and the user may be
+  // mid-analysis; an unexpected restart would lose their session.
+  const download = useCallback(async () => {
     const update = updateRef.current;
-    if (!update) return;
+    if (!update || downloadedRef.current) return;
 
     setStatus("downloading");
     setError(null);
@@ -64,7 +72,7 @@ export function useUpdater(): UpdaterState {
     let received = 0;
 
     try {
-      await update.downloadAndInstall((event: DownloadEvent) => {
+      await update.download((event: DownloadEvent) => {
         switch (event.event) {
           case "Started":
             total = event.data.contentLength ?? 0;
@@ -78,17 +86,41 @@ export function useUpdater(): UpdaterState {
             break;
         }
       });
-      setStatus("installed");
-      // downloadAndInstall() does NOT relaunch on macOS — do it explicitly.
-      // Exiting triggers RunEvent::Exit in Rust, which kills the old sidecar,
-      // so the relaunched app starts a fresh backend.
+      downloadedRef.current = true;
+      setStatus("ready"); // wait for the user — no auto-restart
+    } catch (e) {
+      console.error("[updater] download failed:", e);
+      setError(e instanceof Error ? e.message : String(e));
+      setStatus("error");
+    }
+  }, []);
+
+  // Phase 2: install + relaunch. Must ONLY run from an explicit user click.
+  const install = useCallback(async () => {
+    const update = updateRef.current;
+    if (!update) return;
+    // If somehow called before the download finished, do the download first
+    // (still user-initiated, so restarting afterwards is expected).
+    if (!downloadedRef.current) {
+      await download();
+      if (!downloadedRef.current) return; // download failed — bail out
+    }
+
+    setStatus("installing");
+    setError(null);
+    try {
+      await update.install();
+      // install() does NOT relaunch on macOS/Linux — do it explicitly.
+      // (On Windows the NSIS installer exits the app itself; this line is
+      // simply never reached there.) Exiting triggers RunEvent::Exit in Rust,
+      // which kills the old sidecar, so the relaunched app starts fresh.
       await relaunch();
     } catch (e) {
       console.error("[updater] install failed:", e);
       setError(e instanceof Error ? e.message : String(e));
       setStatus("error");
     }
-  }, []);
+  }, [download]);
 
-  return { available, version, status, progress, error, install };
+  return { available, version, status, progress, error, download, install };
 }
