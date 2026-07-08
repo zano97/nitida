@@ -313,9 +313,40 @@ def _normalize_positions(shift: np.ndarray, spectra: np.ndarray,
 # Readers
 # ---------------------------------------------------------------------------
 
+def _validate_wdf_blocks(path: str) -> None:
+    """Cheap structural scan BEFORE handing the file to WDFReader.
+
+    A corrupt/truncated .wdf whose block headers contain a zero size sends
+    renishawWiRE's block walker into an infinite loop (the offset never
+    advances), hanging the upload thread forever. WDF blocks are
+    [4s magic][u32 uid][u64 size(includes header)] — walk them and reject
+    anything that cannot terminate.
+    """
+    import os
+    import struct
+
+    fsize = os.path.getsize(path)
+    with open(path, "rb") as f:
+        offset = 0
+        guard = 0
+        while offset < fsize:
+            guard += 1
+            if guard > 100_000:
+                raise ValueError("Corrupt WDF file (unreasonable block count).")
+            f.seek(offset)
+            hdr = f.read(16)
+            if len(hdr) < 16:
+                break
+            size = struct.unpack("<Q", hdr[8:16])[0]
+            if size < 16 or offset + size > fsize:
+                raise ValueError("Corrupt WDF file (invalid block structure).")
+            offset += size
+
+
 def _load_wdf(path: str) -> LoadResult:
     from renishawWiRE import WDFReader
 
+    _validate_wdf_blocks(path)
     r = WDFReader(path)
     shift = np.asarray(r.xdata, dtype=np.float64)
     spectra = np.asarray(r.spectra, dtype=np.float64)
