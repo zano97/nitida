@@ -30,7 +30,14 @@ import { Dropzone } from "./Dropzone";
 import { FilePreview } from "./FilePreview";
 import { UploadProgress, type UploadPhase } from "./UploadProgress";
 
-const ACCEPTED_EXTENSIONS = [".txt", ".csv", ".dat"];
+const ACCEPTED_EXTENSIONS = [
+  // text
+  ".txt", ".csv", ".dat", ".tsv", ".prn",
+  // vendor binary (".0" = wildcard for OPUS numbered extensions .0/.1/…)
+  ".wdf", ".spc", ".spa", ".ngs", ".spe", ".jdx", ".dx", ".0",
+  // containers
+  ".mat", ".npy", ".npz", ".h5", ".hdf5", ".nxs", ".xml",
+];
 
 /**
  * Orchestrator for the redesigned data-loading UI.
@@ -364,7 +371,12 @@ export function LoadDataCard() {
               <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
                 <p className="text-sm font-medium">Auto-detected</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  The format is identified from the file contents — Standard (<span className="font-mono">x, y, Raman_shift, Intensity</span>), Leuven (frame headers), or a custom single/indexed/multi-block layout.
+                  Vendor files are recognized from their content: Renishaw <span className="font-mono">.wdf</span>,
+                  Bruker OPUS <span className="font-mono">.0/.1</span>, Thermo <span className="font-mono">.spc/.spa</span>,
+                  Horiba <span className="font-mono">.ngs</span>, Princeton <span className="font-mono">.spe</span>,
+                  JCAMP-DX, MATLAB <span className="font-mono">.mat</span> (incl. WITec export), NumPy, HDF5/NeXus —
+                  plus text layouts: Standard (<span className="font-mono">x, y, shift, intensity</span>), Leuven,
+                  and single/indexed/multi-block columns.
                 </p>
               </div>
             </div>

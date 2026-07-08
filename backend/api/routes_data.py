@@ -21,8 +21,28 @@ from io_utils.file_loader import (
     process_standard_format, process_leuven_format, process_custom_format,
     detect_format,
 )
+from io_utils import binary_loader
 
 router = APIRouter()
+
+
+def _load_any(path: str, original_filename: str, data_format: str,
+              max_lines: Optional[int]):
+    """Synchronous load helper — runs in a thread executor.
+
+    Order: binary/vendor sniffing first (magic bytes + extension); if the file
+    isn't a recognized vendor format, fall back to the legacy text pipeline
+    unchanged. Returns (DataFrame, data_mode, format_label, metadata).
+    """
+    fmt = str(data_format).lower()
+    if fmt in ("auto", ""):
+        result = binary_loader.try_load(path, original_filename)
+        if result is not None:
+            return result
+    # Text pipeline (exactly the pre-existing behavior)
+    file_content = _read_text_file(path)
+    df, mode, label = _parse_file_content(file_content, data_format, max_lines)
+    return df, mode, label, {}
 
 
 def _parse_file_content(
@@ -170,7 +190,10 @@ async def upload_file(
         # Stream the upload to a temp file on disk. UploadFile internally uses a
         # SpooledTemporaryFile so chunks are already spilled to disk after ~1 MB;
         # we just avoid the double-materialisation that `await file.read()` causes.
-        with tempfile.NamedTemporaryFile(mode='wb', delete=False, suffix='.upload') as tmp:
+        # Preserve the original extension: the binary dispatcher uses it as a
+        # sniffing tiebreaker (e.g. OPUS .0/.1, .spa, .spe have weak magic).
+        orig_suffix = os.path.splitext(file.filename or '')[1] or '.upload'
+        with tempfile.NamedTemporaryFile(mode='wb', delete=False, suffix=orig_suffix) as tmp:
             tmp_path = tmp.name
             while True:
                 chunk = await file.read(UPLOAD_CHUNK_SIZE)
@@ -178,10 +201,10 @@ async def upload_file(
                     break
                 tmp.write(chunk)
 
-        # Read and parse from disk in a worker thread so the event loop stays responsive.
-        file_content = await asyncio.to_thread(_read_text_file, tmp_path)
-        data, data_mode, resolved_format = await asyncio.to_thread(
-            _parse_file_content, file_content, data_format, max_lines
+        # Sniff + parse from disk in a worker thread (binary vendor formats
+        # first, legacy text pipeline as fallback).
+        data, data_mode, resolved_format, file_meta = await asyncio.to_thread(
+            _load_any, tmp_path, file.filename or '', data_format, max_lines
         )
 
         if data.empty:
@@ -198,6 +221,7 @@ async def upload_file(
         session.data_format = resolved_format
         session.data_mode = data_mode
         session.custom_sample_coords = None
+        session.data_metadata = file_meta or {}
         session.reset_processing()
 
         num_spectra = len(data.groupby(['x', 'y']))
@@ -236,15 +260,13 @@ async def load_from_path(request: Request, body: LoadPathRequest):
         raise HTTPException(status_code=404, detail=f"File not found: {body.file_path}")
 
     try:
-        # Read in a thread (267 MB+ files freeze the event loop otherwise)
-        file_content = await asyncio.to_thread(_read_text_file, body.file_path)
-
-        # Parse in a thread (pandas + regex on multi-million-line file)
+        # Sniff + parse in a thread (binary vendor formats first, legacy text
+        # pipeline as fallback; 267 MB+ files freeze the event loop otherwise).
         data_format_str = (
             body.data_format.value if hasattr(body.data_format, 'value') else str(body.data_format)
         )
-        data, data_mode, resolved_format = await asyncio.to_thread(
-            _parse_file_content, file_content, data_format_str, body.max_lines
+        data, data_mode, resolved_format, file_meta = await asyncio.to_thread(
+            _load_any, body.file_path, body.file_path, data_format_str, body.max_lines
         )
 
         if data.empty:
@@ -260,6 +282,7 @@ async def load_from_path(request: Request, body: LoadPathRequest):
         session.data_format = resolved_format
         session.data_mode = data_mode
         session.custom_sample_coords = None
+        session.data_metadata = file_meta or {}
         session.reset_processing()
 
         num_spectra = len(data.groupby(['x', 'y']))

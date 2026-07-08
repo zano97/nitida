@@ -30,6 +30,21 @@ umap-learn>=0.5.5
 pymcr>=0.4.0
 msgpack>=1.0.7
 
+# --- Vendor file formats (all permissive licenses — audited July 2026) ---
+# renishawWiRE: Renishaw .wdf (MIT; inactive upstream since 2023 → pinned)
+renishawWiRE==0.1.16
+# brukeropus: Bruker OPUS .0/.1/… (MIT, actively maintained). NOT the GPL
+# "brukeropusreader".
+brukeropus>=1.4,<2
+# spc-io: Thermo GRAMS .spc (MIT). NOT "spc-spectra", which is GPL-3.
+spc-io>=0.2,<0.3
+# jcamp: JCAMP-DX .jdx/.dx (MIT). 1.3.0 declares stdlib modules as PyPI deps
+# and cannot be pip-installed — pin the last sane release.
+jcamp==1.2.2
+# h5py: HDF5 / NeXus / .mat v7.3 (BSD; bundles libhdf5 dylibs → listed in
+# the PyInstaller spec's collect_all loop).
+h5py>=3.10
+
 # --- Plotting + export ---
 plotly>=5.14.0
 kaleido==0.2.1          # pinned: >=1.x requires chromium binary
