@@ -38,7 +38,10 @@ export function Dropzone({
   const disabled = state === "uploading" || state === "disabled";
 
   const extPattern = useMemo(() => {
-    const stripped = accept.map((e) => e.replace(/^\./, "").toLowerCase()).join("|");
+    // ".0" is a wildcard for Bruker OPUS numbered extensions (.0, .1, .2, …)
+    const stripped = accept
+      .map((e) => (e === ".0" ? "\\d+" : e.replace(/^\./, "").toLowerCase()))
+      .join("|");
     return new RegExp(`\\.(${stripped})$`, "i");
   }, [accept]);
 

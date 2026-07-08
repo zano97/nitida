@@ -24,6 +24,10 @@ class SessionData:
         self.data_format: str = "Standard"
         self.data_mode: str = "map"  # "map" | "single" | "collection"
         self.custom_sample_coords: Optional[tuple] = None
+        # Vendor-file metadata (laser wavelength, stage positions, …) from
+        # io_utils/binary_loader. Kept OUT of self.data so the DataFrame stays
+        # strictly numeric (the MVA fingerprint hashes data.values).
+        self.data_metadata: Dict[str, Any] = {}
 
         # Background subtraction
         self.background_params: Dict[str, Any] = {

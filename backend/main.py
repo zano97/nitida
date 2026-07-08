@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Nitida API",
     description="Advanced Raman Spectroscopy Analysis API",
-    version="2.0.10",
+    version="2.1.0",
     lifespan=lifespan,
     # Hide /docs in bundled build — they're for developers, not end users.
     docs_url=None if BUNDLED else "/docs",
@@ -132,18 +132,22 @@ app.include_router(mva_router, prefix="/api/mva", tags=["Multivariate"])
 @app.get("/api/status")
 async def get_status(request: Request):
     """Get system status and session info."""
+    from io_utils import binary_loader
     return {
         "lmfit_available": LMFIT_AVAILABLE,
         "ai_available": AI_AVAILABLE,
         "cpu_cores": os.cpu_count(),
         "session_id": request.state.session_id,
+        # Which vendor file readers this build can actually import — lets the
+        # UI (and support) see at a glance what the bundle shipped with.
+        "file_formats": binary_loader.capabilities(),
     }
 
 
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
-    return {"status": "ok", "app": "Nitida", "version": "2.0.10", "bundled": BUNDLED}
+    return {"status": "ok", "app": "Nitida", "version": "2.1.0", "bundled": BUNDLED}
 
 
 @app.post("/api/system/open-url")

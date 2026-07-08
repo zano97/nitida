@@ -23,6 +23,10 @@ datas, binaries, hiddenimports = [], [], []
 for pkg in (
     "numba", "llvmlite", "scipy", "sklearn", "umap", "pynndescent",
     "lmfit", "fastapi", "starlette", "uvicorn", "pydantic", "pydantic_core",
+    # Vendor file-format readers (v2.1.0): h5py needs its libhdf5 dylibs
+    # collected; the pure-Python readers ride along harmlessly and this also
+    # covers any lazy imports PyInstaller's static analysis would miss.
+    "h5py", "renishawWiRE", "brukeropus", "spc_io", "jcamp",
 ):
     try:
         d, b, h = collect_all(pkg)
