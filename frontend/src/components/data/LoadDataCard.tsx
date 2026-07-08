@@ -34,7 +34,9 @@ const ACCEPTED_EXTENSIONS = [
   // text
   ".txt", ".csv", ".dat", ".tsv", ".prn",
   // vendor binary (".0" = wildcard for OPUS numbered extensions .0/.1/…)
-  ".wdf", ".spc", ".spa", ".ngs", ".spe", ".jdx", ".dx", ".0",
+  // .wxd (old WiRE 2/3) is accepted so the backend can answer with guidance
+  // (convert to .wdf via WiRE's Batch Converter) instead of a silent reject.
+  ".wdf", ".wxd", ".spc", ".spa", ".ngs", ".spe", ".jdx", ".dx", ".0",
   // containers
   ".mat", ".npy", ".npz", ".h5", ".hdf5", ".nxs", ".xml",
 ];

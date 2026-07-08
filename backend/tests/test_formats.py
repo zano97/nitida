@@ -75,6 +75,13 @@ def test_sniff_npy(tmp_path):
     assert bl.sniff_format(str(p), "arr.npy") == "npy"
 
 
+def test_wxd_gives_actionable_guidance(tmp_path):
+    p = tmp_path / "old_wire.wxd"
+    p.write_bytes(b"\x01\x02\x03\x04" * 32)
+    with pytest.raises(ValueError, match="Batch File Converter"):
+        bl.try_load(str(p), "old_wire.wxd")
+
+
 def test_recognized_but_corrupt_raises_clean_error(tmp_path):
     p = tmp_path / "broken.wdf"
     p.write_bytes(b"WDF1" + b"\x01" * 32)  # magic ok, body garbage

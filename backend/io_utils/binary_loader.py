@@ -122,6 +122,8 @@ def sniff_format(path: str, filename: Optional[str] = None) -> Optional[str]:
         return "hdf5"
     if ext == ".xml" and stripped.startswith(b"<"):
         return "xml"
+    if ext in (".wxd", ".wxc"):
+        return "wxd"
     if _is_numeric_ext(name):
         return "opus"
     return None
@@ -784,8 +786,23 @@ def _load_xml(path: str) -> LoadResult:
     )
 
 
+def _load_wxd(path: str) -> LoadResult:
+    """Old WiRE 2.x/3.x format — no open reader exists (as of 2026).
+
+    Recognized on purpose so the user gets actionable guidance instead of a
+    generic parse failure.
+    """
+    raise UnsupportedBinaryFormat(
+        "I file .wxd (WiRE 2/3) non hanno un lettore aperto. Due opzioni: "
+        "1) in WiRE usa il Batch File Converter per convertirli in .wdf "
+        "(che Nitida legge nativamente), oppure 2) esporta come .txt da WiRE "
+        "(File → Save As) e carica quello."
+    )
+
+
 _LOADERS = {
     "wdf": _load_wdf,
+    "wxd": _load_wxd,
     "opus": _load_opus,
     "spc": _load_spc,
     "jcamp": _load_jcamp,
