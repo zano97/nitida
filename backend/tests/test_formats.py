@@ -75,9 +75,61 @@ def test_sniff_npy(tmp_path):
     assert bl.sniff_format(str(p), "arr.npy") == "npy"
 
 
-def test_wxd_gives_actionable_guidance(tmp_path):
+def _build_synthetic_wxd(path, spectra, axis, origins=None):
+    """Emit a WiRE 2/3 .wxd container per the reverse-engineered layout."""
+    import struct
+    import zlib
+
+    def tagged(vals):
+        return b"".join(struct.pack("<Hd", 5, float(v)) for v in vals)
+
+    blobs = [zlib.compress(struct.pack("<Q", len(axis)) + tagged(axis) + b"\xc0\xff\xee\x01")]
+    for i, s in enumerate(spectra):
+        name = f"DataList{i}".encode("utf-16-le") + b"\x00\x00"
+        hdr = struct.pack("<II", 9, 0) + struct.pack("<I", len(name)) + name
+        hdr += b"\x0d\x00" + b"\x00" * 16 + struct.pack("<II", len(s), 0)
+        footer = b"\xc0\xff\xee\x01"
+        if origins is not None:
+            x, y = origins[i]
+            for pname, val in (("DataOriginValue0", y), ("DataOriginValue1", x)):
+                nb = pname.encode("utf-16-le") + b"\x00\x00"
+                footer += struct.pack("<I", len(nb)) + nb + struct.pack("<Hd", 5, float(val))
+        footer += b"\xc0\xff\xee\x01" + struct.pack("<I", 3)
+        blobs.append(zlib.compress(hdr + tagged(s) + footer))
+    path.write_bytes(b"#WXD" + b"0" * 40 + b".\n" + b"".join(blobs))
+
+
+def test_wxd_synthetic_map(tmp_path):
+    axis = np.linspace(1800, 1000, 24)
+    rng = np.random.default_rng(12)
+    origins = [(x, y) for y in (0.0, 100.0) for x in (0.0, 100.0, 200.0)]
+    spectra = rng.random((6, 24)) * 500
+    p = tmp_path / "map.wxd"
+    _build_synthetic_wxd(p, spectra, axis, origins)
+    df, mode, label, meta = bl.try_load(str(p), "map.wxd")
+    assert mode == "map"
+    assert "WXD" in label
+    _check_invariants(df, mode)
+    assert df.groupby(["x", "y"]).ngroups == 6
+    # pixel (1,1) = stage position (100, 100) = spectra[4]
+    got = df[(df.x == 1.0) & (df.y == 1.0)]["Intensity"].to_numpy()
+    assert np.allclose(np.sort(got), np.sort(spectra[4].astype(np.float32)))
+
+
+def test_wxd_synthetic_single(tmp_path):
+    axis = np.linspace(400, 1800, 32)
+    spec = np.random.default_rng(13).random((1, 32))
+    p = tmp_path / "single.wxd"
+    _build_synthetic_wxd(p, spec, axis)
+    df, mode, label, meta = bl.try_load(str(p), "single.wxd")
+    assert mode == "single"
+    _check_invariants(df, mode)
+    assert len(df) == 32
+
+
+def test_wxd_corrupt_gives_guidance(tmp_path):
     p = tmp_path / "old_wire.wxd"
-    p.write_bytes(b"\x01\x02\x03\x04" * 32)
+    p.write_bytes(b"#WXD" + b"\x01\x02\x03\x04" * 32)
     with pytest.raises(ValueError, match="Batch File Converter"):
         bl.try_load(str(p), "old_wire.wxd")
 

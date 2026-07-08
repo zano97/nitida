@@ -34,8 +34,6 @@ const ACCEPTED_EXTENSIONS = [
   // text
   ".txt", ".csv", ".dat", ".tsv", ".prn",
   // vendor binary (".0" = wildcard for OPUS numbered extensions .0/.1/…)
-  // .wxd (old WiRE 2/3) is accepted so the backend can answer with guidance
-  // (convert to .wdf via WiRE's Batch Converter) instead of a silent reject.
   ".wdf", ".wxd", ".spc", ".spa", ".ngs", ".spe", ".jdx", ".dx", ".0",
   // containers
   ".mat", ".npy", ".npz", ".h5", ".hdf5", ".nxs", ".xml",
@@ -373,7 +371,7 @@ export function LoadDataCard() {
               <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
                 <p className="text-sm font-medium">Auto-detected</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Vendor files are recognized from their content: Renishaw <span className="font-mono">.wdf</span>,
+                  Vendor files are recognized from their content: Renishaw <span className="font-mono">.wdf/.wxd</span>,
                   Bruker OPUS <span className="font-mono">.0/.1</span>, Thermo <span className="font-mono">.spc/.spa</span>,
                   Horiba <span className="font-mono">.ngs</span>, Princeton <span className="font-mono">.spe</span>,
                   JCAMP-DX, MATLAB <span className="font-mono">.mat</span> (incl. WITec export), NumPy, HDF5/NeXus —
