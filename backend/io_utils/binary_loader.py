@@ -95,6 +95,8 @@ def sniff_format(path: str, filename: Optional[str] = None) -> Optional[str]:
 
     if head.startswith(b"WDF1"):
         return "wdf"
+    if head.startswith(b"#WXD"):
+        return "wxd"
     if head.startswith(b"\x89HDF\r\n\x1a\n"):
         return "mat73" if ext == ".mat" else "hdf5"
     if b"MATLAB 5.0 MAT-file" in head[:116]:
@@ -787,17 +789,28 @@ def _load_xml(path: str) -> LoadResult:
 
 
 def _load_wxd(path: str) -> LoadResult:
-    """Old WiRE 2.x/3.x format — no open reader exists (as of 2026).
+    """Renishaw WiRE 2/3 .wxd — in-house clean-room reader.
 
-    Recognized on purpose so the user gets actionable guidance instead of a
-    generic parse failure.
+    Reverse-engineered from a real instrument map and validated value-by-value
+    (8.4M points) against WiRE's own .txt export of the same dataset. See
+    io_utils/vendored/wxd_reader.py for the format description.
     """
-    raise UnsupportedBinaryFormat(
-        "I file .wxd (WiRE 2/3) non hanno un lettore aperto. Due opzioni: "
-        "1) in WiRE usa il Batch File Converter per convertirli in .wdf "
-        "(che Nitida legge nativamente), oppure 2) esporta come .txt da WiRE "
-        "(File → Save As) e carica quello."
-    )
+    from io_utils.vendored.wxd_reader import read_wxd, WxdError
+
+    try:
+        axis, spectra, xpos, ypos, meta = read_wxd(path)
+    except WxdError as e:
+        raise UnsupportedBinaryFormat(
+            f"{e} Se il file non viene letto: in WiRE usa il Batch File "
+            f"Converter per convertirlo in .wdf, oppure esporta come .txt."
+        ) from e
+    label = "Renishaw WXD (WiRE 2/3)"
+    m = spectra.shape[0]
+    if m == 1:
+        return _normalize_single(axis, spectra[0], label, meta)
+    if xpos is not None and ypos is not None:
+        return _normalize_positions(axis, spectra, xpos, ypos, label + " map", meta)
+    return _normalize_collection(axis, spectra, label + " series", meta)
 
 
 _LOADERS = {

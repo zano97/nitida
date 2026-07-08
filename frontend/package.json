@@ -1,7 +1,7 @@
 {
   "name": "nitida-frontend",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.1.1",
   "type": "module",
   "description": "Nitida — modern React frontend for Raman spectroscopy analysis",
   "scripts": {
