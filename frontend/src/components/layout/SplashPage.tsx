@@ -119,7 +119,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
         }}
       >
         <Logo variant="d" size={24} withWordmark showTag />
-        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "2.1.2"}</div>
+        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "2.1.3"}</div>
       </div>
 
       <div
@@ -192,7 +192,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
               letterSpacing: "0.1em",
             }}
           >
-            <span>{ready ? "BACKEND PRONTO" : "AVVIO DEL BACKEND…"}</span>
+            <span>{ready ? "BACKEND READY" : "STARTING BACKEND…"}</span>
             <span>{String(Math.round(progress)).padStart(3, "0")}%</span>
           </div>
         </div>
@@ -206,7 +206,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
           {ready ? (
             <>Enter workspace <ChevronRight size={14} /></>
           ) : (
-            <><Loader2 size={14} className="animate-spin" style={{ marginRight: 6 }} /> Avvio del backend…</>
+            <><Loader2 size={14} className="animate-spin" style={{ marginRight: 6 }} /> Starting backend…</>
           )}
         </button>
       </div>

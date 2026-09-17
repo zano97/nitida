@@ -676,8 +676,13 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
     if point_data.empty:
         raise HTTPException(status_code=404, detail=f"No data at ({body.x}, {body.y})")
 
-    raman_shift = point_data['Raman_shift'].values
-    intensity = point_data['Intensity'].values
+    raman_shift = point_data['Raman_shift'].values.astype(float)
+    intensity = point_data['Intensity'].values.astype(float)
+
+    # Cosmic rays first, on the raw spectrum — the same order as the map workers
+    # (core/map_analysis.py), so a refit sees exactly what the map fit saw.
+    if getattr(session, 'cosmic_ray_removal', True):
+        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     # Apply background subtraction
     if session.background_subtracted:
@@ -692,9 +697,6 @@ async def refit_single_point(request: Request, body: RefitPointRequest):
         mask = (raman_shift >= session.crop_min) & (raman_shift <= session.crop_max)
         raman_shift = raman_shift[mask]
         intensity = intensity[mask]
-
-    if getattr(session, 'cosmic_ray_removal', True):
-        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     # If the caller switched peak shape after the initial map fit, don't trust
     # slot 4 of the stored popt — it means something different under a new shape.
