@@ -90,17 +90,57 @@ export interface FitRequest {
   max_iterations?: number;
 }
 
+/**
+ * What a fit was run ON and WITH, recorded by the backend when the fit ran
+ * (POST /fitting/fit) and returned with every fit result. The method / peak-shape
+ * selectors and the sample point can all be changed afterwards without refitting,
+ * so anything that labels fit results (CSV / JSON / XLSX export) reads this.
+ */
+export interface FitContext {
+  /** Engine that actually ran (lmfit falls back to curve_fit when not installed). */
+  method: FitMethod;
+  peak_shape: PeakShape;
+  /** (x, y) of the fitted spectrum — the snapped pixel, not the requested position. */
+  sample_coords: [number, number] | null;
+  /** true = no sample was picked, the fit ran on the map centre. */
+  sample_is_default?: boolean;
+  data_mode?: string | null;
+  /** ISO 8601, UTC. */
+  fitted_at?: string;
+}
+
+/** Optional client metadata for POST /fitting/export-results (the .xlsx export). */
+export interface FitResultsExportRequest {
+  /** User-entered peak assignments, indexed like `peaks`. */
+  labels?: (string | null)[];
+  /** Fallbacks only — the backend's own fit-time record wins. */
+  method?: FitMethod;
+  peak_shape?: PeakShape;
+  sample_coords?: [number, number] | null;
+  /** File name / sample label shown in the "Fit info" sheet. */
+  data_label?: string | null;
+}
+
 export interface FitResultResponse {
   success: boolean;
+  /** Absent only for results produced by an older backend. */
+  fit_context?: FitContext | null;
   popt: number[];
   num_peaks: number;
   r_squared?: number;
   redchi?: number;
   peaks: Array<{
+    /** 1-based peak number. */
+    index?: number;
     amplitude: number;
     position: number;
+    /** Raw width slot: HWHM γ (lorentzian), σ (gaussian), FWHM (voigt). */
     sigma?: number;
     fwhm: number;
+    /** Raw 4th slot: vestigial 0 for lorentzian/gaussian, η for voigt. */
+    baseline?: number;
+    /** Lorentzian fraction η: 1 (lorentzian), 0 (gaussian), fitted (voigt). */
+    eta?: number;
     assignment?: string;
   }>;
   stats?: Record<string, number>;

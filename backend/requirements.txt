@@ -46,7 +46,9 @@ jcamp==1.2.2
 h5py>=3.10
 
 # --- Plotting + export ---
-plotly>=5.14.0
+# plotly 7 dropped to_image(engine=...) and kaleido 0.2.1 support; the server-side
+# image path is still used (e.g. AI assistant attachments), so stay below 7.
+plotly>=5.14.0,<7
 kaleido==0.2.1          # pinned: >=1.x requires chromium binary
 openpyxl>=3.1.0          # Excel export
 

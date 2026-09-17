@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Image } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
@@ -12,8 +13,11 @@ import { PlotlyChart } from "@/components/charts/PlotlyChart";
 
 import { useAppStore } from "@/store/appStore";
 import { getMapResults } from "@/api/map";
-import { getSurfacePlot, getColorscales, getCameraPresets } from "@/api/visualization";
+import { getSurfacePlot, getColorscales, getCameraPresets, exportFigure } from "@/api/visualization";
 import { CustomParameterCalculator } from "@/components/map/CustomParameterCalculator";
+import { FigureExportButtons } from "@/components/charts/FigureExportButtons";
+import { EXPORT_PRESETS, type PlotlyGraphDivLike } from "@/lib/plotlyExport";
+import type { Surface3DPlotRequest } from "@/types/api";
 
 export function SurfacePanel({ parameters }: { parameters: string[] }) {
   const param = useAppStore((s) => s.surfaceParameter);
@@ -73,7 +77,42 @@ export function SurfacePanel({ parameters }: { parameters: string[] }) {
     }
   }, [cameraPreset, presets, setEye]);
 
-  const { data: plot, isFetching } = useQuery({
+  // One request object for the on-screen figure AND the HTML export, so the
+  // exported page always matches the screen.
+  const request = useMemo<Surface3DPlotRequest | null>(
+    () =>
+      param
+        ? {
+            parameter: param,
+            colorscale,
+            camera_preset: cameraPreset,
+            camera_eye: cameraPreset === "Custom" ? eye : undefined,
+            show_contours: contours,
+            opacity,
+            downsample,
+            max_points: maxPoints,
+            title: labels.title,
+            x_label: labels.xLabel,
+            y_label: labels.yLabel,
+            z_label: labels.zLabel,
+            fonts,
+            cmin: cmin ?? undefined,
+            cmax: cmax ?? undefined,
+            x_range: xRangeMin !== 0 || xRangeMax !== 0 ? [xRangeMin, xRangeMax] : undefined,
+            y_range: yRangeMin !== 0 || yRangeMax !== 0 ? [yRangeMin, yRangeMax] : undefined,
+            z_range: zRangeMin !== 0 || zRangeMax !== 0 ? [zRangeMin, zRangeMax] : undefined,
+          }
+        : null,
+    [
+      param, colorscale, cameraPreset, eye, contours, opacity, downsample, maxPoints, labels, fonts,
+      cmin, cmax, xRangeMin, xRangeMax, yRangeMin, yRangeMax, zRangeMin, zRangeMax,
+    ],
+  );
+
+  // Live graph div: the PNG/SVG export picks up a mouse-rotated camera from it.
+  const graphDivRef = useRef<PlotlyGraphDivLike | null>(null);
+
+  const { data: plot, isFetching, isPlaceholderData } = useQuery({
     queryKey: [
       "viz",
       "surface-plot",
@@ -92,27 +131,7 @@ export function SurfacePanel({ parameters }: { parameters: string[] }) {
       xRangeMin, xRangeMax, yRangeMin, yRangeMax, zRangeMin, zRangeMax,
       mapVersion,
     ],
-    queryFn: () =>
-      getSurfacePlot({
-        parameter: param!,
-        colorscale,
-        camera_preset: cameraPreset,
-        camera_eye: cameraPreset === "Custom" ? eye : undefined,
-        show_contours: contours,
-        opacity,
-        downsample,
-        max_points: maxPoints,
-        title: labels.title,
-        x_label: labels.xLabel,
-        y_label: labels.yLabel,
-        z_label: labels.zLabel,
-        fonts,
-        cmin: cmin ?? undefined,
-        cmax: cmax ?? undefined,
-        x_range: xRangeMin !== 0 || xRangeMax !== 0 ? [xRangeMin, xRangeMax] : undefined,
-        y_range: yRangeMin !== 0 || yRangeMax !== 0 ? [yRangeMin, yRangeMax] : undefined,
-        z_range: zRangeMin !== 0 || zRangeMax !== 0 ? [zRangeMin, zRangeMax] : undefined,
-      }),
+    queryFn: () => getSurfacePlot(request!),
     enabled: !!param,
     placeholderData: (prev) => prev,
   });
@@ -313,7 +332,22 @@ export function SurfacePanel({ parameters }: { parameters: string[] }) {
             figure={plot}
             height={720}
             loading={isFetching}
+            graphDivRef={graphDivRef}
           />
+          <div className="mt-3 flex flex-wrap items-center gap-3 border-t pt-3">
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Image className="h-3.5 w-3.5" /> Save this view
+            </span>
+            <FigureExportButtons
+              className="min-w-[260px] flex-1"
+              figure={plot}
+              basename={`nitida_surface_${param ?? "map"}`}
+              options={EXPORT_PRESETS.surface}
+              graphDivRef={graphDivRef}
+              disabled={!request || isPlaceholderData}
+              exportHtml={request ? () => exportFigure("surface", "html", { ...request }) : undefined}
+            />
+          </div>
         </CardContent>
       </Card>
     </div>

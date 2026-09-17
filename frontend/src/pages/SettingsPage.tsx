@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download, Upload, Save, Target, Power } from "lucide-react";
 import { toast } from "sonner";
+import axios from "axios";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,15 +19,7 @@ import {
   importSettings,
   applySettings,
 } from "@/api/settings";
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
+import { saveBlob } from "@/lib/saveFile";
 
 const MATERIAL_ICON_FALLBACK = ["Graphene", "Silicon", "Diamond", "MoS2", "h-BN", "Polyethylene"];
 
@@ -50,11 +43,20 @@ export function SettingsPage() {
   const { data: presets } = useQuery({ queryKey: ["settings", "presets"], queryFn: getPresets });
 
   const exportMut = useMutation({
-    mutationFn: () => exportSettings(),
-    onSuccess: (r) => {
+    mutationFn: async () => {
+      const r = await exportSettings();
       const name = presetName.trim() || "nitida_preset";
-      downloadBlob(r.blob, `${name}.json`);
-      toast.success("Preset exported");
+      // Native Save dialog in the desktop app; "cancelled" = user closed it.
+      return saveBlob(r.blob, `${name}.json`);
+    },
+    onSuccess: (result) => {
+      if (result === "saved") toast.success("Preset exported");
+    },
+    onError: (e) => {
+      // API errors are already toasted by the axios interceptor (src/api/client.ts);
+      // only report what it cannot see — a failed dialog or file write.
+      if (axios.isAxiosError(e) && e.response) return;
+      toast.error(`Preset export failed: ${e instanceof Error ? e.message : String(e)}`);
     },
   });
 

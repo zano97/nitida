@@ -1,5 +1,8 @@
 """End-to-end workflow test: upload → background → fit → map → heatmap → export."""
+import io
 import time
+
+import pandas as pd
 
 
 def test_full_workflow(client, fixtures_dir):
@@ -109,20 +112,45 @@ def test_full_workflow(client, fixtures_dir):
     })
     assert resp.status_code == 200
     assert resp.json()["parameter"] == "I_D_over_I_G"
+    # A user-typed name with a character Excel forbids in sheet titles.
+    resp = client.post("/api/map/custom-parameter", json={
+        "expression": "peak1_amp / peak2_amp", "name": "I_D/I_G",
+    })
+    assert resp.status_code == 200
 
-    # 14. Export CSV
+    # 14. Export CSV — one parameter (y×x grid) …
     resp = client.post("/api/viz/export-data", json={
         "format": "csv", "scope": "current", "parameter": "peak1_pos",
     })
     assert resp.status_code == 200
     assert len(resp.content) > 0
 
-    # 15. Export XLSX
+    # … and ONE file with every parameter: x, y, then a column per parameter,
+    # one row per pixel.
+    resp = client.post("/api/viz/export-data", json={"format": "csv", "scope": "all"})
+    assert resp.status_code == 200
+    wide = pd.read_csv(io.BytesIO(resp.content))
+    assert list(wide.columns[:2]) == ["x", "y"]
+    assert len(wide) == 9
+    for name in ("peak1_pos", "peak1_amp", "peak1_fwhm", "peak2_pos", "peak2_fwhm",
+                 "r_squared", "I_D_over_I_G", "I_D/I_G"):
+        assert name in wide.columns, name
+    assert "popt_json" not in wide.columns
+    available = client.get("/api/map/results").json()["available_parameters"]
+    assert list(wide.columns[2:]) == available
+
+    # 15. Export XLSX — "All parameters" first, then a grid sheet per parameter
     resp = client.post("/api/viz/export-data", json={
         "format": "excel", "scope": "all",
     })
     assert resp.status_code == 200
     assert len(resp.content) > 1000
+    sheets = pd.read_excel(io.BytesIO(resp.content), sheet_name=None)
+    assert list(sheets)[0] == "All parameters"
+    assert list(sheets["All parameters"].columns) == list(wide.columns)
+    assert len(sheets["All parameters"]) == 9
+    assert "I_D_I_G" in sheets and "popt_json" not in sheets
+    assert len(sheets) == 1 + len(available)
 
     # 16. Settings export
     resp = client.post("/api/settings/export")

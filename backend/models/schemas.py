@@ -2,8 +2,8 @@
 Pydantic models for Nitida API requests and responses.
 """
 
-from pydantic import BaseModel, Field
-from typing import List, Dict, Any, Optional, Tuple
+from pydantic import BaseModel, Field, field_validator
+from typing import List, Dict, Any, Literal, Optional, Tuple
 from enum import Enum
 
 
@@ -55,6 +55,21 @@ class LoadPathRequest(BaseModel):
     data_format: DataFormat = DataFormat.auto
     max_lines: Optional[int] = None
     downsample: Optional[int] = None
+    # Layout override for coordinate-less "Frame N" series (Renishaw text
+    # export); ignored for every other file type. "auto": perfect-square
+    # frame count (>= 4x4) → map, else collection. "map" + frame_map_width=W
+    # → W columns x (frames / W) rows.
+    frame_layout: Literal["auto", "collection", "map"] = "auto"
+    frame_map_width: Optional[int] = Field(default=None, ge=1)
+
+    @field_validator("frame_layout", mode="before")
+    @classmethod
+    def _normalize_frame_layout(cls, v):
+        if v is None:
+            return "auto"
+        if isinstance(v, str):
+            return v.strip().lower() or "auto"
+        return v
 
 
 class SpectrumRequest(BaseModel):

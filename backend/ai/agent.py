@@ -562,11 +562,13 @@ def _generate_fit_plot_png(session) -> Optional[bytes]:
         body = FitPlotRequest(
             variant="standard",
             show_components=True,
-            show_residuals=True,
+            show_residuals=False,
         )
+        # No residual strip here: it is a second subplot row now, and the
+        # assistant's image is only 800×500 — the fit itself would be cramped.
         fig = _build_fit_figure(
             raman_shift, intensity, popt, num_peaks, body,
-            show_residuals=True,
+            show_residuals=False,
             peak_shape=peak_shape,
         )
         title = "Fitted Raman spectrum"

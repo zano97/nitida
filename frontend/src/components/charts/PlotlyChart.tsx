@@ -2,9 +2,19 @@ import React from "react";
 import { createPortal } from "react-dom";
 import Plot from "react-plotly.js";
 import { Loader2, Maximize2, X } from "lucide-react";
+import { toast } from "sonner";
 import type { PlotlyJSON } from "@/types/api";
 import { cn } from "@/lib/utils";
 import { mergeSpectraLayout } from "@/lib/plotly-theme";
+import {
+  cloneJson,
+  copyViewState,
+  figureToBlob,
+  withTraceVisibility,
+  withViewState,
+  type PlotlyGraphDivLike,
+} from "@/lib/plotlyExport";
+import { saveBlob } from "@/lib/saveFile";
 
 export interface PlotlyPointEvent {
   x: number;
@@ -24,6 +34,10 @@ interface PlotlyChartProps {
   height?: number | string;
   className?: string;
   onPointClick?: (point: PlotlyPointEvent) => void;
+  /** Receives the live Plotly graph div (null after unmount) — lets an export
+   *  button carry the on-screen view (zoom of every axis, 3D camera, legend state)
+   *  into the image: `figureToBlob(withViewState(figure, graphDivRef.current), …)`. */
+  graphDivRef?: React.MutableRefObject<PlotlyGraphDivLike | null>;
 }
 
 const DEFAULT_CONFIG = {
@@ -33,7 +47,124 @@ const DEFAULT_CONFIG = {
   toImageButtonOptions: { format: "png", scale: 2 },
 };
 
-export function PlotlyChart({ figure, loading, height = 480, className, onPointClick }: PlotlyChartProps) {
+// Plotly's own camera glyph (src/fonts/ploticon.js), so the button looks unchanged.
+const CAMERA_ICON = {
+  width: 1000,
+  height: 1000,
+  path: "m500 450c-83 0-150-67-150-150 0-83 67-150 150-150 83 0 150 67 150 150 0 83-67 150-150 150z m400 150h-120c-16 0-34 13-39 29l-31 93c-6 15-23 28-40 28h-340c-16 0-34-13-39-28l-31-94c-6-15-23-28-40-28h-120c-55 0-100-45-100-100v-450c0-55 45-100 100-100h800c55 0 100 45 100 100v450c0 55-45 100-100 100z m-400-550c-138 0-250 112-250 250 0 138 112 250 250 250 138 0 250-112 250-250 0-138-112-250-250-250z m365 380c-19 0-35 16-35 35 0 19 16 35 35 35 19 0 35-16 35-35 0-19-16-35-35-35z",
+  transform: "matrix(1 0 0 -1 0 850)",
+};
+
+interface LiveGraphDiv extends PlotlyGraphDivLike {
+  _fullLayout?: { width?: number; height?: number };
+}
+
+// RAW figure behind each live graph div, refreshed on every Plotly update, so the
+// (module-level, hence referentially stable) modebar button can find it.
+const RAW_FIGURES = new WeakMap<object, PlotlyJSON>();
+
+/**
+ * Our replacement for Plotly's built-in "Download plot as a png".
+ * The built-in one ends in an `<a download>` click, which the Tauri webview
+ * silently drops on macOS (WKWebView) and Linux (WebKitGTK). This one renders the
+ * RAW figure at the on-screen size (×2) — so the image is legible in dark mode
+ * too — keeps the user's zoom / 3D camera, and saves through the native dialog.
+ *
+ * It MUST stay a module constant: Plotly.react compares configs by value but
+ * functions by reference, so a per-render `click` closure would make every React
+ * re-render a full Plotly.newPlot (zoom reset, WebGL scene rebuilt).
+ */
+const SAVE_PNG_BUTTON = {
+  name: "nitidaSavePng",
+  title: "Save plot as PNG",
+  icon: CAMERA_ICON,
+  click: (gd: LiveGraphDiv) => {
+    const figure = gd ? RAW_FIGURES.get(gd) : undefined;
+    if (!figure) return;
+    const width = gd._fullLayout?.width;
+    const height = gd._fullLayout?.height;
+    figureToBlob(withViewState(figure, gd), "png", { width, height, scale: 2 })
+      .then((blob) => saveBlob(blob, "nitida_plot.png"))
+      .then((result) => {
+        if (result === "saved") toast.success("Figure saved (PNG)");
+      })
+      .catch((e: unknown) => {
+        toast.error(`Figure export failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+  },
+};
+
+/**
+ * The objects handed to Plotly for one figure: a themed DEEP COPY of the layout and
+ * per-trace copies of the data.
+ *
+ * Plotly writes UI state back into whatever it is given, in place: a zoom sets
+ * `layout.<axis>.range` / `autorange`, a 3D rotation `scene.camera`, a legend click
+ * `trace.visible`. `figure` is shared — it is the react-query cache entry or a page
+ * memo, and the page exports from it — so it must never reach Plotly directly. A
+ * shallow `{...figure.layout}` is not enough: it copied `xaxis`/`yaxis` (through the
+ * theme merge) but shared `xaxis2`/`yaxis2`/`scene`, so a zoom on the 2-row fit
+ * figure mutated half of the page's figure and the export came out zoomed in x but
+ * full-range in y.
+ *
+ * The big numeric arrays are shared, not copied: Plotly never writes into them.
+ */
+function buildDisplayFigure(
+  figure: PlotlyJSON,
+  datarevision: number,
+  /** A fixed pixel height, "fill" (autosize to the container), or the figure's own. */
+  size: number | "fill" | undefined,
+) {
+  const layout = cloneJson({
+    ...mergeSpectraLayout(figure.layout as any),
+    autosize: true,
+    datarevision,
+  }) as Record<string, unknown>;
+  if (typeof size === "number") {
+    layout.height = size;
+  } else if (size === "fill") {
+    delete layout.height;
+    delete layout.width;
+  }
+  const data = ((figure.data ?? []) as unknown[]).map((trace) =>
+    trace && typeof trace === "object" && !Array.isArray(trace) ? { ...(trace as object) } : trace,
+  );
+  return { layout, data };
+}
+
+/**
+ * Counter that ticks when the app theme flips (ThemeProvider toggles the root
+ * element's class / data-theme). The display layout is memoised per figure and
+ * resolves the theme's CSS variables when it is built, so it has to be rebuilt then.
+ */
+function useThemeEpoch(): number {
+  const [epoch, setEpoch] = React.useState(0);
+  React.useEffect(() => {
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+    const observer = new MutationObserver(() => setEpoch((n) => n + 1));
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return epoch;
+}
+
+function withSaveImageButton(config: Record<string, unknown>): Record<string, unknown> {
+  const asArray = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+  return {
+    ...config,
+    modeBarButtonsToRemove: Array.from(new Set([...asArray(config.modeBarButtonsToRemove), "toImage"])),
+    modeBarButtonsToAdd: [...asArray(config.modeBarButtonsToAdd), SAVE_PNG_BUTTON],
+  };
+}
+
+export function PlotlyChart(props: PlotlyChartProps) {
+  const { figure, loading, height = 480, className } = props;
+  // Keep this wrapper hook-free: it returns early while there is no figure, and
+  // hooks on either side of an early return break React's hook ordering. All the
+  // stateful logic lives in <LivePlotlyChart>, mounted only once a figure exists.
   if (!figure) {
     return (
       <div
@@ -54,6 +185,21 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
       </div>
     );
   }
+  return <LivePlotlyChart {...props} figure={figure} />;
+}
+
+function LivePlotlyChart({
+  figure,
+  height = 480,
+  className,
+  onPointClick,
+  graphDivRef,
+}: PlotlyChartProps & { figure: PlotlyJSON }) {
+  React.useEffect(() => {
+    return () => {
+      if (graphDivRef) graphDivRef.current = null;
+    };
+  }, [graphDivRef]);
 
   // Force Plotly to render at exactly the requested height. Without this,
   // re-renders (e.g. flipping fill opacity, entering draw-mode in Crop)
@@ -94,12 +240,28 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
     };
   }, [expanded]);
 
-  const layout = {
-    ...mergeSpectraLayout(figure.layout as any),
-    autosize: true,
-    datarevision: revisionRef.current,
-    ...(numericHeight ? { height: numericHeight } : {}),
-  };
+  // Built once per figure (and per theme), NOT per render: the same objects go back
+  // to Plotly on every re-render, so the zoom / rotation / legend state Plotly wrote
+  // into them stays on screen, and nothing is ever written into `figure` itself.
+  const themeEpoch = useThemeEpoch();
+  const displayRef = React.useRef<{
+    figure: PlotlyJSON;
+    layout: Record<string, unknown>;
+    data: unknown[];
+  } | null>(null);
+  const display = React.useMemo(() => {
+    const next = buildDisplayFigure(figure, revisionRef.current, numericHeight);
+    // Same figure rebuilt (theme flip / new height): keep the user's current view
+    // (zoom, camera) and legend state.
+    const prev = displayRef.current;
+    if (prev && prev.figure === figure) {
+      copyViewState(next.layout, prev.layout);
+      next.data = withTraceVisibility(next.data, prev.data) ?? next.data;
+    }
+    displayRef.current = { figure, layout: next.layout, data: next.data };
+    return next;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [figure, numericHeight, themeEpoch]);
 
   // Click-handling strategy:
   //   1. `plotly_click` (via react-plotly's `onClick`) — fires on real data
@@ -169,20 +331,25 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
     };
   }, []);
 
-  // The fullscreen copy gets its own layout object (react-plotly mutates the
-  // layout it receives, so the two Plot instances must not share one) with the
-  // fixed height/width dropped so Plotly autosizes to the overlay.
-  const expandedLayout = React.useMemo(() => {
-    if (!expanded) return null;
-    const l: any = {
-      ...mergeSpectraLayout(figure.layout as any),
-      autosize: true,
-      datarevision: revisionRef.current,
-    };
-    delete l.height;
-    delete l.width;
-    return l;
-  }, [expanded, figure]);
+  const trackGraphDiv = (gd: any) => {
+    if (gd) RAW_FIGURES.set(gd, figure);
+    if (graphDivRef) graphDivRef.current = gd ?? null;
+    attachDomClick(gd);
+  };
+
+  const plotConfig = withSaveImageButton({
+    ...DEFAULT_CONFIG,
+    ...((figure.config as Record<string, unknown> | undefined) ?? {}),
+  });
+
+  // The fullscreen copy gets its OWN layout + traces (Plotly mutates what it is
+  // given, so the two Plot instances must not share them, nor touch `figure`), with
+  // the fixed height/width dropped so Plotly autosizes to the overlay.
+  const expandedDisplay = React.useMemo(
+    () => (expanded ? buildDisplayFigure(figure, revisionRef.current, "fill") : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [expanded, figure, themeEpoch],
+  );
 
   return (
     <div
@@ -205,7 +372,7 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
         <Maximize2 className="h-3.5 w-3.5" style={{ color: "var(--ink-muted, #666)" }} />
       </button>
       {expanded &&
-        expandedLayout &&
+        expandedDisplay &&
         createPortal(
           <div
             role="dialog"
@@ -256,26 +423,28 @@ export function PlotlyChart({ figure, loading, height = 480, className, onPointC
                 <X className="h-4 w-4" style={{ color: "var(--ink-muted, #666)" }} />
               </button>
               <Plot
-                data={figure.data as any}
-                layout={expandedLayout}
+                data={expandedDisplay.data as any}
+                layout={expandedDisplay.layout as any}
                 revision={revisionRef.current}
-                config={{ ...DEFAULT_CONFIG, ...((figure.config as any) ?? {}) }}
+                config={plotConfig as any}
                 style={{ width: "100%", height: "100%" }}
                 useResizeHandler
+                onInitialized={(_, gd) => RAW_FIGURES.set(gd, figure)}
+                onUpdate={(_, gd) => RAW_FIGURES.set(gd, figure)}
               />
             </div>
           </div>,
           document.body,
         )}
       <Plot
-        data={figure.data as any}
-        layout={layout}
+        data={display.data as any}
+        layout={display.layout as any}
         revision={revisionRef.current}
-        config={{ ...DEFAULT_CONFIG, ...((figure.config as any) ?? {}) }}
+        config={plotConfig as any}
         style={{ width: "100%", height }}
         useResizeHandler
-        onInitialized={(_, gd) => attachDomClick(gd)}
-        onUpdate={(_, gd) => attachDomClick(gd)}
+        onInitialized={(_, gd) => trackGraphDiv(gd)}
+        onUpdate={(_, gd) => trackGraphDiv(gd)}
         onClick={
           onPointClick
             ? (event: any) => {

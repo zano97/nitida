@@ -27,6 +27,11 @@ for pkg in (
     # collected; the pure-Python readers ride along harmlessly and this also
     # covers any lazy imports PyInstaller's static analysis would miss.
     "h5py", "renishawWiRE", "brukeropus", "spc_io", "jcamp",
+    # XLSX export (/viz/export-data): pandas only imports openpyxl lazily through
+    # import_optional_dependency("openpyxl"), which static analysis cannot see —
+    # without this the "All parameters" XLSX export is an HTTP 500 in the bundle.
+    # (et_xmlfile is openpyxl's writer dependency.)
+    "openpyxl", "et_xmlfile",
 ):
     try:
         d, b, h = collect_all(pkg)

@@ -19,12 +19,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SliderWithValue } from "@/components/common/SliderWithValue";
 import { NumberInput } from "@/components/common/NumberInput";
 
 import { useAppStore } from "@/store/appStore";
-import { uploadFile, loadFromPath, clearData, getDataInfo } from "@/api/data";
+import { uploadFile, loadFromPath, clearData, getDataInfo, type FrameLayout } from "@/api/data";
 import { getHealth } from "@/api/system";
+import { resetDatasetQueries } from "@/lib/datasetQueries";
 
 import { Dropzone } from "./Dropzone";
 import { FilePreview } from "./FilePreview";
@@ -66,6 +68,18 @@ export function LoadDataCard() {
   const [limitEnabled, setLimitEnabled] = useState(false);
   const [limitK, setLimitK] = useState(100);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  // Frame-series layout override (Renishaw / WiRE "Frame N" exports have no
+  // coordinates). "auto" sends nothing; the width is kept as text so that an empty
+  // box means "square map".
+  const [frameLayout, setFrameLayout] = useState<FrameLayout>("auto");
+  const [frameMapWidth, setFrameMapWidth] = useState("");
+  const parsedMapWidth = /^\d+$/.test(frameMapWidth.trim()) ? parseInt(frameMapWidth.trim(), 10) : NaN;
+  const mapWidthInvalid =
+    frameLayout === "map" && frameMapWidth.trim() !== "" && !(parsedMapWidth >= 1);
+  const frameSeriesOptions = {
+    frame_layout: frameLayout,
+    frame_map_width: frameLayout === "map" && parsedMapWidth >= 1 ? parsedMapWidth : undefined,
+  };
 
   // Path fallback
   const [pathMode, setPathMode] = useState(false);
@@ -85,8 +99,7 @@ export function LoadDataCard() {
       setPhase("idle");
       setErrorMessage(undefined);
       setProgress({ sent: 0, total: 0, startedAt: 0 });
-      qc.refetchQueries({ queryKey: ["data"] });
-      qc.refetchQueries({ queryKey: ["viz"] });
+      resetDatasetQueries(qc);
       toast.success("Session cleared — ready for a new file", { id: "clear-toast" });
     },
     onError: (err: unknown) => {
@@ -105,6 +118,7 @@ export function LoadDataCard() {
         data_format: "Auto",
         max_lines: limitEnabled ? limitK * 1000 : undefined,
         downsample: downsampleEnabled ? downsampleFactor : undefined,
+        ...frameSeriesOptions,
         signal: abortRef.current.signal,
         onUploadProgress: (e) => {
           const total = e.total ?? file.size;
@@ -125,8 +139,7 @@ export function LoadDataCard() {
     onSuccess: (r) => {
       setPhase("done");
       resetPipeline();
-      qc.refetchQueries({ queryKey: ["data"] });
-      qc.refetchQueries({ queryKey: ["viz"] });
+      resetDatasetQueries(qc);
       const fmt = r.data_format ? ` · detected format: ${r.data_format}` : "";
       toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra${fmt}`, { id: "upload-toast" });
       // Smooth scroll to the success view once it mounts
@@ -159,12 +172,12 @@ export function LoadDataCard() {
         data_format: "Auto",
         max_lines: limitEnabled ? limitK * 1000 : undefined,
         downsample: downsampleEnabled ? downsampleFactor : undefined,
+        ...frameSeriesOptions,
       });
     },
     onSuccess: (r) => {
       resetPipeline();
-      qc.refetchQueries({ queryKey: ["data"] });
-      qc.refetchQueries({ queryKey: ["viz"] });
+      resetDatasetQueries(qc);
       const fmt = r.data_format ? ` · detected format: ${r.data_format}` : "";
       toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra from path${fmt}`, {
         id: "load-path-toast",
@@ -201,7 +214,7 @@ export function LoadDataCard() {
   }, [uploadMut]);
 
   const isActive = phase === "uploading" || phase === "parsing";
-  const canSubmit = !!file && !isActive;
+  const canSubmit = !!file && !isActive && !mapWidthInvalid;
 
   return (
     <Card className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2">
@@ -335,7 +348,7 @@ export function LoadDataCard() {
                 <Button
                   size="lg"
                   onClick={() => loadPathMut.mutate()}
-                  disabled={!filePath.trim() || loadPathMut.isPending}
+                  disabled={!filePath.trim() || loadPathMut.isPending || mapWidthInvalid}
                 >
                   {loadPathMut.isPending ? (
                     <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading…</>
@@ -445,6 +458,52 @@ export function LoadDataCard() {
                         />
                       </div>
                     )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="frame-layout" className="text-sm font-medium">
+                      Frame-series layout
+                    </Label>
+                    <Select value={frameLayout} onValueChange={(v) => setFrameLayout(v as FrameLayout)}>
+                      <SelectTrigger id="frame-layout" className="h-9">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="auto">Auto</SelectItem>
+                        <SelectItem value="collection">Spectrum collection</SelectItem>
+                        <SelectItem value="map">Map</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {frameLayout === "map" && (
+                      <div className="space-y-1 pl-6">
+                        <Label htmlFor="frame-map-width" className="text-xs text-muted-foreground">
+                          Map width (columns)
+                        </Label>
+                        <Input
+                          id="frame-map-width"
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          step={1}
+                          placeholder="empty = square"
+                          value={frameMapWidth}
+                          onChange={(e) => setFrameMapWidth(e.target.value)}
+                          aria-invalid={mapWidthInvalid}
+                        />
+                        {mapWidthInvalid && (
+                          <p className="text-xs text-destructive">
+                            Enter a whole number of columns (1 or more), or leave it empty for a square map.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      For Renishaw / WiRE <span className="font-mono">Frame N</span> text exports, which carry
+                      no coordinates. <span className="font-medium">Auto</span> lays a perfect-square frame count
+                      (≥ 4×4) out as a square map; choose <span className="font-medium">Map</span> + width for
+                      rectangular maps, or <span className="font-medium">Spectrum collection</span> for time
+                      series. Ignored for every other file.
+                    </p>
                   </div>
                 </div>
               )}

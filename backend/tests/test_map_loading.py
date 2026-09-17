@@ -5,7 +5,9 @@ clean pixel grid, the long DataFrame must survive the map pipeline's
 pivot(index='y', columns='x'), and point-spectrum retrieval must work with
 the frontend's 0.5-tolerance coordinate matching. These tests exercise that
 whole chain — including the full HTTP upload flow — for the vendor-format
-map layouts (WITec .mat, HDF5 cubes, Renishaw WDF map/line branches).
+map layouts (WITec .mat, HDF5 cubes, Renishaw WDF map/line branches) and for
+the coordinate-less Renishaw "Frame N" text series, whose grid is inferred
+(square count) or chosen by the user (frame_layout / frame_map_width).
 """
 
 import io
@@ -262,3 +264,102 @@ def test_http_upload_corrupt_wdf_clean_400(client):
     )
     assert r.status_code == 400
     assert "WDF" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# 4. Coordinate-less Renishaw "Frame N" text series → map
+#    (grid inferred from a square frame count, or frame_layout="map" +
+#    frame_map_width chosen by the user)
+# ---------------------------------------------------------------------------
+
+def _frame_series_bytes(m, n=20, eol="\r\n"):
+    """Frame k (0-based) has the constant intensity k + 0.5."""
+    shift = np.linspace(500.0, 1500.0, n)
+    out = []
+    for k in range(m):
+        out.append(f"Frame {k + 1}{eol}")
+        out += [f"{s:.3f} {k + 0.5:.1f}{eol}" for s in shift]
+        out.append(eol)
+    return "".join(out).encode("ascii")
+
+
+def _load_frames(tmp_path, m, **opts):
+    from api.routes_data import _load_any
+
+    p = tmp_path / "frames.txt"
+    p.write_bytes(_frame_series_bytes(m))
+    return _load_any(str(p), "frames.txt", "Auto", None, **opts)
+
+
+def test_frame_series_square_map_pivot_compatibility(tmp_path):
+    df, mode, label, meta = _load_frames(tmp_path, 25)
+    assert mode == "map" and label.endswith("5×5 map)")
+    assert list(df.columns) == CANON
+    results = df.groupby(["x", "y"], as_index=False)["Intensity"].mean()
+    pivot = results.pivot(index="y", columns="x", values="Intensity")
+    assert pivot.shape == (5, 5) and not pivot.isna().any().any()
+    # row-major: pivot[y][x] is frame y * 5 + x
+    expected = np.arange(25).reshape(5, 5) + 0.5
+    np.testing.assert_allclose(pivot.to_numpy(), expected)
+
+
+def test_frame_series_user_width_map_pivot_compatibility(tmp_path):
+    """28 frames, width 7 → 7 columns × 4 rows; pivot is (rows, columns)."""
+    df, mode, label, meta = _load_frames(tmp_path, 28, frame_layout="map",
+                                         frame_map_width=7)
+    assert mode == "map" and label.endswith("7×4 map)")
+    assert set(df["x"].unique()) == {float(v) for v in range(7)}
+    assert set(df["y"].unique()) == {0.0, 1.0, 2.0, 3.0}
+    sizes = df.groupby(["x", "y"]).size()
+    assert sizes.count() == 28 and sizes.nunique() == 1 and sizes.iloc[0] == 20
+
+    results = df.groupby(["x", "y"], as_index=False)["Intensity"].mean()
+    pivot = results.pivot(index="y", columns="x", values="Intensity")
+    assert pivot.shape == (4, 7) and not pivot.isna().any().any()
+    np.testing.assert_allclose(pivot.to_numpy(), np.arange(28).reshape(4, 7) + 0.5)
+
+    # frontend click drift resolves to the right pixel: (5, 2) = frame 19
+    drifted = get_spectrum_from_point(df, 5.3, 1.6)
+    assert len(drifted) == 20
+    assert (drifted["x"].iloc[0], drifted["y"].iloc[0]) == (5.0, 2.0)
+    np.testing.assert_allclose(drifted["Intensity"].to_numpy(dtype=float), 19.5)
+
+
+def test_frame_series_collection_layouts_are_not_maps(tmp_path):
+    for opts in ({}, {"frame_layout": "collection"}):
+        df, mode, _, _ = _load_frames(tmp_path, 28, **opts)
+        assert mode == "collection"
+        assert (df["y"] == 0).all() and df["x"].max() == 27
+    # a square count the user does not want as a map
+    df, mode, _, _ = _load_frames(tmp_path, 25, frame_layout="collection")
+    assert mode == "collection" and df.groupby(["x", "y"]).ngroups == 25
+
+
+def test_http_upload_frame_series_user_width_map(client):
+    blob = _frame_series_bytes(28)
+    r = client.post(
+        "/api/data/upload",
+        files={"file": ("BEC_like.txt", blob, "text/plain")},
+        data={"data_format": "Auto", "frame_layout": "map", "frame_map_width": "4"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["data_mode"] == "map" and body["num_spectra"] == 28
+    assert body["data_format"] == "Renishaw frame series (text, 4×7 map)"
+
+    info = client.get("/api/data/info").json()
+    assert info["data_mode"] == "map"
+    assert info["x_range"] == [0.0, 3.0] and info["y_range"] == [0.0, 6.0]
+
+    spec = client.get("/api/data/spectrum", params={"x": 3, "y": 6})
+    assert spec.status_code == 200, spec.text
+    np.testing.assert_allclose(spec.json()["intensity"], 27.5)
+
+    # impossible width: clean, actionable 400 (count + the widths that fit)
+    r = client.post(
+        "/api/data/upload",
+        files={"file": ("BEC_like.txt", blob, "text/plain")},
+        data={"data_format": "Auto", "frame_layout": "map", "frame_map_width": "5"},
+    )
+    assert r.status_code == 400
+    assert "28 frames" in r.json()["detail"] and "2, 4, 7, 14" in r.json()["detail"]
