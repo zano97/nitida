@@ -151,6 +151,11 @@ jobs:
           prerelease: ${{ contains(steps.rel.outputs.tag, '-') }}
           args: ${{ matrix.args }}
           includeUpdaterJson: true   # emit latest.json (the updater manifest)
+          # Uploading the ~280 MB Windows installers to the Release API failed three
+          # times in a row on the v2.1.3 run ("Error saving asset" / "Error creating
+          # asset temp dir") while the build itself was fine. Let the action retry
+          # instead of losing a 25-minute build to a transient upload error.
+          retryAttempts: 3
 
   # Mirror the freshly-built installers to the PUBLIC releases repo so the site
   # and customers can download them (the source repo is private, so its release
