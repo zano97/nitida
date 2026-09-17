@@ -74,7 +74,19 @@ apiClient.interceptors.response.use(
     }
     return response;
   },
-  (error) => {
+  async (error) => {
+    // Blob endpoints (`postBlob`, responseType "blob") receive their ERROR body as a
+    // Blob too, so FastAPI's {"detail": "…"} was invisible and every failed export
+    // read "Request failed with status code 500". Unwrap it back into JSON.
+    const body = error?.response?.data;
+    if (typeof Blob !== "undefined" && body instanceof Blob) {
+      try {
+        const parsed = JSON.parse(await body.text());
+        if (parsed && typeof parsed === "object") error.response.data = parsed;
+      } catch {
+        /* not JSON — keep the generic message */
+      }
+    }
     // eslint-disable-next-line no-console
     console.error("[apiClient] error:", error?.config?.url, error?.response?.status, error?.message);
     // Note: callers should handle their own error toasts. We only emit a generic

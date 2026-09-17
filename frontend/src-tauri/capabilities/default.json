@@ -8,6 +8,8 @@
     "store:default",
     "shell:allow-open",
     "updater:default",
-    "process:default"
+    "process:default",
+    "dialog:allow-save",
+    "fs:allow-write-file"
   ]
 }

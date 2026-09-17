@@ -1,6 +1,6 @@
 [package]
 name = "nitida"
-version = "2.1.1"
+version = "2.1.2"
 description = "Nitida — Raman Analysis Suite"
 authors = ["Zanotti Lab · KU Leuven"]
 edition = "2021"
@@ -15,17 +15,30 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# VERSION PINS: the Tauri CLI refuses to build when a crate and its npm package
+# (@tauri-apps/api, @tauri-apps/plugin-*) differ in major.minor. npm is frozen by
+# package-lock.json, but Cargo.lock isn't committed, so a bare "2" let CI drift to
+# a newer crate minor (tauri-plugin-updater 2.11.0 vs npm 2.10.1) and break the
+# build. Each `~` pin below matches the minor in frontend/package-lock.json —
+# bump BOTH sides together.
+tauri = { version = "~2.11", features = [] }
 # Spawn + supervise the bundled Python backend as a sidecar process.
-tauri-plugin-shell = "2"
+tauri-plugin-shell = "~2.3"
 # Persist the (non-secret) license cache: key + last server timestamp + last
 # successful online validation. Lives in the OS app-data dir.
-tauri-plugin-store = "2"
+tauri-plugin-store = "~2.4"
 # Focus the existing window instead of launching a second backend.
 tauri-plugin-single-instance = "2"
 # In-app auto-updater (download + verify + install) and process control (relaunch).
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
+# Kept on the 2.10 line that shipped in v2.1.1 — the updater is the one component
+# that must never regress (a broken updater strands every installed copy).
+tauri-plugin-updater = "~2.10"
+tauri-plugin-process = "~2.3"
+# Native "Save as…" for every export (src/lib/saveFile.ts): dialog picks the path
+# (and adds it to the fs scope at runtime), fs writes the bytes. The webview's own
+# <a download> is a silent no-op on macOS (WKWebView) and Linux (WebKitGTK).
+tauri-plugin-dialog = "~2.7"
+tauri-plugin-fs = "~2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Pin (transitive via tauri → cookie): time 0.3.52 broke cookie 0.18.1's parser

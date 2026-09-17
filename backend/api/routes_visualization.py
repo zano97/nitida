@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -107,6 +108,14 @@ def _resolve_fonts(fonts: Optional[FontSizes]) -> FontSizes:
 
 def _fmt(text: Optional[str]) -> str:
     return format_latex_for_plotly(text or "")
+
+
+def _label(user_text: Optional[str], default: str) -> str:
+    """A label the user typed is LaTeX-like ("I_D/I_G" -> subscripts). A default built from a
+    parameter name is an identifier and must stay literal: "peak1_pos" rendered as "peak1ₚos"."""
+    if user_text:
+        return _fmt(user_text)
+    return default.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _get_working_spectrum(session, x: Optional[float], y: Optional[float], apply_processing: bool) -> Tuple[np.ndarray, np.ndarray]:
@@ -330,7 +339,16 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
         "rgba(0,180,180,0.35)",    # Cyan
     ]
 
-    fig = go.Figure()
+    # With residuals the figure is a 2-row shared-x subplot (fit on top, residual
+    # strip below). Without them it stays the plain single-row figure: go.Figure
+    # rejects row=/col= on a non-subplot figure, hence the empty kwargs.
+    if show_residuals:
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
+                            row_heights=[0.75, 0.25], vertical_spacing=0.03)
+        main: Dict[str, Any] = dict(row=1, col=1)
+    else:
+        fig = go.Figure()
+        main = {}
 
     # ── 1. Polynomial background (gray filled area) ──────────────────────
     if has_bg:
@@ -341,7 +359,7 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
             line=dict(color="rgba(100,100,100,1.0)", width=2.5, dash="dot"),
             name="Polynomial Background",
             hovertemplate="<b>Background:</b> %{y:.1f}<extra></extra>",
-        ))
+        ), **main)
 
     # ── 2. Individual peaks (filled from background level, NOT stacked) ──
     if body.show_components:
@@ -371,7 +389,7 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
                 x=raman_shift.tolist(), y=base_level.tolist(),
                 mode="lines", line=dict(width=0),
                 showlegend=False, hoverinfo="skip",
-            ))
+            ), **main)
             # Peak with fill from baseline
             fig.add_trace(go.Scatter(
                 x=raman_shift.tolist(), y=y_peak.tolist(),
@@ -384,7 +402,7 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
                     f"<b>Peak {i + 1}:</b> %{{y:.1f}}<br>"
                     f"<b>Pos:</b> {b_pos:.1f} cm⁻¹<extra></extra>"
                 ),
-            ))
+            ), **main)
 
     # ── 3. Experimental data (black dots, on ORIGINAL scale) ─────────────
     fig.add_trace(go.Scatter(
@@ -393,7 +411,7 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
         name="Experimental Data",
         marker=dict(size=4, color="black", opacity=0.6, symbol="circle"),
         hovertemplate="<b>Data:</b> %{y:.1f}<extra></extra>",
-    ))
+    ), **main)
 
     # ── 4. Total Fit (thick vermillion line, on top) ─────────────────────
     fig.add_trace(go.Scatter(
@@ -402,29 +420,57 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
         name="Total Fit",
         line=dict(color="rgb(213,94,0)", width=3.5),
         hovertemplate="<b>Fit:</b> %{y:.1f}<extra></extra>",
-    ))
+    ), **main)
+
+    # ── 5. Residuals (data − fit) in the bottom strip ────────────────────
+    # `intensity` is the processed (bg-subtracted) spectrum the optimiser saw, so
+    # intensity − fitted is the residual in BOTH branches (with a background,
+    # y_data − y_fit_total = (orig − bg) − fitted = the same thing) and matches
+    # FitResultResponse.residuals.
+    residual_lim = 1.0
+    if show_residuals:
+        residuals = np.asarray(intensity, dtype=float) - np.asarray(fitted, dtype=float)
+        finite = residuals[np.isfinite(residuals)]
+        peak_abs = float(np.max(np.abs(finite))) if finite.size else 0.0
+        residual_lim = peak_abs * 1.15 if peak_abs > 0 else 1.0
+        fig.add_trace(go.Scatter(
+            x=raman_shift.tolist(),
+            y=[float(v) if np.isfinite(v) else None for v in residuals],
+            mode="lines",
+            name="Residuals",
+            showlegend=False,
+            line=dict(color="rgb(0,114,178)", width=1.5),   # Okabe-Ito blue
+            fill="tozeroy",
+            fillcolor="rgba(0,114,178,0.15)",
+            hovertemplate="<b>Residual:</b> %{y:.1f}<extra></extra>",
+        ), row=2, col=1)
+        fig.add_hline(y=0, line=dict(color="#000000", width=1, dash="dash"), row=2, col=1)
 
     # ── Layout (publication quality) ─────────────────────────────────────
     title = body.title or "Raman Spectrum Deconvolution"
     x_label = body.x_label or "Raman Shift (cm⁻¹)"
     y_label = body.y_label or "Intensity (a.u.)"
 
+    axis_font = dict(size=fonts.axes, family="Arial, sans-serif", color="#000000")
+    tick_font = dict(size=fonts.ticks, family="Arial, sans-serif", color="#000000")
+    grid = dict(gridcolor="#E0E0E0", showgrid=True)
+
+    # In the 2-row layout `xaxis` is the (tick-less) top axis shared with row 2,
+    # so the x title lives on `xaxis2` — the bottom one — instead.
+    top_xaxis: Dict[str, Any] = dict(tickfont=tick_font, **grid)
+    if not show_residuals:
+        top_xaxis["title"] = dict(text=_fmt(x_label), font=axis_font)
+
     fig.update_layout(
         title=dict(
             text=_fmt(title), x=0.5, xanchor="center",
             font=dict(size=fonts.title, family="Arial, sans-serif", color="#000000"),
         ),
-        xaxis=dict(
-            title=dict(text=_fmt(x_label),
-                       font=dict(size=fonts.axes, family="Arial, sans-serif", color="#000000")),
-            tickfont=dict(size=fonts.ticks, family="Arial, sans-serif", color="#000000"),
-            gridcolor="#E0E0E0", showgrid=True,
-        ),
+        xaxis=top_xaxis,
         yaxis=dict(
-            title=dict(text=_fmt(y_label),
-                       font=dict(size=fonts.axes, family="Arial, sans-serif", color="#000000")),
-            tickfont=dict(size=fonts.ticks, family="Arial, sans-serif", color="#000000"),
-            gridcolor="#E0E0E0", showgrid=True,
+            title=dict(text=_fmt(y_label), font=axis_font),
+            tickfont=tick_font,
+            **grid,
         ),
         legend=dict(
             x=1.02, y=1, xanchor="left", yanchor="top",
@@ -435,11 +481,109 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
         plot_bgcolor="rgba(255,255,255,1)",
         paper_bgcolor="rgba(255,255,255,1)",
         hovermode="x unified",
-        height=600,
+        height=720 if show_residuals else 600,
         margin=dict(l=70, r=180, t=80, b=60),
     )
 
+    if show_residuals:
+        # The frontend theme only restyles xaxis/yaxis, so row 2 must carry its
+        # own fonts/grid explicitly. Symmetric range keeps the zero line centred.
+        fig.update_layout(
+            xaxis2=dict(
+                title=dict(text=_fmt(x_label), font=axis_font),
+                tickfont=tick_font,
+                zeroline=False,
+                **grid,
+            ),
+            yaxis2=dict(
+                title=dict(text=_fmt("Residual"), font=axis_font),
+                tickfont=tick_font,
+                zeroline=True, zerolinecolor="#000000", zerolinewidth=1,
+                range=[-residual_lim, residual_lim],
+                **grid,
+            ),
+        )
+
     return fig
+
+
+def _raw_fit_spectrum(session) -> Tuple[np.ndarray, np.ndarray]:
+    """Unprocessed spectrum at the point the fitting routes work on — the user-picked
+    sample, else the map centre. Mirrors routes_fitting._get_working_spectrum's point
+    selection exactly (NOT _get_working_spectrum(None, None), which falls back to
+    the FIRST pixel)."""
+    data = session.data
+    if session.custom_sample_coords:
+        cx, cy = session.custom_sample_coords
+        point = get_spectrum_from_point(data, cx, cy)
+    else:
+        unique_x = data['x'].unique()
+        unique_y = data['y'].unique()
+        mid_x = unique_x[len(unique_x) // 2]
+        mid_y = unique_y[len(unique_y) // 2]
+        point = data[(data['x'] == mid_x) & (data['y'] == mid_y)].sort_values('Raman_shift')
+    if point.empty:
+        return np.array([]), np.array([])
+    return (point['Raman_shift'].values.astype(float),
+            point['Intensity'].values.astype(float))
+
+
+def _fit_plot_inputs(session) -> Tuple[np.ndarray, np.ndarray, np.ndarray,
+                                       Optional[np.ndarray], Optional[np.ndarray]]:
+    """Arrays the fit figure is built from, shared by /fit-plot and /export-figure
+    so the exported figure is the same one the Fit page shows.
+
+    Returns (raman_shift, intensity, popt, original_intensity, background_curve);
+    the last two are None when no background subtraction is active.
+
+    Everything derives from the spectrum the optimiser actually saw, so the figure
+    is self-consistent: dots − Total Fit == the residual panel == the residuals the
+    fit endpoint reports. (It used to be rebuilt through the viz pipeline, which
+    with no user-picked sample reads the FIRST pixel while the fit runs on the map
+    CENTRE, and which removes cosmic rays before — not after — the background.)
+    """
+    # Local import keeps module import order independent; routes_fitting does not
+    # import this module, so there is no cycle.
+    from api.routes_fitting import _get_working_spectrum as _fit_target_spectrum
+
+    if session.data is None:
+        raise HTTPException(status_code=400, detail="No data loaded")
+
+    raman_shift, intensity = _fit_target_spectrum(session)
+    if raman_shift is None or len(raman_shift) == 0:
+        raise HTTPException(status_code=404, detail="No spectrum available at the fitted point")
+    raman_shift = np.asarray(raman_shift, dtype=float)
+    intensity = np.asarray(intensity, dtype=float)
+    popt = np.asarray(session.fit_params, dtype=float)
+
+    original_intensity = None
+    background_curve = None
+
+    if session.background_subtracted and session.background_params:
+        bg = dict(session.background_params)
+        method = bg.pop("method", "polynomial")
+        if method not in (None, "None", "none"):
+            # The background that was subtracted before fitting: same raw spectrum,
+            # same params, same crop as the fitting route.
+            raw_rs, raw_int = _raw_fit_spectrum(session)
+            if len(raw_rs):
+                bg_curve, _ = subtract_background(
+                    raw_rs, raw_int, method=method,
+                    exclude_regions=session.excluded_regions or None, **bg,
+                )
+                bg_curve = np.asarray(bg_curve, dtype=float)
+                if session.crop_min is not None and session.crop_max is not None:
+                    mask = (raw_rs >= session.crop_min) & (raw_rs <= session.crop_max)
+                    bg_curve = bg_curve[mask]
+                # Only overlay it when it lines up with the fitted axis; otherwise
+                # fall back to the plain processed view instead of a 500.
+                if len(bg_curve) == len(raman_shift):
+                    background_curve = bg_curve
+                    # Fitted data put back on the original intensity scale.
+                    original_intensity = bg_curve + intensity
+
+    return raman_shift, intensity, popt, original_intensity, background_curve
+
 
 
 @router.post("/fit-plot")
@@ -448,43 +592,11 @@ async def fit_plot(request: Request, body: FitPlotRequest):
     if session.fit_params is None or session.num_peaks == 0:
         raise HTTPException(status_code=400, detail="No fit results available")
 
-    # Processed (bg-subtracted + cropped) spectrum — the fit target
-    raman_shift, intensity = _get_working_spectrum(session, None, None, apply_processing=True)
-    popt = np.asarray(session.fit_params, dtype=float)
-
-    original_intensity = None
-    background_curve = None
-
-    if session.background_subtracted and session.background_params:
-        # Get raw spectrum at the same sample point (no processing at all)
-        orig_rs, orig_int = _get_working_spectrum(session, None, None, apply_processing=False)
-        if getattr(session, 'cosmic_ray_removal', True):
-            orig_rs, orig_int = remove_cosmic_rays(orig_rs, orig_int)
-
-        # Recalculate background on the cleaned original (same params)
-        bg = dict(session.background_params)
-        method = bg.pop("method", "polynomial")
-        if method not in (None, "None", "none"):
-            excluded = session.excluded_regions or None
-            bg_curve, _ = subtract_background(
-                orig_rs, orig_int, method=method,
-                exclude_regions=excluded, **bg,
-            )
-        else:
-            bg_curve = np.zeros_like(orig_rs)
-
-        # Apply the SAME crop so all arrays match raman_shift length
-        if session.crop_min is not None and session.crop_max is not None:
-            mask = (orig_rs >= session.crop_min) & (orig_rs <= session.crop_max)
-            orig_int = orig_int[mask]
-            bg_curve = bg_curve[mask]
-
-        original_intensity = orig_int
-        background_curve = bg_curve
+    raman_shift, intensity, popt, original_intensity, background_curve = _fit_plot_inputs(session)
 
     fig = _build_fit_figure(
         raman_shift, intensity, popt, session.num_peaks, body,
-        show_residuals=True,
+        show_residuals=body.show_residuals,
         original_intensity=original_intensity,
         background_curve=background_curve,
         peak_shape=getattr(session, 'peak_shape', 'lorentzian'),
@@ -612,7 +724,7 @@ def _build_heatmap_figure(session, body: HeatmapPlotRequest) -> go.Figure:
     colorscale = HEATMAP_COLORSCALES.get(body.colorscale, _smart_default_colorscale(body.parameter))
 
     fonts = _resolve_fonts(body.fonts)
-    colorbar_label = body.colorbar_label or body.parameter
+    colorbar_label = _label(body.colorbar_label, body.parameter)
 
     fig = go.Figure(data=go.Heatmap(
         x=x_vals, y=y_vals, z=z,
@@ -620,20 +732,20 @@ def _build_heatmap_figure(session, body: HeatmapPlotRequest) -> go.Figure:
         zmin=body.min_val, zmax=body.max_val,
         hovertemplate=(
             "x: %{x}<br>y: %{y}<br>"
-            + _fmt(colorbar_label) + ": %{z:.4g}<extra></extra>"
+            + colorbar_label + ": %{z:.4g}<extra></extra>"
         ) if body.show_values else None,
         colorbar=dict(
-            title=dict(text=_fmt(colorbar_label), font=dict(size=fonts.colorbar, family="Arial")),
+            title=dict(text=colorbar_label, font=dict(size=fonts.colorbar, family="Arial")),
             tickfont=dict(size=fonts.ticks, family="Arial"),
         ),
     ))
 
-    title = body.title or body.parameter
+    title = _label(body.title, body.parameter)
     x_label = body.x_label or "X Position (μm)"
     y_label = body.y_label or "Y Position (μm)"
 
     fig.update_layout(
-        title=dict(text=_fmt(title), font=dict(size=fonts.title, family="Arial"), x=0.5),
+        title=dict(text=title, font=dict(size=fonts.title, family="Arial"), x=0.5),
         xaxis=dict(
             title=dict(text=_fmt(x_label), font=dict(size=fonts.axes, family="Arial")),
             tickfont=dict(size=fonts.ticks, family="Arial"),
@@ -718,10 +830,10 @@ def _build_surface_figure(session, body: Surface3DPlotRequest) -> go.Figure:
     fig = go.Figure(data=[surface])
 
     fonts = _resolve_fonts(body.fonts)
-    title = body.title or body.parameter
+    title = _label(body.title, body.parameter)
     x_label = body.x_label or "X Position (μm)"
     y_label = body.y_label or "Y Position (μm)"
-    z_label = body.z_label or body.parameter
+    z_label = _label(body.z_label, body.parameter)
 
     camera_eye = body.camera_eye or CAMERA_PRESETS.get(body.camera_preset, CAMERA_PRESETS["Publication (45°)"])
 
@@ -737,7 +849,7 @@ def _build_surface_figure(session, body: Surface3DPlotRequest) -> go.Figure:
             backgroundcolor="rgb(250,250,250)", gridcolor="rgb(220,220,220)",
         ),
         zaxis=dict(
-            title=dict(text=_fmt(z_label), font=dict(size=fonts.axes, family="Arial")),
+            title=dict(text=z_label, font=dict(size=fonts.axes, family="Arial")),
             tickfont=dict(size=fonts.ticks, family="Arial"),
             backgroundcolor="rgb(250,250,250)", gridcolor="rgb(220,220,220)",
         ),
@@ -753,7 +865,7 @@ def _build_surface_figure(session, body: Surface3DPlotRequest) -> go.Figure:
         scene_dict["zaxis"]["range"] = body.z_range
 
     fig.update_layout(
-        title=dict(text=_fmt(title), font=dict(size=fonts.title, family="Arial"), x=0.5),
+        title=dict(text=title, font=dict(size=fonts.title, family="Arial"), x=0.5),
         scene=scene_dict,
         paper_bgcolor="white", font=dict(family="Arial"),
         height=720, margin=dict(l=10, r=10, t=80, b=10),
@@ -923,12 +1035,12 @@ async def profile_cut_plot(request: Request, body: ProfileCutPlotRequest):
         line=dict(color="#1f77b4", width=2),
         connectgaps=False,
     ))
-    title = body.title or f"Profile cut — {body.parameter}"
+    title = _label(body.title, f"Profile cut — {body.parameter}")
     x_label = body.x_label or axis_label
-    y_label = body.y_label or body.parameter
+    y_label = _label(body.y_label, body.parameter)
     fig.update_layout(
-        title=_fmt(title),
-        xaxis_title=_fmt(x_label), yaxis_title=_fmt(y_label),
+        title=title,
+        xaxis_title=_fmt(x_label), yaxis_title=y_label,
         height=400, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
     )
     result = fig.to_dict()
@@ -950,11 +1062,13 @@ def _figure_for_export(session, plot_type: str, body: Dict[str, Any]) -> go.Figu
     if plot_type == "fit" or plot_type == "publication_fit":
         if session.fit_params is None or session.num_peaks == 0:
             raise HTTPException(status_code=400, detail="No fit results")
-        raman_shift, intensity = _get_working_spectrum(session, None, None, apply_processing=True)
-        popt = np.asarray(session.fit_params, dtype=float)
+        raman_shift, intensity, popt, original_intensity, background_curve = _fit_plot_inputs(session)
         req = FitPlotRequest(**body)
+        # "publication_fit" (server-only variant) stays residual-free.
         return _build_fit_figure(raman_shift, intensity, popt, session.num_peaks, req,
-                                 show_residuals=(plot_type == "fit"),
+                                 show_residuals=(plot_type == "fit" and req.show_residuals),
+                                 original_intensity=original_intensity,
+                                 background_curve=background_curve,
                                  peak_shape=getattr(session, 'peak_shape', 'lorentzian'))
     if plot_type == "spectrum":
         req = SpectrumPlotRequest(**body)
@@ -1003,62 +1117,216 @@ async def export_figure(request: Request, body: ExportFigureRequest):
 
 
 # ---------------------------------------------------------------------------
-# Export data (CSV / XLSX)
+# Export data (CSV / XLSX / JSON)
 # ---------------------------------------------------------------------------
+
+# Map results that are not a number per pixel (popt_json = the comma-joined raw
+# fit vector, kept only so a pixel can be re-fitted) — never exported as a column.
+_NON_TABULAR_RESULTS = frozenset({"popt_json"})
+_WIDE_SHEET_NAME = "All parameters"
+_XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _numeric_map_pivots(map_results: Dict[str, pd.DataFrame],
+                        parameters: Optional[List[str]] = None) -> Dict[str, pd.DataFrame]:
+    """Exportable pivots (index = y, columns = x) as float frames, in the order the
+    analysis produced them: peakN_pos/amp/fwhm[/eta] …, fit statistics, band ratios,
+    then the user's custom parameters — the same order as the parameter dropdowns.
+
+    `parameters` (optional) restricts the selection; an unknown name is a 404.
+    Anything that is not numeric per pixel is skipped instead of failing the export.
+    """
+    if parameters:
+        missing = [name for name in parameters if name not in map_results]
+        if missing:
+            raise HTTPException(status_code=404,
+                                detail=f"Parameter '{missing[0]}' not found")
+        wanted = set(parameters)
+    else:
+        wanted = None
+
+    pivots: Dict[str, pd.DataFrame] = {}
+    for name, pivot in map_results.items():
+        if name in _NON_TABULAR_RESULTS or (wanted is not None and name not in wanted):
+            continue
+        try:
+            pivots[str(name)] = pivot.astype(float)
+        except (ValueError, TypeError):
+            continue
+    return pivots
+
+
+# The first two columns of the wide table. They always mean "pixel position".
+_COORDINATE_COLUMNS = ("x", "y")
+
+
+def _wide_parameter_titles(names: List[str]) -> Dict[str, str]:
+    """Column title of every parameter in the wide table (parameter name → title).
+
+    Custom parameter names are user-typed, so one can be called "x" or "y" — it used
+    to silently REPLACE the coordinate column of the same name. The coordinates win:
+    a colliding parameter (compared case-insensitively, a table with both "x" and
+    "X" is just as ambiguous) becomes "x (parameter)". Should that title be another
+    parameter's name too, it becomes "x (parameter 2)", "x (parameter 3)", … —
+    deterministic, and every other parameter keeps its exact name.
+    """
+    reserved = {c.lower() for c in _COORDINATE_COLUMNS}
+    taken = {name for name in names if name.lower() not in reserved}
+    titles: Dict[str, str] = {}
+    for name in names:
+        if name.lower() not in reserved:
+            titles[name] = name
+            continue
+        candidate = f"{name} (parameter)"
+        n = 2
+        while candidate in taken:
+            candidate = f"{name} (parameter {n})"
+            n += 1
+        taken.add(candidate)
+        titles[name] = candidate
+    return titles
+
+
+def _map_results_wide_table(pivots: Dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """One row per map pixel: x, y, then one column per parameter.
+
+    Rows run y-major (every x of the first y, then the next y …), i.e. the reading
+    order of the heatmap grid. A pixel without a value (failed fit, 0/0 ratio, hole
+    in a non-rectangular map) keeps its row with an empty (NaN) cell.
+
+    "x" and "y" are always the coordinates; a parameter with one of those names is
+    retitled by `_wide_parameter_titles` (CSV, XLSX "All parameters" sheet and JSON
+    all come from this one frame).
+    """
+    x_col, y_col = _COORDINATE_COLUMNS
+    if not pivots:
+        return pd.DataFrame(columns=[x_col, y_col])
+    template = next(iter(pivots.values()))
+    ys = np.asarray(template.index, dtype=float)
+    xs = np.asarray(template.columns, dtype=float)
+    columns: Dict[str, np.ndarray] = {
+        x_col: np.tile(xs, len(ys)),
+        y_col: np.repeat(ys, len(xs)),
+    }
+    titles = _wide_parameter_titles(list(pivots))
+    for name, pivot in pivots.items():
+        # Every pivot shares the analysis grid; reindex is a no-op then, and keeps
+        # the rows aligned (NaN-filled) should one ever differ.
+        aligned = pivot.reindex(index=template.index, columns=template.columns)
+        columns[titles[name]] = aligned.to_numpy(dtype=float).ravel()
+    return pd.DataFrame(columns)
+
+
+def _safe_sheet_name(name: str, used: set) -> str:
+    """A legal, unique Excel sheet title for a (user-typed) parameter name.
+
+    Excel forbids [ ] : * ? / \\ in titles, caps them at 31 characters, rejects a
+    leading/trailing apostrophe and the reserved name "History", and compares
+    titles case-insensitively. A custom parameter called "I_D/I_G" used to crash
+    the whole XLSX export. `used` holds the lower-cased titles taken so far.
+    """
+    cleaned = re.sub(r"[\[\]:*?/\\]", "_", str(name)).strip().strip("'").strip()
+    if not cleaned:
+        cleaned = "parameter"
+    if cleaned.lower() == "history":
+        cleaned = "History_"
+    candidate = cleaned[:31]
+    n = 2
+    while candidate.lower() in used:
+        suffix = f"_{n}"
+        candidate = cleaned[:31 - len(suffix)] + suffix
+        n += 1
+    used.add(candidate.lower())
+    return candidate
+
+
+def _attachment(filename: str) -> Dict[str, str]:
+    """Content-Disposition with a header-safe file name (HTTP headers are latin-1;
+    a parameter named e.g. "Γ_G" or "I_D/I_G" must not break the response)."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", filename).strip("_") or "nitida_export"
+    return {"Content-Disposition": f'attachment; filename="{safe}"'}
+
 
 @router.post("/export-data")
 async def export_data(request: Request, body: ExportDataRequest):
+    """Tabular export of the map results.
+
+    * csv + scope "current": the y×x grid of ONE parameter (unchanged).
+    * csv + scope "all": ONE wide table — x, y, then every parameter.
+    * excel: first sheet "All parameters" (the same wide table), then one y×x grid
+      sheet per parameter.
+    * json: the wide table as {"columns": [...], "rows": [{...}, …]} (NaN → null).
+    """
     session = request.state.session
     if session.map_results is None:
         raise HTTPException(status_code=400, detail="No map results available")
 
-    if body.format.value == "csv":
-        if body.scope == "current":
-            param = body.parameter or next(iter(session.map_results.keys()))
-            if param not in session.map_results:
-                raise HTTPException(status_code=404, detail=f"Parameter '{param}' not found")
-            buf = io.StringIO()
-            session.map_results[param].to_csv(buf)
-            filename = f"nitida_{param}.csv"
-            return Response(
-                content=buf.getvalue().encode("utf-8"),
-                media_type="text/csv",
-                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-            )
-        # scope == "all": zip all parameters into one long CSV
-        frames = []
-        for name, pivot in session.map_results.items():
-            melted = pivot.reset_index().melt(id_vars=pivot.index.name or "index",
-                                              var_name="x", value_name=name)
-            frames.append(melted.set_index([pivot.index.name or "index", "x"])[name])
-        combined = pd.concat(frames, axis=1).reset_index()
+    fmt = body.format.value
+
+    if fmt == "csv" and body.scope == "current":
+        exportable = [k for k in session.map_results if k not in _NON_TABULAR_RESULTS]
+        param = body.parameter or (exportable[0] if exportable else None)
+        if param is None or param not in session.map_results:
+            raise HTTPException(status_code=404, detail=f"Parameter '{param}' not found")
         buf = io.StringIO()
-        combined.to_csv(buf, index=False)
+        session.map_results[param].to_csv(buf)
         return Response(
             content=buf.getvalue().encode("utf-8"),
             media_type="text/csv",
-            headers={"Content-Disposition": 'attachment; filename="nitida_all_parameters.csv"'},
+            headers=_attachment(f"nitida_map_{param}.csv"),
         )
 
-    if body.format.value == "excel":
+    pivots = _numeric_map_pivots(session.map_results, body.parameters)
+    if not pivots:
+        raise HTTPException(status_code=400, detail="No numeric map parameters to export")
+    wide = _map_results_wide_table(pivots)
+
+    if fmt == "csv":
+        buf = io.StringIO()
+        wide.to_csv(buf, index=False, na_rep="")
+        return Response(
+            content=buf.getvalue().encode("utf-8"),
+            media_type="text/csv",
+            headers=_attachment("nitida_map_all_parameters.csv"),
+        )
+
+    if fmt == "excel":
         buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-            for name, pivot in session.map_results.items():
-                sheet_name = name[:31]
-                pivot.to_excel(writer, sheet_name=sheet_name)
+        try:
+            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                wide.to_excel(writer, sheet_name=_WIDE_SHEET_NAME, index=False)
+                writer.sheets[_WIDE_SHEET_NAME].freeze_panes = "C2"
+                used = {_WIDE_SHEET_NAME.lower()}
+                for name, pivot in pivots.items():
+                    pivot.to_excel(writer, sheet_name=_safe_sheet_name(name, used))
+        except ImportError as exc:  # openpyxl missing from the bundle
+            logger.exception("XLSX export unavailable")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Excel export is unavailable in this build ({exc}). "
+                       "Use the CSV export instead.",
+            )
         return Response(
             content=buf.getvalue(),
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": 'attachment; filename="nitida_all_parameters.xlsx"'},
+            media_type=_XLSX_MEDIA_TYPE,
+            headers=_attachment("nitida_map_all_parameters.xlsx"),
         )
 
-    if body.format.value == "json":
-        payload = {name: pivot.to_dict() for name, pivot in session.map_results.items()}
+    if fmt == "json":
         import json
+        import math
+        names = list(wide.columns)
+        # NaN/inf are not valid JSON → null (explicit loop: DataFrame.where(…, None)
+        # behaves differently across pandas versions).
+        rows = [
+            {name: (value if math.isfinite(value) else None) for name, value in zip(names, row)}
+            for row in wide.to_numpy(dtype=float).tolist()
+        ]
+        payload = {"columns": names, "rows": rows}
         return Response(
-            content=json.dumps(payload, indent=2).encode("utf-8"),
+            content=json.dumps(payload, indent=2, allow_nan=False).encode("utf-8"),
             media_type="application/json",
-            headers={"Content-Disposition": 'attachment; filename="nitida_results.json"'},
+            headers=_attachment("nitida_map_all_parameters.json"),
         )
 
     raise HTTPException(status_code=400, detail=f"Unsupported format '{body.format}'")

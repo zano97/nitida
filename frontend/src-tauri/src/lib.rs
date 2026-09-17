@@ -97,6 +97,9 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         // Enables relaunch()/exit() from the frontend after an update installs.
         .plugin(tauri_plugin_process::init())
+        // Native save dialog + file write used by every export (src/lib/saveFile.ts).
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .manage(Backend::default())
         .setup(|app| {
             // In-app auto-updater (desktop only). The frontend calls check() /

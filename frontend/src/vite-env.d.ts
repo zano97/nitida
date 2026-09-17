@@ -37,3 +37,10 @@ declare module "react-plotly.js" {
   const Plot: React.ComponentType<PlotParams>;
   export default Plot;
 }
+
+// The dist bundle react-plotly.js loads internally. Imported directly (lazily) by
+// src/lib/plotlyExport.ts for Plotly.toImage, so there is only ONE Plotly copy.
+declare module "plotly.js/dist/plotly" {
+  import * as Plotly from "plotly.js";
+  export default Plotly;
+}

@@ -19,7 +19,7 @@ from models.schemas import (
 )
 from io_utils.file_loader import (
     process_standard_format, process_leuven_format, process_custom_format,
-    detect_format,
+    process_frame_series, detect_format, normalize_frame_options,
 )
 from io_utils import binary_loader
 
@@ -27,33 +27,40 @@ router = APIRouter()
 
 
 def _load_any(path: str, original_filename: str, data_format: str,
-              max_lines: Optional[int]):
+              max_lines: Optional[int], frame_layout: str = "auto",
+              frame_map_width: Optional[int] = None):
     """Synchronous load helper — runs in a thread executor.
 
     Order: binary/vendor sniffing first (magic bytes + extension); if the file
     isn't a recognized vendor format, fall back to the legacy text pipeline
     unchanged. Returns (DataFrame, data_mode, format_label, metadata).
+
+    ``frame_layout`` / ``frame_map_width`` are the user's layout override for
+    coordinate-less "Frame N" series; every other file type ignores them.
     """
     fmt = str(data_format).lower()
     if fmt in ("auto", ""):
         result = binary_loader.try_load(path, original_filename)
         if result is not None:
             return result
-    # Text pipeline (exactly the pre-existing behavior)
+    # Text pipeline (pre-existing behavior + the "Frame N" series export)
     file_content = _read_text_file(path)
-    df, mode, label = _parse_file_content(file_content, data_format, max_lines)
-    return df, mode, label, {}
+    return _parse_file_content(
+        file_content, data_format, max_lines, frame_layout, frame_map_width,
+    )
 
 
 def _parse_file_content(
     file_content: str, data_format: str, max_lines: Optional[int],
-) -> Tuple[pd.DataFrame, str, str]:
+    frame_layout: str = "auto", frame_map_width: Optional[int] = None,
+) -> Tuple[pd.DataFrame, str, str, dict]:
     """Synchronous parse helper — runs in a thread executor.
 
-    Returns (DataFrame, data_mode, resolved_format) where data_mode is "map",
-    "single", or "collection", and resolved_format is the concrete format
-    used ("Standard", "Leuven", or "Custom") — useful when the caller asked
-    for "Auto".
+    Returns (DataFrame, data_mode, resolved_format, metadata) where data_mode
+    is "map", "single", or "collection", and resolved_format is the concrete
+    format used ("Standard", "Leuven", "Custom", or a descriptive
+    "Renishaw frame series (…)" label) — useful when the caller asked for
+    "Auto".
     """
     fmt = str(data_format).lower()
     if fmt in ("auto", ""):
@@ -63,17 +70,61 @@ def _parse_file_content(
         resolved = str(data_format)
 
     if fmt == "leuven":
-        return process_leuven_format(file_content, max_lines), "map", "Leuven"
+        return process_leuven_format(file_content, max_lines), "map", "Leuven", {}
+    if fmt.replace("_", "").replace("-", "").replace(" ", "") == "frameseries":
+        # Coordinate-less "Frame N" export. Layout "auto": square count (from
+        # 4x4) → map, else collection; "collection" / "map" (+ width) are the
+        # user's override. Impossible requests raise an actionable ValueError.
+        return process_frame_series(
+            file_content, max_lines, layout=frame_layout, map_width=frame_map_width,
+        )
     if fmt == "custom":
         df, mode = process_custom_format(file_content, max_lines)
-        return df, mode, "Custom"
-    return process_standard_format(file_content, max_lines), "map", "Standard"
+        return df, mode, "Custom", {}
+    return process_standard_format(file_content, max_lines), "map", "Standard", {}
+
+
+# Byte-order marks → codec. UTF-32 first: its LE mark starts with UTF-16's.
+_BOM_CODECS = (
+    (b"\xff\xfe\x00\x00", "utf-32"),
+    (b"\x00\x00\xfe\xff", "utf-32"),
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+    (b"\xff\xfe", "utf-16"),   # Excel "Unicode Text" (UTF-16 LE)
+    (b"\xfe\xff", "utf-16"),
+)
+
+
+def _sniff_text_encoding(path: str) -> Optional[str]:
+    """Codec announced by the file's byte-order mark, or None (no BOM)."""
+    with open(path, 'rb') as f:
+        head = f.read(4)
+    for bom, codec in _BOM_CODECS:
+        if head.startswith(bom):
+            return codec
+    return None
 
 
 def _read_text_file(path: str) -> str:
-    """Synchronous file read — runs in a thread executor."""
-    with open(path, 'r', errors='replace') as f:
+    """Synchronous file read — runs in a thread executor.
+
+    A byte-order mark decides the codec: a UTF-8 BOM decoded with a
+    double-byte locale codec (GBK / Big5 / cp949 on Chinese / Korean Windows)
+    swallows the first letter of the file (the third BOM byte pairs up with
+    the "F" of "Frame 1" into one CJK character) and the format detection
+    fails; UTF-16 (Excel "Unicode Text") is unreadable with any 8-bit codec. Files without a BOM are read exactly as before:
+    locale codec, undecodable bytes replaced.
+    """
+    encoding = _sniff_text_encoding(path)
+    with open(path, 'r', encoding=encoding, errors='replace') as f:
         return f.read()
+
+
+def _frame_options(frame_layout, frame_map_width):
+    """Validated ``(frame_layout, frame_map_width)`` or a clean HTTP 400."""
+    try:
+        return normalize_frame_options(frame_layout, frame_map_width)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 def get_spectrum_from_point(data: pd.DataFrame, x, y) -> pd.DataFrame:
@@ -174,8 +225,14 @@ async def upload_file(
     data_format: str = Form("Auto"),
     max_lines: Optional[int] = Form(None),
     downsample: Optional[int] = Form(None),
+    frame_layout: str = Form("auto"),
+    frame_map_width: Optional[int] = Form(None),
 ):
     """Upload and parse a Raman data file.
+
+    ``frame_layout`` ("auto" | "collection" | "map") and ``frame_map_width``
+    (int >= 1, frames per map row) override the layout of coordinate-less
+    "Frame N" series; they are ignored for every other file type.
 
     Streams the multipart payload to a temporary file in 4 MB chunks so that
     arbitrarily large uploads (multi-GB Raman maps) do not materialise the
@@ -184,6 +241,7 @@ async def upload_file(
     which still triggers finally).
     """
     session = request.state.session
+    frame_layout, frame_map_width = _frame_options(frame_layout, frame_map_width)
 
     tmp_path: Optional[str] = None
     try:
@@ -204,7 +262,8 @@ async def upload_file(
         # Sniff + parse from disk in a worker thread (binary vendor formats
         # first, legacy text pipeline as fallback).
         data, data_mode, resolved_format, file_meta = await asyncio.to_thread(
-            _load_any, tmp_path, file.filename or '', data_format, max_lines
+            _load_any, tmp_path, file.filename or '', data_format, max_lines,
+            frame_layout, frame_map_width,
         )
 
         if data.empty:
@@ -255,6 +314,9 @@ async def load_from_path(request: Request, body: LoadPathRequest):
     stays responsive (concurrent /api/data/info polls etc. keep working).
     """
     session = request.state.session
+    frame_layout, frame_map_width = _frame_options(
+        body.frame_layout, body.frame_map_width
+    )
 
     if not body.file_path or not os.path.exists(body.file_path):
         raise HTTPException(status_code=404, detail=f"File not found: {body.file_path}")
@@ -266,7 +328,8 @@ async def load_from_path(request: Request, body: LoadPathRequest):
             body.data_format.value if hasattr(body.data_format, 'value') else str(body.data_format)
         )
         data, data_mode, resolved_format, file_meta = await asyncio.to_thread(
-            _load_any, body.file_path, body.file_path, data_format_str, body.max_lines
+            _load_any, body.file_path, body.file_path, data_format_str,
+            body.max_lines, frame_layout, frame_map_width,
         )
 
         if data.empty:

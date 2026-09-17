@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Activity, Play, Download, CheckCircle2, AlertTriangle, Scale, Tag, Star, Loader2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import axios from "axios";
+import { Activity, Play, Download, CheckCircle2, AlertTriangle, Scale, Tag, Star, Loader2, FileSpreadsheet, FileJson, Sheet } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -22,9 +23,18 @@ import { useAppStore, type ManualPeak, type PeakSelectionMode } from "@/store/ap
 import { getDataInfo } from "@/api/data";
 import { getSystemStatus } from "@/api/system";
 import { getPresets, loadPreset, applySettings } from "@/api/settings";
-import { detectPeaks, runFit, getFitResults, compareFits } from "@/api/fitting";
+import { detectPeaks, runFit, getFitResults, compareFits, exportFitResultsXlsx } from "@/api/fitting";
 import { getFitPlot, getSpectrumPlot, exportFigure } from "@/api/visualization";
 import type { FitMethod, FontSizes, DetectedPeak, PlotlyJSON } from "@/types/api";
+import { figureToBlob, withViewState, EXPORT_PRESETS, type PlotlyGraphDivLike } from "@/lib/plotlyExport";
+import { saveBlob, saveText } from "@/lib/saveFile";
+import {
+  buildFitResultsCsv,
+  buildFitResultsJson,
+  buildFitResultsXlsxRequest,
+  fitExportFilename,
+  fitExportMeta,
+} from "@/utils/fitExport";
 import { toast } from "sonner";
 
 export function FitPage() {
@@ -63,7 +73,14 @@ export function FitPage() {
   const setPubLegends = useAppStore((s) => s.setPublicationLegends);
   const peakAssignments = useAppStore((s) => s.peakAssignments);
   const setPeakAssignment = useAppStore((s) => s.setPeakAssignment);
+  const materialName = useAppStore((s) => s.materialName);
   const [comparison, setComparison] = useState<any>(null);
+  // Residual strip under the fit (data − fit). On by default: it is the quickest
+  // visual check of fit quality, and the export follows what is on screen.
+  const [showResiduals, setShowResiduals] = useState(true);
+  // Live Plotly graph div of the fit chart: the PNG/SVG export reads the CURRENT
+  // view (zoom of every axis, legend state) from it, so the file is what is on screen.
+  const fitGraphDivRef = useRef<PlotlyGraphDivLike | null>(null);
   const [detectedPeaks, setDetectedPeaks] = useState<DetectedPeak[]>([]);
   const [selectedPeakIndices, setSelectedPeakIndices] = useState<Set<number>>(new Set());
 
@@ -114,6 +131,9 @@ export function FitPage() {
   const onFitSuccess = (data: any) => {
     // Seed fitResults with the mutation response so the UI reflects the new fit
     // immediately (no waiting on the GET /fitting/results roundtrip).
+    // The response also carries `fit_context` — method, peak shape and sample point
+    // recorded by the backend when the fit ran — which is what the exports label the
+    // results with (see `fitExportMeta`); it lives and dies with this cache entry.
     if (data) qc.setQueryData(["fitting", "results"], data);
     // Force an immediate refetch of the fit plot — `refetchQueries` bypasses
     // staleTime and data-equality checks that `invalidateQueries` relies on.
@@ -178,14 +198,18 @@ export function FitPage() {
   });
 
   // Fetch raw fit plot once after fit — cosmetic changes applied client-side
+  // (`onFitSuccess` refetches by the ["viz","fit-plot"] prefix, so both variants
+  // of the key are refreshed after a new fit.)
   const { data: rawFitPlot } = useQuery({
-    queryKey: ["viz", "fit-plot"],
+    queryKey: ["viz", "fit-plot", showResiduals],
     queryFn: () =>
       getFitPlot({
         show_components: true,
-        show_residuals: true,
+        show_residuals: showResiduals,
       }),
     enabled: !!fitResults?.success,
+    // Keep the current chart on screen while the other variant loads.
+    placeholderData: keepPreviousData,
   });
 
   // Apply all cosmetic customizations client-side (instant updates, no network)
@@ -193,14 +217,19 @@ export function FitPage() {
     if (!rawFitPlot) return undefined;
     const fig = structuredClone(rawFitPlot) as any;
 
+    // With the residual strip the figure is a 2-row shared-x subplot: `xaxis` is
+    // the tick-less top axis and the visible bottom one is `xaxis2`, so the x
+    // label / fonts must go there (`yaxis2` is the residual axis).
+    const xKey = fig.layout.xaxis2 ? "xaxis2" : "xaxis";
+
     // Title & labels
     if (pubLabels.title) {
       fig.layout.title = { ...(fig.layout.title ?? {}), text: pubLabels.title };
     }
     if (pubLabels.xLabel) {
-      fig.layout.xaxis = {
-        ...(fig.layout.xaxis ?? {}),
-        title: { ...(fig.layout.xaxis?.title ?? {}), text: pubLabels.xLabel },
+      fig.layout[xKey] = {
+        ...(fig.layout[xKey] ?? {}),
+        title: { ...(fig.layout[xKey]?.title ?? {}), text: pubLabels.xLabel },
       };
     }
     if (pubLabels.yLabel) {
@@ -214,17 +243,13 @@ export function FitPage() {
     if (fig.layout.title) {
       fig.layout.title.font = { ...(fig.layout.title.font ?? {}), size: pubFonts.title };
     }
-    if (fig.layout.xaxis?.title) {
-      fig.layout.xaxis.title.font = { ...(fig.layout.xaxis.title.font ?? {}), size: pubFonts.axes };
-    }
-    if (fig.layout.yaxis?.title) {
-      fig.layout.yaxis.title.font = { ...(fig.layout.yaxis.title.font ?? {}), size: pubFonts.axes };
-    }
-    if (fig.layout.xaxis) {
-      fig.layout.xaxis.tickfont = { ...(fig.layout.xaxis.tickfont ?? {}), size: pubFonts.ticks };
-    }
-    if (fig.layout.yaxis) {
-      fig.layout.yaxis.tickfont = { ...(fig.layout.yaxis.tickfont ?? {}), size: pubFonts.ticks };
+    for (const key of [xKey, "yaxis", "yaxis2"]) {
+      const axis = fig.layout[key];
+      if (!axis) continue;
+      if (axis.title) {
+        axis.title.font = { ...(axis.title.font ?? {}), size: pubFonts.axes };
+      }
+      axis.tickfont = { ...(axis.tickfont ?? {}), size: pubFonts.ticks };
     }
     if (fig.layout.legend) {
       fig.layout.legend.font = { ...(fig.layout.legend.font ?? {}), size: pubFonts.legend };
@@ -370,26 +395,77 @@ export function FitPage() {
     },
   });
 
-  // Export
+  // API errors are already toasted by the axios interceptor (src/api/client.ts);
+  // report only what it cannot see (render / dialog / file-write failures).
+  const toastExportError = (what: string, e: unknown) => {
+    if (axios.isAxiosError(e) && e.response) return;
+    toast.error(`${what} failed: ${e instanceof Error ? e.message : String(e)}`);
+  };
+
+  // Figure export. PNG/SVG are rendered here in the webview from the figure on
+  // screen (so they carry the peak colours, legend names and residual strip);
+  // the server-side kaleido path returned HTTP 500 in the bundled app.
+  // HTML stays a server rebuild. "cancelled" = the user closed the Save dialog.
   const exportMut = useMutation({
     mutationFn: async ({ format }: { format: "png" | "svg" | "html" }) => {
-      const { blob, filename } = await exportFigure("fit", format, {
-        title: pubLabels.title,
-        x_label: pubLabels.xLabel,
-        y_label: pubLabels.yLabel,
-        fonts: pubFonts,
-        data_color: pubColors.data,
-        fit_color: pubColors.fit,
-        show_components: true,
-        show_residuals: true,
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      if (format === "html") {
+        const { blob, filename } = await exportFigure("fit", "html", {
+          title: pubLabels.title,
+          x_label: pubLabels.xLabel,
+          y_label: pubLabels.yLabel,
+          fonts: pubFonts,
+          data_color: pubColors.data,
+          fit_color: pubColors.fit,
+          show_components: true,
+          show_residuals: showResiduals,
+        });
+        return saveBlob(blob, filename);
+      }
+      if (!fitPlot) throw new Error("the fit figure is not ready yet");
+      const preset = fitPlot.layout?.yaxis2 ? EXPORT_PRESETS.fitWithResiduals : EXPORT_PRESETS.fit;
+      // WYSIWYG: the publication-styled figure + the view the user set up on the
+      // chart (x AND y of both panels). Not zoomed → the full figure.
+      const blob = await figureToBlob(withViewState(fitPlot, fitGraphDivRef.current), format, preset);
+      return saveBlob(blob, `nitida_fit.${format}`);
     },
+    onSuccess: (result, { format }) => {
+      if (result === "saved") toast.success(`Figure saved (${format.toUpperCase()})`);
+    },
+    onError: (e) => toastExportError("Figure export", e),
+  });
+
+  // Fit results table → CSV / JSON, built client-side from the fit response, so it
+  // works for single spectra and collections too (no Map Analysis needed); XLSX is
+  // built by the backend (real numeric cells: a comma CSV opens as ONE column in an
+  // Excel whose list separator is ";" — Belgium, Italy, …).
+  const exportResultsMut = useMutation({
+    mutationFn: async (kind: "csv" | "json" | "xlsx") => {
+      if (!fitResults?.success) throw new Error("no fit results yet");
+      // Labelled with what was ACTUALLY fitted (`fitResults.fit_context`, recorded by
+      // the backend at fit time) — not with the selectors / sample point as they are
+      // now, which the user can change without refitting.
+      const meta = fitExportMeta(
+        fitResults,
+        {
+          method: fitMethod,
+          peakShape,
+          sampleCoords: info?.sample_coords ?? null,
+          dataMode: info?.data_mode ?? null,
+        },
+        peakAssignments,
+      );
+      if (kind === "xlsx") {
+        const blob = await exportFitResultsXlsx(buildFitResultsXlsxRequest(fitResults, meta, materialName));
+        return saveBlob(blob, fitExportFilename(meta, "xlsx"));
+      }
+      return kind === "csv"
+        ? saveText(buildFitResultsCsv(fitResults, meta), fitExportFilename(meta, "csv"), "text/csv;charset=utf-8")
+        : saveText(buildFitResultsJson(fitResults, meta), fitExportFilename(meta, "json"), "application/json");
+    },
+    onSuccess: (result, kind) => {
+      if (result === "saved") toast.success(`Fit results saved (${kind.toUpperCase()})`);
+    },
+    onError: (e) => toastExportError("Fit results export", e),
   });
 
   if (!info?.loaded) {
@@ -763,13 +839,44 @@ export function FitPage() {
                         <CheckCircle2 className="h-4 w-4 text-green-500" />
                         Fit results
                       </CardTitle>
-                      <div className="flex gap-4 text-sm">
-                        <span className="font-mono">R² = {fitResults.r_squared?.toFixed(4) ?? "—"}</span>
-                        {fitResults.redchi && (
-                          <span className="font-mono text-muted-foreground">
-                            χ² = {fitResults.redchi.toFixed(3)}
-                          </span>
-                        )}
+                      <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+                        <div className="flex gap-4 text-sm">
+                          <span className="font-mono">R² = {fitResults.r_squared?.toFixed(4) ?? "—"}</span>
+                          {fitResults.redchi && (
+                            <span className="font-mono text-muted-foreground">
+                              χ² = {fitResults.redchi.toFixed(3)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            title="Save the fit results table (one row per peak) as CSV"
+                            disabled={exportResultsMut.isPending}
+                            onClick={() => exportResultsMut.mutate("csv")}
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5 mr-1" /> CSV
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            title="Save the fit results (peaks, statistics, raw parameters) as JSON"
+                            disabled={exportResultsMut.isPending}
+                            onClick={() => exportResultsMut.mutate("json")}
+                          >
+                            <FileJson className="h-3.5 w-3.5 mr-1" /> JSON
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            title="Save the fit results as an Excel workbook (sheets: Peaks, Fit info). Opens correctly whatever your regional decimal / list separators are — use it if the CSV shows up in a single column."
+                            disabled={exportResultsMut.isPending}
+                            onClick={() => exportResultsMut.mutate("xlsx")}
+                          >
+                            <Sheet className="h-3.5 w-3.5 mr-1" /> XLSX
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   </CardHeader>
@@ -821,13 +928,33 @@ export function FitPage() {
                       <CardDescription>Customize labels, fonts and colors then export.</CardDescription>
                     </div>
                     <div className="flex gap-1.5">
-                      <Button size="sm" variant="outline" onClick={() => exportMut.mutate({ format: "png" })}>
-                        <Download className="h-3.5 w-3.5 mr-1" /> PNG
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!fitPlot || exportMut.isPending}
+                        onClick={() => exportMut.mutate({ format: "png" })}
+                      >
+                        {exportMut.isPending ? (
+                          <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5 mr-1" />
+                        )}{" "}
+                        PNG
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => exportMut.mutate({ format: "svg" })}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!fitPlot || exportMut.isPending}
+                        onClick={() => exportMut.mutate({ format: "svg" })}
+                      >
                         SVG
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => exportMut.mutate({ format: "html" })}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!fitPlot || exportMut.isPending}
+                        onClick={() => exportMut.mutate({ format: "html" })}
+                      >
                         HTML
                       </Button>
                     </div>
@@ -866,6 +993,16 @@ export function FitPage() {
                           onChange={(e) => setPubColors({ fit: e.target.value })}
                           className="h-7 w-10 rounded border cursor-pointer"
                         />
+                      </div>
+                      <div className="ml-auto flex items-center gap-2">
+                        <Checkbox
+                          id="fit-show-residuals"
+                          checked={showResiduals}
+                          onCheckedChange={(v) => setShowResiduals(v === true)}
+                        />
+                        <Label htmlFor="fit-show-residuals" className="text-xs cursor-pointer">
+                          Show residuals (data − fit)
+                        </Label>
                       </div>
                     </div>
 
@@ -930,7 +1067,11 @@ export function FitPage() {
                       </details>
                     )}
 
-                    <PlotlyChart figure={fitPlot} height={560} />
+                    <PlotlyChart
+                      figure={fitPlot}
+                      height={fitPlot?.layout?.yaxis2 ? 680 : 560}
+                      graphDivRef={fitGraphDivRef}
+                    />
                   </CardContent>
                 </Card>
               </>

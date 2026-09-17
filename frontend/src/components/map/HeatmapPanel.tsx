@@ -11,9 +11,9 @@ import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
 
 import { useAppStore } from "@/store/appStore";
-import { getMapResults } from "@/api/map";
-import { getHeatmapPlot, getColorscales } from "@/api/visualization";
+import { getColorscales } from "@/api/visualization";
 import { CustomParameterCalculator } from "@/components/map/CustomParameterCalculator";
+import { useHeatmapFigure } from "@/components/map/useHeatmapFigure";
 
 export function HeatmapPanel({
   parameters,
@@ -46,56 +46,13 @@ export function HeatmapPanel({
     queryFn: getColorscales,
   });
 
-  // Track the map-pivot version — bumps on every refit / custom parameter /
-  // revert. Keying the plot query on it guarantees a fresh fetch after any
-  // mutation, even if plain invalidation happens to be a no-op.
-  const { data: mapResults } = useQuery({
-    queryKey: ["map", "results"],
-    queryFn: getMapResults,
-  });
-  const mapVersion = mapResults?.map_results_version ?? 0;
-
   useEffect(() => {
     if (!param && parameters.length > 0) setParam(parameters[0]);
   }, [parameters, param, setParam]);
 
-  const { data: plot, isFetching } = useQuery({
-    queryKey: [
-      "viz",
-      "heatmap-plot",
-      param,
-      colorscale,
-      min,
-      max,
-      labels,
-      fonts,
-      interpolation,
-      showGrid,
-      showValues,
-      highRes,
-      freeZoom,
-      mapVersion,
-    ],
-    queryFn: () =>
-      getHeatmapPlot({
-        parameter: param!,
-        colorscale,
-        min_val: min ?? undefined,
-        max_val: max ?? undefined,
-        interpolation,
-        title: labels.title,
-        x_label: labels.xLabel,
-        y_label: labels.yLabel,
-        colorbar_label: labels.colorbarLabel,
-        fonts,
-        show_grid: showGrid,
-        show_values: showValues,
-        high_res: highRes,
-        free_zoom: freeZoom,
-      }),
-    enabled: !!param,
-    placeholderData: (prev) => prev,
-  });
+  // Query + request live in the shared hook so the Export tab exports exactly
+  // this figure (same react-query cache entry).
+  const { figure: plot, isFetching, mapVersion } = useHeatmapFigure(parameters[0]);
 
   return (
     <div className="grid gap-4 lg:grid-cols-[340px_1fr]">

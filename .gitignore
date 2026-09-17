@@ -96,3 +96,7 @@ license_tool/keys/
 license_tool/customers.json
 license_tool/out/
 *.lic
+
+# macOS AppleDouble sidecars (external/exFAT volumes). A stray ._*.json inside
+# frontend/src-tauri/capabilities/ is parsed by tauri-build as a capability and breaks the build.
+._*
