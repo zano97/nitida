@@ -77,14 +77,29 @@ def _select_working_point(session):
     return point_data, coords
 
 
-def _get_working_spectrum(session):
-    """Get the current working spectrum (subtracted or original)."""
+def _despiked_point_spectrum(session):
+    """Raw spectrum at the working point, with cosmic rays removed when enabled.
+
+    Cosmic rays are removed FIRST, on the raw spectrum — the same order as the map
+    workers, the plots and MVA. Judged after a background subtraction (possibly
+    zero-clipped) and a crop, a real ray survived and was fitted as a band, and a
+    clipped band top could be taken for a ray.
+    """
     point_data, _coords = _select_working_point(session)
     if point_data is None:
         return None, None
+    raman_shift = point_data['Raman_shift'].values.astype(float)
+    intensity = point_data['Intensity'].values.astype(float)
+    if getattr(session, 'cosmic_ray_removal', True):
+        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
+    return raman_shift, intensity
 
-    raman_shift = point_data['Raman_shift'].values
-    intensity = point_data['Intensity'].values
+
+def _get_working_spectrum(session):
+    """Get the current working spectrum: cosmic rays → background → crop."""
+    raman_shift, intensity = _despiked_point_spectrum(session)
+    if raman_shift is None:
+        return None, None
 
     # Apply background subtraction if enabled
     if session.background_subtracted:
@@ -99,10 +114,6 @@ def _get_working_spectrum(session):
         mask = (raman_shift >= session.crop_min) & (raman_shift <= session.crop_max)
         raman_shift = raman_shift[mask]
         intensity = intensity[mask]
-
-    # Remove cosmic rays (if enabled)
-    if getattr(session, 'cosmic_ray_removal', True):
-        raman_shift, intensity = remove_cosmic_rays(raman_shift, intensity)
 
     return raman_shift, intensity
 

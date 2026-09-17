@@ -243,10 +243,12 @@ def test_integer_counts_lists_short_and_nan_inputs_do_not_crash():
 
 # ───────────────────────── the tester's real map (skipped when the file is not around) ─────────────────────────
 
+# The tester's Renishaw frame series (441 frames x 1024 points, 21x21 map). Not in the repo:
+# point NITIDA_TESTER_FRAME_SERIES at it to run the two real-data tests, otherwise they skip.
 _TESTER = pathlib.Path(os.environ.get(
     "NITIDA_TESTER_FRAME_SERIES",
-    "/private/tmp/claude-501/-Volumes-Extreme-SSD-Dottorato-Programmi-2025-Programs-Raman-program-copia/"
-    "81d1d221-5a8b-4b18-8659-01cd777607ea/scratchpad/tester/BEC_Gr_2.txt"))
+    "/Volumes/Extreme_SSD/Dottorato/Programmi/2025/Programs/Belnet FileSender Transfer/"
+    "Graphene bulk/BEC_Gr_2.txt"))
 
 
 @pytest.fixture(scope="module")
@@ -288,3 +290,119 @@ def test_tester_map_keeps_every_real_band(tester_map):
                 checked[name] += 1
                 assert out[m].max() - floor >= 0.95 * height, f"{name} clipped at pixel ({_x}, {_y})"
     assert checked["G"] >= 80 and checked["Si 2nd order"] >= 300
+
+
+# ───────────── v2.1.3: cases an adversarial review found the first shape check still failed ─────────────
+
+def _ray(y, at, profile, height):
+    out = y.copy()
+    out[at:at + len(profile)] += height * np.asarray(profile, dtype=float)
+    return out
+
+
+@pytest.mark.parametrize("offset", [1, 2])
+@pytest.mark.parametrize("width", [3.0, 5.0, 8.0])
+def test_dead_pixel_next_to_a_band_apex_does_not_cost_the_band(offset, width):
+    """A detector defect sits at the same index in EVERY spectrum of a map, so reading the band's
+    own apex as a "spike wall" destroyed that band across the whole map."""
+    c = 400.0
+    y = spectrum([(c, width, 300 * SIGMA, "lorentz")], seed=int(width * 10 + offset))
+    apex = int(np.argmax(y[380:421])) + 380
+    dead = y.copy()
+    dead[apex + offset] = 0.2 * BASE                     # cold / dead pixel
+    out = clean(dead)
+    assert out[apex] == dead[apex], "the band apex was rewritten"
+
+
+@pytest.mark.parametrize("spacing", [3.5, 4.0, 4.5])
+@pytest.mark.parametrize("shape", ["gauss", "lorentz"])
+def test_three_close_lines_keep_their_middle_one(spacing, shape):
+    """Both baseline windows of the middle line sit in a valley, so its shoulders read as
+    "at baseline" — the middle line of a triplet was erased."""
+    c, w, h = 300.0, 2.7, 5000.0
+    y = spectrum([(c - spacing, w, h, shape), (c, w, h, shape), (c + spacing, w, h, shape)],
+                 seed=int(spacing * 10))
+    assert untouched(y, clean(y), int(c - 3 * spacing) - 6, int(c + 3 * spacing) + 7)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_low_count_poisson_band_is_kept(seed):
+    """60 counts on a 0.5-count baseline: the shoulder's own shot noise is larger than the
+    read-noise margin, so the band was clipped."""
+    x = np.arange(N, dtype=float)
+    clean_sig = 0.5 + 60.0 * gauss(x, 500.3, 2.6)
+    rng = np.random.default_rng(seed)
+    y = rng.poisson(clean_sig).astype(float)
+    assert untouched(y, clean(y), 480, 521)
+
+
+@pytest.mark.parametrize("ceiling_fraction", [0.15, 0.3, 0.6])
+def test_saturated_narrow_band_is_kept(ceiling_fraction):
+    """A clipped narrow line is a plateau with steep walls — it must not read as a streak."""
+    x = np.arange(N, dtype=float)
+    band = 40000.0 * gauss(x, 600.4, 2.8)
+    sat = np.minimum(BASE + band, BASE + ceiling_fraction * band.max())
+    rng = np.random.default_rng(int(ceiling_fraction * 100))
+    y = sat + rng.normal(0.0, 1.0, N) * np.sqrt(sat)
+    assert untouched(y, clean(y), 560, 641)
+
+
+def test_step_edge_with_a_ray_next_to_it_is_not_smeared():
+    """A ray three samples before a detector/stitching step: repairing across the step drew a ramp."""
+    y = spectrum([], seed=3)
+    y[520:] += 300 * SIGMA                               # the step
+    spiked = _ray(y, 517, [1.0, 0.5], 60 * SIGMA)
+    out = clean(spiked)
+    assert np.array_equal(out[520:530], spiked[520:530]), "the step itself was rewritten"
+    assert out.min() > 0
+
+
+@pytest.mark.parametrize("gap", [2, 3, 4])
+def test_two_rays_a_few_samples_apart_are_removed_without_inventing_structure(gap):
+    y = spectrum([], seed=gap)
+    h = 200 * SIGMA
+    spiked = y.copy()
+    spiked[400] += h
+    spiked[400 + gap] += h
+    out = clean(spiked)
+    assert out.min() > 0, "negative intensity was written"
+    zone = slice(395, 411)
+    assert np.max(out[zone] - y[zone]) < 0.2 * h, "a residue was left where the rays were"
+    assert np.min(out[zone] - y[zone]) > -0.2 * h, "a dip was carved where the rays were"
+
+
+def test_a_ray_and_a_dead_pixel_together_never_produce_negative_values():
+    y = spectrum([], seed=8, base=50.0)
+    spiked = y.copy()
+    spiked[300:302] += 1000 * math.sqrt(50.0) * np.array([1.0, 0.5])
+    spiked[304] = 0.0                                    # dead pixel two samples later
+    out = clean(spiked)
+    assert out.min() >= 0.0, f"negative intensity: {out.min():.1f}"
+
+
+def test_ray_on_a_fluorescence_slope_is_still_removed():
+    x = np.arange(N, dtype=float)
+    base = 500.0 + 4.0 * x
+    rng = np.random.default_rng(5)
+    y = base + rng.normal(0.0, 1.0, N) * np.sqrt(base)
+    h = 60 * math.sqrt(base[700])
+    spiked = y.copy()
+    spiked[700] += h
+    assert abs(clean(spiked)[700] - y[700]) < 0.2 * h
+
+
+def test_result_does_not_depend_on_the_axis_direction():
+    """Some vendor exports store the spectrum descending; both must clean to the same values."""
+    y = spectrum([(300.2, 6.0, 2000.0, "lorentz")], seed=2)
+    y[700] += 80 * SIGMA
+    up = remove_cosmic_rays(SHIFT, y.copy())[1]
+    down = remove_cosmic_rays(SHIFT[::-1], y[::-1].copy())[1][::-1]
+    assert np.allclose(up, down, atol=1e-9)
+
+
+def test_a_second_pass_over_a_cleaned_spectrum_changes_nothing():
+    y = spectrum([(300.2, 5.0, 3000.0, "lorentz")], seed=6)
+    for at, prof, h in ((150, [1.0], 300), (600, [1.0, 0.6], 80), (820, [0.9, 1.0, 0.85], 120)):
+        y = _ray(y, at, prof, h * SIGMA)
+    once = clean(y)
+    assert np.array_equal(clean(once), once)

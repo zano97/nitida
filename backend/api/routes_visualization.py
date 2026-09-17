@@ -508,24 +508,16 @@ def _build_fit_figure(raman_shift: np.ndarray, intensity: np.ndarray, popt: np.n
 
 
 def _raw_fit_spectrum(session) -> Tuple[np.ndarray, np.ndarray]:
-    """Unprocessed spectrum at the point the fitting routes work on — the user-picked
-    sample, else the map centre. Mirrors routes_fitting._get_working_spectrum's point
-    selection exactly (NOT _get_working_spectrum(None, None), which falls back to
-    the FIRST pixel)."""
-    data = session.data
-    if session.custom_sample_coords:
-        cx, cy = session.custom_sample_coords
-        point = get_spectrum_from_point(data, cx, cy)
-    else:
-        unique_x = data['x'].unique()
-        unique_y = data['y'].unique()
-        mid_x = unique_x[len(unique_x) // 2]
-        mid_y = unique_y[len(unique_y) // 2]
-        point = data[(data['x'] == mid_x) & (data['y'] == mid_y)].sort_values('Raman_shift')
-    if point.empty:
+    """The spectrum the fitting routes subtract the background from: the user-picked
+    sample, else the map centre (NOT _get_working_spectrum(None, None), which falls
+    back to the FIRST pixel), with cosmic rays already removed — so the overlaid
+    background is exactly the one the fit used."""
+    from api.routes_fitting import _despiked_point_spectrum
+
+    raman_shift, intensity = _despiked_point_spectrum(session)
+    if raman_shift is None:
         return np.array([]), np.array([])
-    return (point['Raman_shift'].values.astype(float),
-            point['Intensity'].values.astype(float))
+    return raman_shift, intensity
 
 
 def _fit_plot_inputs(session) -> Tuple[np.ndarray, np.ndarray, np.ndarray,
@@ -540,7 +532,7 @@ def _fit_plot_inputs(session) -> Tuple[np.ndarray, np.ndarray, np.ndarray,
     is self-consistent: dots − Total Fit == the residual panel == the residuals the
     fit endpoint reports. (It used to be rebuilt through the viz pipeline, which
     with no user-picked sample reads the FIRST pixel while the fit runs on the map
-    CENTRE, and which removes cosmic rays before — not after — the background.)
+    CENTRE.)
     """
     # Local import keeps module import order independent; routes_fitting does not
     # import this module, so there is no cycle.
