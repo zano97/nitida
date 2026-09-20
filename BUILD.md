@@ -114,6 +114,108 @@ SmartScreen warning. Not recommended for the first release.
 
 ---
 
+## Windows installer hooks (Tauri/NSIS) — `frontend/src-tauri/installer-hooks.nsh`
+
+> This is about the **shipped** Windows installer (`Nitida_<ver>_x64-setup.exe`,
+> built by `tauri-action` in `.github/workflows/release.yml`), not the legacy
+> Nuitka zip above. See `DISTRIBUTION.md` for the release flow.
+
+**Why the file exists.** Tauri generates its own `installer.nsi` from a
+template and lets us splice macros into it via
+`bundle.windows.nsis.installerHooks`. We use two:
+
+| Hook | What ours does |
+|---|---|
+| `NSIS_HOOK_PREINSTALL` | closes the GUI exe, then kills every `nitida-backend.exe` |
+| `NSIS_HOOK_PREUNINSTALL` | the same, before the uninstaller starts deleting |
+
+The sidecar is the point. `tauri-plugin-updater` ends `install_inner()` with
+`std::process::exit(0)`, so `RunEvent::Exit` never fires and `lib.rs` never
+calls `stop_backend()`. `nitida-backend.exe` outlives the app, keeps
+`$INSTDIR\nitida-backend\*.dll` open, and the next installer's `File`
+instructions cannot overwrite them — the install section aborts and the machine
+collects one more orphan per attempt (that is the 2.1.4 Windows bug). Tauri's
+stock template already closes the GUI exe for us
+(`!insertmacro CheckIfAppIsRunning` right after the hook) but knows nothing
+about the sidecar. Note the GUI exe is **`nitida.exe`**, lowercase: Tauri's
+`${MAINBINARYNAME}` is the *cargo crate name* (`Cargo.toml` → `name = "nitida"`),
+`tauri.conf.json` sets no `mainBinaryName`, and v2 no longer renames the binary
+to `productName`. The hooks use `${MAINBINARYNAME}.exe` rather than spelling it
+out — a hardcoded `Nitida.exe` would only match because `nsis_tauri_utils`
+lowercases both sides. The same file also drops an Add/Remove-Programs entry whose
+`uninstall.exe` no longer exists, which is what causes "Already Installed" with
+no way forward after someone deletes `%LOCALAPPDATA%\Nitida` by hand.
+
+**Re-check this file on every Tauri upgrade.** It is written against the
+`installer.nsi` template shipped with `@tauri-apps/cli` 2.11.3 and depends on
+three things that template could change: the hook insertion points, the
+`nsis_tauri_utils` plugin being `!addplugindir`'d before them, and MUI2's
+`MUI_CUSTOMFUNCTION_GUIINIT` being free for us to define. The file carries a
+line-numbered map of where it lands, plus `!error` guards that fail the build
+loudly if `MAINBINARYNAME` is out of scope at expansion time or if `UNINSTKEY`
+stops matching the registry path the stale-key cleanup hardcodes. Diff
+the new template (`tauri-apps/tauri`, `crates/tauri-bundler/src/windows/nsis/
+installer.nsi`) against the map in the header before shipping an upgrade.
+
+**Verifying it compiled and ran — Windows CI job log.** `makensis` only runs on
+Windows, so a tag build is the only proof. Push a `vX.Y.Z-test` tag (the
+workflow turns any `*-test` tag into a DRAFT release and skips the mirror and
+deploy jobs), open the
+`build (windows-latest, x86_64-pc-windows-msvc)` job, and check:
+
+1. `[nitida-hooks] installer-hooks.nsh included` — the file was found and
+   `!include`d. If this is missing, the path in `tauri.conf.json` is wrong (a
+   wrong path actually fails earlier, in `dunce::canonicalize`, before
+   `makensis` even starts).
+2. `[nitida-hooks] NitidaStopProcesses/inst expanded (MAINBINARYNAME=nitida, INSTALLMODE=currentUser)`
+   and the same line with `/uninst` — both hooks expanded, and the values are
+   the ones the file expects. **`nitida` is lowercase** (see above); a capital
+   `N` here would mean someone set `mainBinaryName` or renamed the crate, and
+   the hooks would then be killing a process that no longer exists under that
+   name. If these are missing the hooks compiled into
+   nothing; if the job instead died on a `!error [nitida-hooks] …` line, the
+   message says which assumption broke.
+3. `Running makensis to produce …_x64-setup.exe` with no `!error` after it, and
+   the draft release actually carrying `Nitida_<version>_x64-setup.exe`. That is
+   the **version from `tauri.conf.json`, not the tag** — the bundler builds the
+   name from `product_name` + `version_string`, so tag `v2.1.5-test` still
+   produces `Nitida_2.1.5_x64-setup.exe`.
+
+These markers are `!warning`, not `!echo`, because `tauri-bundler` invokes
+`makensis` at `-V3` (it maps the CLI log level; `log::Level::Info -> "-V3"`),
+which prints warnings but swallows `!echo`. NSIS also repeats every warning in
+the `N warnings:` block at the end of the compile, so expect each marker twice.
+Do not add `--verbose` to the tauri-action `args` to get more: `-V4` adds a
+line per `File`, and the one-dir sidecar is ~600 of them.
+
+`matrix.fail-fast` is `false`, so **a broken NSIS build does not fail the run** —
+macOS and Linux still upload and the release just quietly has no Windows
+assets. Always check the job, not only the release page.
+
+**Locally** there is only the static check:
+`cd frontend && npx vitest run src/lib/installerHooks.test.ts`. It verifies the
+hook is registered, the file exists, both macros are defined, both process names
+are killed, the GUI exe is never hardcoded, the remaining hardcoded names still
+match `tauri.conf.json`, the registry delete is guarded and HKCU-only, and the
+block/label/`StrCpy` structure is sane. It is not a compiler.
+
+**Before you tag, check the hook file is actually committed.** It is a new,
+untracked file and `git commit -am …` stages only *tracked* ones, so it is easy
+to tag a commit whose `tauri.conf.json` names a hook file that is not in the
+tree. Tauri then dies in `dunce::canonicalize` before `makensis` starts, and
+because `matrix.fail-fast` is `false` the release publishes with macOS/Linux
+assets and **no Windows setup.exe** — strictly worse than 2.1.4. The gate:
+
+```bash
+git ls-files --error-unmatch \
+  frontend/src-tauri/installer-hooks.nsh \
+  frontend/src/lib/installerHooks.test.ts
+```
+
+Non-zero exit means the file is untracked — `git add` it before tagging.
+
+---
+
 ## Linux build (deferred)
 
 When we get to it: create `scripts/build-linux.sh` that produces an

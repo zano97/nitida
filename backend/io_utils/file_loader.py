@@ -31,6 +31,57 @@ FRAME_HEADER_RE = re.compile(
 # "590,202" -- a number written with a decimal comma (European locale export).
 _DECIMAL_COMMA_TOKEN_RE = re.compile(r'^[+-]?\d+,\d+(?:[eE][+-]?\d+)?$')
 
+# Same header, but WITHOUT the "nothing after the number" rule: it also matches
+# "Frame;1;(Position:;-25" (a WiRE CSV re-save carrying the stage coordinate)
+# and Leuven's "Frame 1 (Position: 3; 7)". Only ``_frame_header`` uses it --
+# FRAME_HEADER_RE stays the strict "bare header" test it has always been.
+FRAME_ANY_RE = re.compile(
+    r'^[^\x00-\x7f]{0,3}\s*"?\s*\(?\s*frame\s*"?[ \t,;:]*"?\s*(\d+)\s*"?(.*)$',
+    re.IGNORECASE,
+)
+# Everything that can sit between two coordinates of a "Position" tail.
+# NOT the comma: with a ';' delimiter the comma is the decimal mark.
+_POS_SPLIT = re.compile(r'[;\s()\[\]:=]+')
+
+
+def _frame_header(line: str):
+    """``(frame_id, coordinates)`` for any frame header, else ``None``.
+
+    ``coordinates`` is ``[]`` for a bare "Frame N", ``[x]`` for the WiRE CSV
+    re-save that kept a single stage coordinate ("Frame;1;(Position:;-25" --
+    the opening paren is never closed, the export clipped every line to four
+    fields) and ``[x, y]`` / ``[x, y, z]`` for a Leuven header.
+
+    Anything after the number that is not a "Position" tail (a comment, a
+    second number) means the line is NOT a header, so junk cannot silently
+    start a new frame.
+    """
+    m = FRAME_ANY_RE.match(line.strip())
+    if not m:
+        return None
+    frame_id, rest = int(m.group(1)), m.group(2)
+    if not rest.strip(' \t,;:"()'):
+        return frame_id, []
+    k = rest.lower().find('position')
+    if k < 0:
+        return None
+    tail = rest[k + len('position'):]
+    tokens = [t for t in _POS_SPLIT.split(tail) if t]
+    if ';' not in tail:
+        # No ';' in the tail: the comma can only be a delimiter here.
+        tokens = [u for t in tokens for u in t.split(',') if u]
+    coords = []
+    for token in tokens:
+        token = token.strip('"\'')
+        if _is_number(token):
+            coords.append(float(token))
+        elif _DECIMAL_COMMA_TOKEN_RE.match(token):
+            coords.append(float(token.replace(',', '.')))
+        else:
+            break  # a trailing word ends the coordinates, it is not one
+    return frame_id, coords
+
+
 # Frame-series layout override (API: ``frame_layout`` / ``frame_map_width``).
 FRAME_LAYOUTS = ("auto", "collection", "map")
 # "auto" only turns a perfect-square frame count into a map from 4 x 4 up:
@@ -110,7 +161,19 @@ def process_standard_format(file_content: str, max_lines=None) -> pd.DataFrame:
                 continue
 
     if not data:
-        raise ValueError("No valid data could be parsed from the file. Check the file format.")
+        row = _first_data_row(lines)
+        if not row:
+            raise ValueError(
+                "The file has no data rows: every line is empty or a comment."
+            )
+        raise ValueError(
+            f"No rows with 4 tab-separated numbers found. The Standard format "
+            f"is x, y, Raman shift, intensity separated by TAB characters, but "
+            f"the first non-comment line is {_quote_row(row)}, which uses "
+            f"{_separator_name(row)}. Load the file with format 'Auto': it "
+            f"detects semicolon and comma exports, and Renishaw 'Frame N' "
+            f"series."
+        )
 
     return pd.DataFrame(data, columns=['x', 'y', 'Raman_shift', 'Intensity'])
 
@@ -118,20 +181,68 @@ def process_standard_format(file_content: str, max_lines=None) -> pd.DataFrame:
 def _detect_separator(line: str) -> str:
     """Detect the column separator for a data line.
 
-    Tries tab first, then comma, then falls back to whitespace.
+    Tries tab first, then semicolon, then comma, then falls back to
+    whitespace. The semicolon has to come BEFORE the comma: a European CSV
+    writes "1133,198;2373", so its commas are decimal marks, never
+    delimiters -- while a US CSV contains no ';' at all.
     """
     if '\t' in line:
         return '\t'
+    if ';' in line:
+        return ';'
     if ',' in line:
         return ','
     return None  # whitespace splitting (str.split() with no arg)
 
 
 def _split_line(line: str, sep) -> list:
-    """Split a line using the detected separator."""
+    """Split a line using the detected separator.
+
+    Trailing empty fields are dropped: WiRE and Excel pad every row of a
+    4-column sheet ("1133.198;2373;;"). An INTERIOR empty field is a real
+    hole in the row and is kept, so a malformed row still fails to parse
+    instead of silently losing a column.
+
+    With a ';' delimiter a comma inside a field can only be the decimal mark
+    ("1133,198;2373"), so it is normalised here. With any other delimiter the
+    comma is left alone -- turning it into a dot would change the meaning of
+    every comma-separated file that parses correctly today.
+    """
     if sep is None:
         return line.strip().split()
-    return [v.strip() for v in line.strip().split(sep)]
+    parts = [v.strip() for v in line.strip().split(sep)]
+    while parts and parts[-1] == '':
+        parts.pop()
+    if sep == ';':
+        parts = [p.replace(',', '.') for p in parts]
+    return parts
+
+
+def _first_data_row(lines) -> str:
+    """First line that is neither blank nor a comment ("" when there is none).
+
+    Only used to build error messages: quoting the row the parser choked on
+    is the difference between "check the file format" and a user who can see
+    that their file is semicolon-separated.
+    """
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith('#'):
+            return stripped
+    return ""
+
+
+def _quote_row(row: str, limit: int = 80) -> str:
+    """The row, quoted and truncated, for an error message."""
+    row = row.strip()
+    return repr(row if len(row) <= limit else row[:limit] + '…')
+
+
+def _separator_name(row: str) -> str:
+    """Plain-English name of the separator ``row`` appears to use."""
+    return {'\t': 'tabs', ';': 'semicolons', ',': 'commas'}.get(
+        _detect_separator(row), 'spaces'
+    )
 
 
 def _try_parse_floats(parts: list) -> list:
@@ -140,6 +251,32 @@ def _try_parse_floats(parts: list) -> list:
         return [float(v) for v in parts]
     except (ValueError, TypeError):
         return []
+
+
+def data_mode_from_coordinates(df: pd.DataFrame) -> str:
+    """``data_mode`` for a long ``x, y, Raman_shift, Intensity`` frame.
+
+    One pixel is a ``"single"`` spectrum; everything else stays a ``"map"``.
+
+    The text parsers used to answer ``"map"`` for every file they touched, so
+    a single spectrum was rendered as one giant square heatmap with
+    -0.5 … 0.5 µm axes and the Map step stayed enabled on data that cannot be
+    mapped. Only that one-pixel case is corrected here.
+
+    Deliberately NOT the vendor rule: ``binary_loader._normalize_map`` also
+    degrades a single row or column of pixels to a ``"collection"``, but the
+    text path has always called a 1xN line scan a map, and the Map page has no
+    line-scan view to fall back to -- ``MapPage`` renders a dead-end
+    "Map analysis not available" for any mode that is not ``"map"`` and the
+    sidebar disables the step. Borrowing the vendor rule here would take a
+    working page away from every line-scan user, which is a far bigger change
+    than the loading bug this release fixes.
+    """
+    if df is None or df.empty:
+        return "single"
+    if df['x'].nunique() <= 1 and df['y'].nunique() <= 1:
+        return "single"
+    return "map"
 
 
 def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFrame, str]:
@@ -184,14 +321,25 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
             break
 
     if num_cols == 0:
+        row = _first_data_row(raw_lines)
+        if not row:
+            raise ValueError(
+                "The file has no data rows: every line is empty or a comment."
+            )
         raise ValueError(
-            "No valid data could be parsed from the file. "
-            "Expected 2, 3, or 4 numeric columns."
+            f"No numeric data columns found. Tried tab, semicolon, comma and "
+            f"whitespace separators; the first non-comment line is "
+            f"{_quote_row(row)}. "
+            f"Expected 2 columns (Raman shift, intensity), 3 (index, shift, "
+            f"intensity) or 4 (x, y, shift, intensity). If the numbers use a "
+            f"decimal comma, re-export with a decimal point, or load the file "
+            f"with format 'Auto'."
         )
 
     # ---- 4 columns: delegate to standard parser ----
     if num_cols >= 4:
-        return process_standard_format(file_content, max_lines), "map"
+        df = process_standard_format(file_content, max_lines)
+        return df, data_mode_from_coordinates(df)
 
     # ---- 3 columns: indexed spectra (index, Raman_shift, Intensity) ----
     if num_cols == 3:
@@ -237,10 +385,11 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
         vals = _try_parse_floats(parts)
         if len(vals) >= 2:
             current_block.append(vals[:2])
-        elif current_block and FRAME_HEADER_RE.match(stripped):
-            # A bare "Frame N" header starts a new spectrum even when the
-            # export has no blank line between frames (otherwise every frame
-            # would be merged into ONE giant spectrum).
+        elif current_block and _frame_header(stripped) is not None:
+            # A "Frame N" header -- bare or carrying a stage position --
+            # starts a new spectrum even when the export has no blank line
+            # between frames (otherwise every frame would be merged into ONE
+            # giant spectrum).
             blocks.append(current_block)
             current_block = []
         # Skip other non-numeric lines (headers)
@@ -250,9 +399,12 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
         blocks.append(current_block)
 
     if not blocks:
+        row = _first_data_row(raw_lines)
         raise ValueError(
-            "No valid data could be parsed from the file. "
-            "Expected 2 numeric columns (Raman_shift, Intensity)."
+            f"No 2-column (Raman shift, intensity) data found: every line was "
+            f"a header or a comment. The first line is {_quote_row(row)}, "
+            f"split on {_separator_name(row)}. Load the file with format "
+            f"'Auto' if it is a Renishaw 'Frame N' export."
         )
 
     data = []
@@ -272,8 +424,11 @@ def detect_format(file_content: str, sample_lines: int = 200) -> str:
     ``"Leuven"``, ``"FrameSeries"``, ``"Standard"``, or ``"Custom"``.
 
     Detection rules:
-      - Any line containing ``Frame`` + ``Position`` → ``"Leuven"``.
-      - A bare ``Frame N`` header comes before any numeric row AND the first
+      - A frame header carrying at least TWO numeric coordinates after
+        ``Position`` → ``"Leuven"`` (that parser needs an x AND a y). A
+        header with one coordinate or none is a frame series: the WiRE CSV
+        re-save "Frame;1;(Position:;-25" only kept the stage x.
+      - A ``Frame N`` header comes before any numeric row AND the first
         numeric row after it has exactly 2 columns → ``"FrameSeries"``
         (coordinate-less Renishaw WiRE map/series export, see
         ``process_frame_series``). The column count is taken with the row
@@ -298,11 +453,12 @@ def detect_format(file_content: str, sample_lines: int = 200) -> str:
         if not stripped:
             continue
         scanned += 1
-        if "Frame" in raw and "Position" in raw:
+        header = _frame_header(stripped)
+        if header is not None and len(header[1]) >= 2:
             return "Leuven"
         if (frame_state in (None, "header") and not stripped.startswith('#')
                 and len(frame_rows) < _DIALECT_SAMPLE_ROWS):
-            if FRAME_HEADER_RE.match(stripped):
+            if header is not None:
                 frame_state = "header"
             elif _parse_frame_row(stripped, *_frame_row_dialect(stripped)):
                 # Numeric row. Title / column-name lines never decide.
@@ -473,6 +629,56 @@ def _fitting_widths_hint(m: int) -> str:
     return f"Map widths that divide {m} frames evenly: {shown}"
 
 
+# Why a positioned series still came back as a collection. Shown in the
+# label (and recorded in meta["position_grid_rejected"]) so the user is told
+# WHY there is no map instead of wondering where it went.
+_POSITION_REJECTED_NOTE = {
+    "single_position": "every frame reports the same stage position, so the "
+                       "file carries no map grid",
+    "never_repeats": "the {m} stage positions never repeat, so this is a line "
+                     "scan and not a map",
+    "incomplete_last_row": "{w} stage positions do not divide {m} frames "
+                           "evenly, so the last map row would be incomplete",
+    "duplicate_in_row": "a stage position is repeated inside one map row, so "
+                        "the frames do not form a clean grid",
+}
+
+
+def _grid_from_frame_positions(frame_pos: list, m: int):
+    """Grid columns proved by the repeating stage position of every frame.
+
+    Returns ``(column_index_per_frame, width, centers, rejected)``. The
+    column index is ``None`` whenever the positions cannot PROVE a grid, and
+    ``rejected`` then names the reason (``None`` when the file simply has no
+    usable positions). Degrading is always better than inventing a wrong
+    grid: the caller falls back to the square-frame-count rule.
+
+    The column index is the position's RANK, not ``i % width``, so a
+    serpentine (boustrophedon) scan lands each frame under its own stage
+    position and the x axis always ascends with the real position.
+    """
+    if m < 4 or not frame_pos or any(len(p) != 1 for p in frame_pos):
+        return None, 0, [], None
+    # Same gap-clustering the vendor map readers use: stage jitter
+    # (-8.333333333 vs -8.3333334) is tiny next to the real step.
+    from io_utils.binary_loader import _cluster_axis
+
+    ci, centers = _cluster_axis(np.asarray([p[0] for p in frame_pos], dtype=float))
+    width = len(centers)
+    if width < 2:
+        # One distinct position carries no layout information at all.
+        return None, width, centers, "single_position"
+    if width >= m:
+        return None, width, centers, "never_repeats"   # a line scan
+    if m % width:
+        return None, width, centers, "incomplete_last_row"
+    ci = [int(v) for v in ci]
+    for row in range(m // width):
+        if sorted(ci[row * width:(row + 1) * width]) != list(range(width)):
+            return None, width, centers, "duplicate_in_row"
+    return ci, width, centers, None
+
+
 def process_frame_series(
     file_content: str, max_lines=None, layout="auto", map_width=None,
 ) -> Tuple[pd.DataFrame, str, str, dict]:
@@ -482,10 +688,20 @@ def process_frame_series(
     re-saves (comma or semicolon separated, header possibly split by Excel
     into ``Frame,1``), with LF / CRLF / CR line endings and an optional BOM.
 
-    The file has no stage coordinates, so the pixel layout is inferred or
-    chosen by the user (frames are always taken in FILE order):
+    Some exports keep ONE stage coordinate per frame
+    ("Frame;1;(Position:;-25"); most keep none. The pixel layout is taken
+    from those positions when they prove a grid, otherwise inferred from the
+    frame count or chosen by the user (frames are always in FILE order):
 
       - 1 frame → ``"single"`` (``layout="map"`` is an error);
+      - a repeating cycle of stage positions (``W`` distinct values, each
+        appearing once per block of ``W`` frames, ``W`` dividing the frame
+        count) → ``"map"``, ``W`` columns × ``count / W`` rows, ``x`` = the
+        rank of the frame's position, ``y = i // W``. This wins over the
+        square-count guess, which would call an 8-position, 16-frame series
+        a 4×4 map. Positions that cannot prove a grid never invent one: the
+        series falls back to the rules below (see
+        ``_grid_from_frame_positions``);
       - ``layout="auto"`` (default): frames of equal length AND a
         perfect-square frame count with side >= 4 (16, 25, ... 441 = 21x21)
         → ``"map"``, row-major pixel indices ``x = i % side``,
@@ -543,12 +759,14 @@ def process_frame_series(
     # so this C-speed substring test spares ~all lines the regex.
     hdr_idx = []
     frame_ids = []
+    frame_pos = []  # stage coordinates of each header ([] when it is bare)
     for i, line in enumerate(lines):
         if 'm' in line or 'M' in line:
-            match = FRAME_HEADER_RE.match(line)
-            if match:
+            header = _frame_header(line)
+            if header is not None:
                 hdr_idx.append(i)
-                frame_ids.append(int(match.group(1)))
+                frame_ids.append(header[0])
+                frame_pos.append(header[1])
     if not hdr_idx:
         raise ValueError(
             "No 'Frame N' header lines found: this is not a frame-series "
@@ -599,6 +817,7 @@ def process_frame_series(
     if truncated and len(blocks) > 1 and len(blocks[-1]) != len(blocks[0]):
         blocks.pop()
         frame_ids.pop()
+        frame_pos.pop()
 
     counts = [len(b) for b in blocks]
     if not any(counts):
@@ -630,6 +849,7 @@ def process_frame_series(
         empty_dropped = len(counts) - len(keep)
         blocks = [blocks[k] for k in keep]
         frame_ids = [frame_ids[k] for k in keep]
+        frame_pos = [frame_pos[k] for k in keep]
         counts = [counts[k] for k in keep]
 
     m = len(blocks)
@@ -651,6 +871,15 @@ def process_frame_series(
         f"max-lines limit)" if truncated else ""
     )
 
+    # The stage position in the headers beats the square-count guess: 16
+    # frames at 8 positions are an 8×2 map, which the square rule would call
+    # 4×4. A truncated or ragged series cannot be trusted to still show the
+    # whole cycle, so it keeps the old behaviour.
+    pos_ci, pos_width, pos_centers, pos_rejected = (
+        _grid_from_frame_positions(frame_pos, m)
+        if not ragged and not truncated else (None, 0, [], None)
+    )
+
     grid = None  # [rows, columns]
     if m == 1:
         if layout == "map":
@@ -661,6 +890,13 @@ def process_frame_series(
         mode, how = "single", "single"
     elif layout == "map":
         if map_width is not None:
+            if pos_ci is not None and pos_width != map_width:
+                raise ValueError(
+                    f"The frame positions stored in the file show {pos_width} "
+                    f"pixels per map row, but the requested map width is "
+                    f"{map_width}. Leave the map width empty to use the "
+                    f"positions from the file, or set it to {pos_width}."
+                )
             if m % map_width:
                 raise ValueError(
                     f"Cannot arrange {m} frames into a map {map_width} pixels "
@@ -676,6 +912,8 @@ def process_frame_series(
                 f"the map width (frames per map row) explicitly, or remove "
                 f"the max-lines limit."
             )
+        elif pos_ci is not None:
+            mode, how, grid = "map", "positions_row_major", [m // pos_width, pos_width]
         elif is_square and side >= 2:
             mode, how, grid = "map", "square_row_major_forced", [side, side]
         else:
@@ -684,6 +922,8 @@ def process_frame_series(
                 f"perfect square. Set the map width (frames per map row). "
                 f"{_fitting_widths_hint(m)}. Or load the file as a collection."
             )
+    elif layout == "auto" and pos_ci is not None:
+        mode, how, grid = "map", "positions_row_major", [m // pos_width, pos_width]
     elif (layout == "auto" and not ragged and not truncated
           and is_square and side >= AUTO_MAP_MIN_SIDE):
         mode, how, grid = "map", "square_row_major_assumed", [side, side]
@@ -692,12 +932,27 @@ def process_frame_series(
 
     if mode == "map":
         width = grid[1]
-        x = np.repeat(idx % width, reps)
+        if how == "positions_row_major":
+            # x = the rank of the frame's own stage position, so a
+            # right-to-left return sweep still lands in the right column.
+            x = np.repeat(np.asarray(pos_ci, dtype=np.float64), reps)
+            label = (
+                f"Renishaw frame series (text, {width}×{grid[0]} map from "
+                f"frame positions)"
+            )
+        else:
+            x = np.repeat(idx % width, reps)
+            label = f"Renishaw frame series (text, {width}×{grid[0]} map)"
         y = np.repeat(idx // width, reps)
-        label = f"Renishaw frame series (text, {width}×{grid[0]} map)"
     elif mode == "collection":
         x, y = np.repeat(idx, reps), zeros
-        label = f"Renishaw frame series (text, {m} spectra, collection)"
+        # A positioned file that still came back as a collection says why, so
+        # the user is not left wondering where the map went.
+        why = (
+            " — " + _POSITION_REJECTED_NOTE[pos_rejected].format(w=pos_width, m=m)
+            if pos_rejected else ""
+        )
+        label = f"Renishaw frame series (text, {m} spectra, collection{why})"
     else:
         x, y = zeros, zeros
         label = "Renishaw frame series (text, 1 spectrum)"
@@ -722,6 +977,14 @@ def process_frame_series(
         "frame_ids_contiguous": frame_ids == list(range(frame_ids[0], frame_ids[0] + m)),
         "shared_shift_axis": shared_axis,
         "truncated_by_max_lines": truncated,
+        # Stage positions read from the headers. x/y stay GRID INDICES (the
+        # file has no y at all, so micrometres on one axis and indices on the
+        # other would be a mixed-unit heatmap); the real µm go here, under the
+        # same key the vendor map readers already use.
+        "frame_positions_present": any(frame_pos),
+        "x_positions_um": [float(v) for v in pos_centers][:512],
+        "position_cycle_width": pos_width or None,
+        "position_grid_rejected": pos_rejected,
     }
     return df, mode, label, meta
 
@@ -729,39 +992,105 @@ def process_frame_series(
 def process_leuven_format(file_content: str, max_lines=None) -> pd.DataFrame:
     """Process Leuven format data from string content.
 
-    Parses data where positional information is encoded in "Frame ... Position"
-    header lines, followed by wavelength/intensity pairs.  Each spectrum data
-    line is expected to have at least two whitespace-separated float columns.
+    Parses data where positional information is encoded in
+    "Frame N (Position: x; y)" header lines, followed by (Raman shift,
+    intensity) rows. The two coordinates become the pixel indices.
 
     Args:
         file_content: String content of the file.
-        max_lines: Maximum number of lines to process (for very large files).
+        max_lines: accepted for signature symmetry with the other parsers and
+            deliberately NOT applied. A Leuven file is a grid of pixels, and a
+            line cut drops whole pixels off the end of the map and leaves the
+            last surviving one holding a fraction of its spectrum -- which then
+            blows up peak fitting. ``process_frame_series`` can afford the cut
+            because it drops the trailing partial frame and reports
+            ``truncated_by_max_lines`` in its metadata; this function returns a
+            bare DataFrame, so it has no way to tell anyone the map is
+            incomplete. Silently returning half a map is worse than ignoring
+            the limit, so the limit is ignored -- as it always has been.
 
     Returns:
         pd.DataFrame with columns ['x', 'y', 'Raman_shift', 'Intensity'].
+
+    Raises:
+        ValueError: no frame header carried two coordinates, or no numeric
+            rows sit under the headers. It used to return an EMPTY DataFrame
+            instead, which reached the user as the generic "no valid data"
+            400 with nothing to act on -- and a header without "Position"
+            raised IndexError("list index out of range").
     """
+    lines = file_content.split('\n')
+
+    # Row dialect from a SAMPLE of the numeric rows: rows used to be split on
+    # whitespace only, so a Leuven file re-saved as a ';' CSV yielded zero.
+    sample = []
+    for line in lines:
+        stripped = line.strip()
+        if (not stripped or stripped.startswith('#')
+                or _frame_header(stripped) is not None):
+            continue
+        if _parse_frame_row(stripped, *_frame_row_dialect(stripped)):
+            sample.append(stripped)
+            if len(sample) >= _DIALECT_SAMPLE_ROWS:
+                break
+    delim, decimal_comma = _frame_rows_dialect(sample) if sample else (None, False)
+
     data = []
     current_position = None
+    positioned_header = None   # first header with the two coordinates
+    one_coord_header = None    # first header with a single coordinate
+    bare_header = None         # first header with no coordinates at all
 
-    for line in file_content.split('\n'):
-        if "Frame" in line:
-            position_str = line.split("Position")[1]
-            parts = position_str.replace(":", "").replace(" ", "").replace("(", "").replace(")", "").strip().split(';')
-            if len(parts) >= 2:
-                try:
-                    x = int(round(float(parts[0])))
-                    y = int(round(float(parts[1])))
-                    current_position = (x, y)
-                except ValueError:
-                    current_position = None
+    for line in lines:
+        header = _frame_header(line)
+        if header is not None:
+            coords = header[1]
+            if len(coords) >= 2:
+                positioned_header = positioned_header or line.strip()
+                current_position = (
+                    int(round(coords[0])), int(round(coords[1])),
+                )
+            else:
+                if coords and one_coord_header is None:
+                    one_coord_header = (line.strip(), coords[0])
+                elif not coords and bare_header is None:
+                    bare_header = line.strip()
+                current_position = None
         elif line.strip() and current_position:
-            parts = line.strip().split()
-            if len(parts) >= 2:
-                try:
-                    wavelength = float(parts[0])
-                    intensity = float(parts[1])
-                    data.append([current_position[0], current_position[1], wavelength, intensity])
-                except ValueError:
-                    continue
+            values = _parse_frame_row(line, delim, decimal_comma)
+            if len(values) >= 2:
+                data.append([
+                    current_position[0], current_position[1],
+                    values[0], values[1],
+                ])
+
+    if not data:
+        if positioned_header is not None:
+            row = _first_data_row(lines)
+            raise ValueError(
+                f"Leuven frame headers were found, but no rows of two numbers "
+                f"under them. The first line is {_quote_row(row)}. Check the "
+                f"column separator and the decimal mark."
+            )
+        if one_coord_header is not None:
+            header, value = one_coord_header
+            raise ValueError(
+                f"Leuven format needs TWO map coordinates in every frame "
+                f"header, e.g. 'Frame 1 (Position: 3; 7)'. Header {header!r} "
+                f"carries only one ({value:g}). This is a Renishaw "
+                f"frame-series export with a single stage coordinate: load it "
+                f"with format 'Auto' -- the repeating positions become the map "
+                f"grid."
+            )
+        if bare_header is not None:
+            raise ValueError(
+                f"Leuven format needs 'Frame N (Position: x; y)' headers; "
+                f"{bare_header!r} has no position. Load the file with format "
+                f"'Auto'."
+            )
+        raise ValueError(
+            "No 'Frame N (Position: x; y)' headers found: this is not a "
+            "Leuven export. Load the file with format 'Auto'."
+        )
 
     return pd.DataFrame(data, columns=['x', 'y', 'Raman_shift', 'Intensity'])

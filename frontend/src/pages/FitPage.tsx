@@ -28,6 +28,8 @@ import { getFitPlot, getSpectrumPlot, exportFigure } from "@/api/visualization";
 import type { FitMethod, FontSizes, DetectedPeak, PlotlyJSON } from "@/types/api";
 import { figureToBlob, withViewState, EXPORT_PRESETS, type PlotlyGraphDivLike } from "@/lib/plotlyExport";
 import { saveBlob, saveText } from "@/lib/saveFile";
+import { CsvDialectSelect } from "@/components/common/CsvDialectSelect";
+import { resolveCsvDialect } from "@/lib/csvDialect";
 import {
   buildFitResultsCsv,
   buildFitResultsJson,
@@ -74,6 +76,7 @@ export function FitPage() {
   const peakAssignments = useAppStore((s) => s.peakAssignments);
   const setPeakAssignment = useAppStore((s) => s.setPeakAssignment);
   const materialName = useAppStore((s) => s.materialName);
+  const csvDialectPref = useAppStore((s) => s.csvDialect);
   const [comparison, setComparison] = useState<any>(null);
   // Residual strip under the fit (data − fit). On by default: it is the quickest
   // visual check of fit quality, and the export follows what is on screen.
@@ -459,7 +462,13 @@ export function FitPage() {
         return saveBlob(blob, fitExportFilename(meta, "xlsx"));
       }
       return kind === "csv"
-        ? saveText(buildFitResultsCsv(fitResults, meta), fitExportFilename(meta, "csv"), "text/csv;charset=utf-8")
+        // Same separator (and BOM) as the map export, resolved from the system
+        // locale unless the user pinned one in Map ▸ Export.
+        ? saveText(
+            buildFitResultsCsv(fitResults, meta, resolveCsvDialect(csvDialectPref)),
+            fitExportFilename(meta, "csv"),
+            "text/csv;charset=utf-8",
+          )
         : saveText(buildFitResultsJson(fitResults, meta), fitExportFilename(meta, "json"), "application/json");
     },
     onSuccess: (result, kind) => {
@@ -877,6 +886,10 @@ export function FitPage() {
                             <Sheet className="h-3.5 w-3.5 mr-1" /> XLSX
                           </Button>
                         </div>
+                        {/* The separator is a global, persisted preference, so it has to be
+                            visible and changeable here too — a user who never runs a map
+                            analysis never sees the Map ▸ Export panel. */}
+                        <CsvDialectSelect compact />
                       </div>
                     </div>
                   </CardHeader>

@@ -4,6 +4,7 @@ The map results are synthetic and built in-test (a 2×3 grid), in exactly the sh
 core/map_analysis.py and the custom-parameter route store them: one pivot per
 parameter with index "y" and columns "x".
 """
+import csv
 import io
 import json
 
@@ -309,3 +310,135 @@ def test_safe_sheet_name_rules():
     second = _safe_sheet_name("x" * 40, used)
     assert first == "x" * 31 and second == "x" * 29 + "_2"
     assert len(second) == 31
+
+
+# ---- CSV dialect (tester bug: the map CSV opens as ONE column in Belgian Excel) ----
+#
+# Excel's list separator is ";" exactly where its decimal mark is ",", so the two
+# always move together. The API default stays comma+point — an absent field must
+# reproduce the bytes every existing script already reads.
+
+def test_csv_default_is_byte_for_byte_the_file_scripts_already_read(map_client):
+    """No dialect asked for → nothing about the bytes may change, BOM included.
+
+    A byte-order mark would fix Excel's decoding but break the readers that were
+    never broken: `csv.DictReader` reports the first column as "\ufeffx", so
+    `row["x"]` raises KeyError, and R's read.csv names it "ï..x". Those callers
+    never send a dialect, so they never get a mark — see _csv_response.
+    """
+    resp = _export(map_client, format="csv", scope="all")
+    assert resp.status_code == 200, resp.text
+    assert not resp.content.startswith(b"\xef\xbb\xbf")
+    text = resp.content.decode("utf-8")
+    assert text.splitlines()[0] == ",".join(["x", "y", *EXPECTED_PARAMS])
+    assert "1354.0" in text and "1354,0" not in text
+
+    row = next(iter(csv.DictReader(io.StringIO(text))))
+    assert row["x"] == "0.0"
+
+    # ... and the same for the single-parameter grid.
+    grid = _export(map_client, format="csv", scope="current", parameter="peak1_pos")
+    assert not grid.content.startswith(b"\xef\xbb\xbf")
+    assert grid.content.decode("utf-8").splitlines()[0] == "y,0.0,1.5,3.0"
+
+
+def test_csv_all_honours_the_requested_dialect(map_client):
+    resp = _export(map_client, format="csv", scope="all", delimiter=";", decimal=",")
+    assert resp.status_code == 200, resp.text
+    assert resp.content.startswith(b"\xef\xbb\xbf")
+
+    text = resp.content.decode("utf-8-sig")
+    assert text.splitlines()[0].split(";") == ["x", "y", *EXPECTED_PARAMS]
+    # The decimal mark moved with the delimiter — otherwise the columns split but
+    # every number lands in the sheet as text.
+    assert "1354,0" in text
+    assert "1354.0" not in text
+
+    wide = pd.read_csv(io.BytesIO(resp.content), sep=";", decimal=",", encoding="utf-8-sig")
+    assert list(wide.columns) == ["x", "y", *EXPECTED_PARAMS]
+    assert wide["x"].tolist() == XS * len(YS)
+    source = _synthetic_map_results()
+    for name in EXPECTED_PARAMS:
+        np.testing.assert_allclose(
+            wide[name].to_numpy(dtype=float),
+            source[name].to_numpy(dtype=float).ravel(),
+            rtol=0, atol=1e-12, equal_nan=True,
+        )
+    # na_rep="" must still be an EMPTY cell, not a 0, under decimal=","
+    failed = wide[(wide["x"] == 1.5) & (wide["y"] == 11.0)].iloc[0]
+    assert np.isnan(failed["ratio_p1_p2"])
+    assert int(wide.isna().sum().sum()) == 1
+
+
+def test_single_parameter_grid_csv_honours_the_dialect(map_client):
+    resp = _export(map_client, format="csv", scope="current", parameter="peak1_pos",
+                   delimiter=";", decimal=",")
+    assert resp.status_code == 200, resp.text
+    assert resp.content.startswith(b"\xef\xbb\xbf")
+    # pandas applies `decimal` to the index and the column labels too, so the y
+    # index and the x header are written with a comma as well — that is the whole
+    # point, an Excel that reads "11.0" as text sorts the rows wrong.
+    text = resp.content.decode("utf-8-sig")
+    assert text.splitlines()[0] == "y;0,0;1,5;3,0"
+    assert text.splitlines()[1].startswith("10,0;")
+
+    grid = pd.read_csv(io.BytesIO(resp.content), sep=";", decimal=",",
+                       index_col=0, encoding="utf-8-sig")
+    assert grid.shape == (len(YS), len(XS))
+    np.testing.assert_allclose(grid.to_numpy(dtype=float),
+                               _synthetic_map_results()["peak1_pos"].to_numpy(dtype=float))
+    assert grid.index.tolist() == YS
+
+
+def test_non_ascii_parameter_survives_excel_thanks_to_the_bom(map_client):
+    session = session_manager.get_session(map_client.session_id)
+    session.map_results["Γ_G"] = session.map_results["peak2_fwhm"].copy()
+    resp = _export(map_client, format="csv", scope="all", delimiter=";", decimal=",")
+    assert resp.status_code == 200
+    assert resp.content[:3] == b"\xef\xbb\xbf"
+    assert "Γ_G" in resp.content.decode("utf-8").splitlines()[0]
+
+
+def test_an_ambiguous_or_unknown_dialect_is_refused(map_client):
+    # "," for both would produce a file nothing can split again.
+    assert _export(map_client, format="csv", scope="all",
+                   delimiter=",", decimal=",").status_code == 422
+    assert _export(map_client, format="csv", scope="all", delimiter="|").status_code == 422
+    assert _export(map_client, format="csv", scope="all", decimal=" ").status_code == 422
+
+
+def test_xlsx_and_json_ignore_the_dialect(map_client):
+    # The dialect is a CSV concept; a client that sends it anyway must not get a
+    # 422 or a mangled workbook.
+    resp = _export(map_client, format="excel", scope="all", delimiter=";", decimal=",")
+    assert resp.status_code == 200
+    sheets = pd.read_excel(io.BytesIO(resp.content), sheet_name=None)
+    assert list(sheets["All parameters"].columns) == ["x", "y", *EXPECTED_PARAMS]
+
+    resp = _export(map_client, format="json", scope="all", delimiter=";", decimal=",")
+    assert resp.status_code == 200
+    assert json.loads(resp.content)["columns"] == ["x", "y", *EXPECTED_PARAMS]
+
+
+def test_a_semicolon_export_can_be_read_back_by_our_own_importer(map_client):
+    """Round trip: what we write, we must be able to open again.
+
+    Three numeric columns is the shape `process_custom_format` reads as
+    (index, Raman_shift, Intensity); the point here is not the physics but the
+    dialect — our importer only ever learned tab/comma/whitespace and a point
+    decimal, so until it speaks ";" + decimal comma we ship an export our own
+    Open button chokes on.
+    """
+    from io_utils.file_loader import process_custom_format
+
+    resp = _export(map_client, format="csv", scope="all",
+                   parameters=["peak1_pos"], delimiter=";", decimal=",")
+    assert resp.status_code == 200, resp.text
+
+    df, _mode = process_custom_format(resp.content.decode("utf-8-sig"))
+    assert len(df) == len(XS) * len(YS)
+    np.testing.assert_allclose(
+        df["Intensity"].to_numpy(dtype=float),
+        _synthetic_map_results()["peak1_pos"].to_numpy(dtype=float).ravel(),
+        rtol=0, atol=1e-12,
+    )

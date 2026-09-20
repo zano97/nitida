@@ -7,6 +7,8 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ save: (...a: unknown[]) => save(..
 vi.mock("@tauri-apps/plugin-fs", () => ({ writeFile: (...a: unknown[]) => writeFile(...a) }));
 
 import {
+  SaveFileError,
+  classifyWriteError,
   filtersFromFilename,
   saveBlob,
   saveText,
@@ -157,5 +159,107 @@ describe("saveBlob in a plain browser", () => {
     expect(revokeObjectURL).not.toHaveBeenCalled(); // not synchronously
     vi.runAllTimers();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock");
+  });
+});
+
+
+// The tester's report: "Data export failed: The process cannot access the file
+// because it is being used by another process. (os error 32)" — the OS string
+// alone tells her nothing about what to DO.
+describe("a failed write is named, not just repeated", () => {
+  beforeEach(() => {
+    setTauri(true);
+    setPlatform("windows");
+  });
+
+  async function failWith(path: string, rejection: unknown): Promise<SaveFileError> {
+    save.mockResolvedValue(path);
+    writeFile.mockRejectedValue(rejection);
+    try {
+      await saveBlob(pngBlob(), "nitida_map_all_parameters.csv");
+    } catch (e) {
+      return e as SaveFileError;
+    }
+    throw new Error("expected saveBlob to reject");
+  }
+
+  it("names the real cause when Windows reports a sharing violation", async () => {
+    // plugin-fs rejects with a bare STRING, not an Error — that is what Rust's
+    // #[error("{0}")] produces on the JS side.
+    const err = await failWith(
+      "C:\\Users\\t\\nitida_map_all_parameters.csv",
+      "The process cannot access the file because it is being used by another process. (os error 32)",
+    );
+    expect(err).toBeInstanceOf(SaveFileError);
+    expect(err.kind).toBe("in-use");
+    expect(err.osError).toBe(32);
+    expect(err.message).toMatch(/open in another program/);
+    expect(err.message).toMatch(/different name/);
+    // the original wording stays for diagnosis
+    expect(err.message).toContain("C:\\Users\\t\\nitida_map_all_parameters.csv");
+    expect(err.message).toContain("(os error 32)");
+  });
+
+  it("treats a lock violation the same way", async () => {
+    const err = await failWith("C:\\Users\\t\\map.csv", "locked (os error 33)");
+    expect(err.kind).toBe("in-use");
+    expect(err.message).toMatch(/open in another program/);
+  });
+
+  it("works on a localised Windows, where only the number is ours", async () => {
+    // Italian Windows: FormatMessageW translates the sentence, never the errno.
+    const err = await failWith(
+      "C:\\Utenti\\t\\map.csv",
+      "Il processo non può accedere al file perché è utilizzato da un altro processo. (os error 32)",
+    );
+    expect(err.kind).toBe("in-use");
+    expect(err.message).toMatch(/open in another program/);
+  });
+
+  it("does not misread a POSIX errno 32 as a locked file", async () => {
+    // Same number, different OS: 32 is EPIPE on macOS/Linux.
+    setPlatform("mac");
+    const err = await failWith("/Users/u/nitida_map.csv", "Broken pipe (os error 32)");
+    expect(err.kind).toBe("io");
+    expect(err.message).not.toMatch(/another program/);
+    expect(err.message).toBe("Could not write /Users/u/nitida_map.csv: Broken pipe (os error 32)");
+  });
+
+  it("keeps unrelated write failures verbatim", async () => {
+    // No "(os error N)" to key on → we do not guess.
+    const err = await failWith("C:\\locked\\x.png", new Error("permission denied"));
+    expect(err.kind).toBe("io");
+    expect(err.osError).toBeNull();
+    expect(err.message).toBe("Could not write C:\\locked\\x.png: permission denied");
+  });
+
+  it("distinguishes a refused folder and a full disk from a locked file", async () => {
+    let err = await failWith("C:\\Program Files\\map.csv", "Access is denied. (os error 5)");
+    expect(err.kind).toBe("denied");
+    expect(err.message).toMatch(/does not allow writing/);
+    expect(err.message).not.toMatch(/another program/);
+
+    err = await failWith("C:\\Users\\t\\map.csv", "There is not enough space on the disk. (os error 112)");
+    expect(err.kind).toBe("no-space");
+    expect(err.message).toMatch(/disk is full/);
+  });
+});
+
+describe("classifyWriteError", () => {
+  it("keys on the errno and the shape of the path, never on English words", () => {
+    expect(classifyWriteError("C:\\x\\a.csv", "whatever (os error 32)"))
+      .toEqual({ kind: "in-use", osError: 32 });
+    // UNC share
+    expect(classifyWriteError("\\\\nas\\share\\a.csv", "x (os error 32)").kind).toBe("in-use");
+    // "being used by another process" with no errno: still not ours to interpret
+    expect(classifyWriteError("C:\\x\\a.csv", "being used by another process"))
+      .toEqual({ kind: "io", osError: null });
+    // an errno we have no entry for is reported, not guessed
+    expect(classifyWriteError("C:\\x\\a.csv", "x (os error 9999)"))
+      .toEqual({ kind: "io", osError: 9999 });
+    expect(classifyWriteError("/tmp/a.csv", "Permission denied (os error 13)"))
+      .toEqual({ kind: "denied", osError: 13 });
+    expect(classifyWriteError("/tmp/a.csv", "No space left on device (os error 28)"))
+      .toEqual({ kind: "no-space", osError: 28 });
   });
 });
