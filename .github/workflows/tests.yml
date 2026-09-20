@@ -116,3 +116,13 @@ jobs:
       - name: cargo check
         working-directory: frontend/src-tauri
         run: cargo check --all-targets
+
+      # `cargo check` compiles the tests but never runs them, and the one test
+      # that matters here spawns a grandchild the way the backend's Pool does
+      # and asserts it dies with the parent — the exact bug that stranded
+      # nitida-backend.exe through the 2.1.4 updater. On Windows it exercises
+      # the real job object (a Start-Process grandchild escapes TerminateProcess
+      # but not KILL_ON_JOB_CLOSE); on Linux, the process group.
+      - name: cargo test
+        working-directory: frontend/src-tauri
+        run: cargo test
