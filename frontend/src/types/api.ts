@@ -207,7 +207,12 @@ export interface HeatmapPlotRequest {
   colorscale: string;
   min_val?: number;
   max_val?: number;
-  interpolation: "None" | "Smooth (Bicubic)" | "Smooth (Gaussian)";
+  // Optional because the backend model (HeatmapPlotRequest in
+  // backend/models/schemas.py) defaults them: interpolation="None",
+  // high_res=False, free_zoom=False. Callers that only want a plain
+  // heatmap — e.g. <RoiPickerDialog> — omit them instead of restating
+  // the server defaults and risking drift.
+  interpolation?: "None" | "Smooth (Bicubic)" | "Smooth (Gaussian)";
   title?: string;
   x_label?: string;
   y_label?: string;
@@ -215,8 +220,8 @@ export interface HeatmapPlotRequest {
   fonts?: FontSizes;
   show_grid: boolean;
   show_values: boolean;
-  high_res: boolean;
-  free_zoom: boolean;
+  high_res?: boolean;
+  free_zoom?: boolean;
 }
 
 export interface Surface3DPlotRequest {

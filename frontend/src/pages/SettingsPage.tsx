@@ -110,6 +110,19 @@ export function SettingsPage() {
     reader.readAsText(file);
   };
 
+  // `rigidConstraints` is keyed by PEAK INDEX, and each entry holds absolute
+  // [min, max] bounds for amplitude / position / width — not a symmetric
+  // percentage. So there is no single "±x%" to report here; summarise how many
+  // peaks carry explicit bounds instead. Peaks with no entry fall back to the
+  // backend's own bounds (see _normalize_rigid_constraints in
+  // backend/core/fitting.py), which is what "auto bounds" means below.
+  const rigidCount = Object.keys(rigid ?? {}).length;
+  const constraintSummary = !useRigid
+    ? "free"
+    : rigidCount === 0
+      ? "rigid (auto bounds)"
+      : `rigid (${rigidCount} peak${rigidCount === 1 ? "" : "s"} bounded)`;
+
   // Current configuration rows
   const cfgRows: [string, string][] = [
     ["Background method", bgParams.method === "polynomial" ? `Polynomial deg=${bgParams.degree}` : bgParams.method],
@@ -119,7 +132,7 @@ export function SettingsPage() {
     ["Peak shape", peakShape],
     ["Number of peaks", String(numPeaks)],
     ["Fitting engine", fitMethod],
-    ["Constraints", useRigid ? `rigid ±${Math.round(((rigid?.amplitude?.[1] ?? 1.05) - 1) * 100)}%` : "free"],
+    ["Constraints", constraintSummary],
   ];
 
   const presetNames = presets ? Object.keys(presets.presets) : [];

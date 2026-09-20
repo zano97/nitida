@@ -57,14 +57,13 @@ jobs:
         working-directory: frontend
         run: npx vitest run
 
-      # No `npm run lint` step yet on purpose. `npm run build` compiles with
-      # `tsc -b --noCheck`, so type errors have never blocked a release and four
-      # have accumulated (RoiPickerDialog, licenseStore, SettingsPage, appStore),
-      # all predating v2.1.5. Adding the step now would just paint this workflow
-      # red on its first run. Fix those four, then add:
-      #   - name: Type-check
-      #     working-directory: frontend
-      #     run: npm run lint
+      # `npm run build` compiles with `tsc -b --noCheck`, so a type error has
+      # never blocked a release — this step is the only thing in CI that sees
+      # one. The four that had accumulated behind it (RoiPickerDialog,
+      # licenseStore, SettingsPage, appStore) are fixed, so it starts green.
+      - name: Type-check
+        working-directory: frontend
+        run: npm run lint
 
   installer:
     name: installer hooks (makensis -PPO)

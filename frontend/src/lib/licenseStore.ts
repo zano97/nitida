@@ -12,10 +12,16 @@ const KEY = "record";
 
 // Lazily import the Tauri store plugin only when actually running under Tauri,
 // so the web build never pulls it at runtime.
+//
+// `defaults` is required by StoreOptions. `{}` is the no-op value: on the Rust
+// side the cache starts as `defaults.unwrap_or_default()` — an empty map either
+// way — and the on-disk file is then merged in on top (StoreInner::load uses
+// `cache.extend(...)`). So an existing nitida-license.json is NEVER clobbered.
+// The defaults map only matters to Store::reset(), which this module never calls.
 let storePromise: Promise<{ get: <T>(k: string) => Promise<T | undefined>; set: (k: string, v: unknown) => Promise<void>; save: () => Promise<void>; delete: (k: string) => Promise<boolean> }> | null = null;
 async function tauriStore() {
   if (!storePromise) {
-    storePromise = import("@tauri-apps/plugin-store").then((m) => m.load(FILE, { autoSave: true }));
+    storePromise = import("@tauri-apps/plugin-store").then((m) => m.load(FILE, { defaults: {}, autoSave: true }));
   }
   return storePromise;
 }
