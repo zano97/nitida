@@ -157,46 +157,54 @@ stops matching the registry path the stale-key cleanup hardcodes. Diff
 the new template (`tauri-apps/tauri`, `crates/tauri-bundler/src/windows/nsis/
 installer.nsi`) against the map in the header before shipping an upgrade.
 
-**Verifying it compiled and ran — Windows CI job log.** `makensis` only runs on
-Windows, so a tag build is the only proof. Push a `vX.Y.Z-test` tag (the
-workflow turns any `*-test` tag into a DRAFT release and skips the mirror and
-deploy jobs), open the
-`build (windows-latest, x86_64-pc-windows-msvc)` job, and check:
+**Verifying it compiled and ran.** Run the preprocessor locally — this is the
+real gate, and it is fast:
 
-1. `[nitida-hooks] installer-hooks.nsh included` — the file was found and
-   `!include`d. If this is missing, the path in `tauri.conf.json` is wrong (a
-   wrong path actually fails earlier, in `dunce::canonicalize`, before
-   `makensis` even starts).
-2. `[nitida-hooks] NitidaStopProcesses/inst expanded (MAINBINARYNAME=nitida, INSTALLMODE=currentUser)`
-   and the same line with `/uninst` — both hooks expanded, and the values are
-   the ones the file expects. **`nitida` is lowercase** (see above); a capital
-   `N` here would mean someone set `mainBinaryName` or renamed the crate, and
-   the hooks would then be killing a process that no longer exists under that
-   name. If these are missing the hooks compiled into
-   nothing; if the job instead died on a `!error [nitida-hooks] …` line, the
-   message says which assumption broke.
-3. `Running makensis to produce …_x64-setup.exe` with no `!error` after it, and
-   the draft release actually carrying `Nitida_<version>_x64-setup.exe`. That is
-   the **version from `tauri.conf.json`, not the tag** — the bundler builds the
-   name from `product_name` + `version_string`, so tag `v2.1.5-test` still
-   produces `Nitida_2.1.5_x64-setup.exe`.
+```bash
+brew install makensis          # or: apt-get install nsis
+scripts/check-installer-hooks.sh
+```
 
-These markers are `!warning`, not `!echo`, because `tauri-bundler` invokes
-`makensis` at `-V3` (it maps the CLI log level; `log::Level::Info -> "-V3"`),
-which prints warnings but swallows `!echo`. NSIS also repeats every warning in
-the `N warnings:` block at the end of the compile, so expect each marker twice.
-Do not add `--verbose` to the tauri-action `args` to get more: `-V4` adds a
-line per `File`, and the one-dir sidecar is ~600 of them.
+It feeds the hooks file to `makensis -PPO` inside a harness that reproduces the
+defines Tauri has in scope at the insertion points, with `nsis_tauri_utils`
+stubbed (that plugin is a Windows DLL). It asserts the file is included, that
+**both** hook macros expand with `MAINBINARYNAME=nitida` (lowercase — a capital
+`N` would mean someone set `mainBinaryName` or renamed the crate, and the hooks
+would be killing a process that no longer exists), that the kills land in the
+installer *and* the uninstaller, and that the stale-key cleanup is reached from
+`.onGUIInit`. It also fails if the file stops being pure ASCII: NSIS reads a
+BOM-less include in the platform code page, so a stray em dash aborts the
+compile on one OS and is silent mojibake on another.
+
+The two failures it catches that nothing else does: a macro renamed so Tauri's
+`!ifmacrodef` no longer matches — which expands to **nothing**, silently, with a
+perfectly green Windows build — and a guard that never fires because the macro
+was never expanded.
+
+**What the Windows CI job can and cannot tell you.** `tauri-bundler` prints
+*none* of makensis's output: the log jumps straight from
+`Running makensis to produce …_x64-setup.exe` to the next bundler step, minutes
+later. The `[nitida-hooks]` `!warning` markers are therefore **invisible in CI** —
+do not look for them there (an earlier version of this document said to; it was
+wrong). What the job does prove is that makensis accepted the script, because a
+syntax error or an `!error` guard aborts the bundle: if the log later lists
+`bundle\nsis\Nitida_<version>_x64-setup.exe`, the hooks compiled. That is the
+**version from `tauri.conf.json`, not the tag** — tag `v2.1.5-test` still
+produces `Nitida_2.1.5_x64-setup.exe`.
+
+Raising the verbosity does not help enough to be worth it: `--verbose` on the
+tauri-action `args` maps to `-V4`, which adds a line per `File` — about 600 of
+them for the one-dir sidecar.
 
 `matrix.fail-fast` is `false`, so **a broken NSIS build does not fail the run** —
 macOS and Linux still upload and the release just quietly has no Windows
 assets. Always check the job, not only the release page.
 
-**Locally** there is only the static check:
-`cd frontend && npx vitest run src/lib/installerHooks.test.ts`. It verifies the
-hook is registered, the file exists, both macros are defined, both process names
-are killed, the GUI exe is never hardcoded, the remaining hardcoded names still
-match `tauri.conf.json`, the registry delete is guarded and HKCU-only, and the
+**The static check** (`cd frontend && npx vitest run src/lib/installerHooks.test.ts`)
+runs everywhere, with no NSIS installed. It verifies the hook is registered, the
+file exists, both macros are defined, both process names are killed, the GUI exe
+is never hardcoded, the remaining hardcoded names still match
+`tauri.conf.json`, the registry delete is guarded and HKCU-only, and the
 block/label/`StrCpy` structure is sane. It is not a compiler.
 
 **Before you tag, check the hook file is actually committed.** It is a new,

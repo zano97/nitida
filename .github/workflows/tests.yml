@@ -66,6 +66,20 @@ jobs:
       #     working-directory: frontend
       #     run: npm run lint
 
+  installer:
+    name: installer hooks (makensis -PPO)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      # The Windows bundle is NOT a check on this file: tauri-bundler prints
+      # none of makensis's output, and a hook macro renamed so Tauri's
+      # !ifmacrodef no longer matches expands to nothing — silently, with a
+      # green build. The preprocessor sees all of it. See BUILD.md.
+      - name: Preprocess the installer hooks
+        run: scripts/check-installer-hooks.sh
+
   rust:
     name: rust (cargo check)
     strategy:
