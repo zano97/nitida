@@ -14,7 +14,7 @@ import io
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -22,6 +22,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
+from pydantic import model_validator
 
 from models.schemas import (
     SpectrumPlotRequest,
@@ -1239,8 +1240,57 @@ def _attachment(filename: str) -> Dict[str, str]:
     return {"Content-Disposition": f'attachment; filename="{safe}"'}
 
 
+class ExportDataBody(ExportDataRequest):
+    """ExportDataRequest plus the CSV dialect the caller asks for.
+
+    Only this route reads these two fields, so they live here rather than in
+    models/schemas.py. The defaults ARE today's file — comma delimiter, point
+    decimal — so a script (or an older frontend) that omits them gets exactly the
+    bytes it always got, down to the absent byte-order mark (see _csv_response);
+    only a client that knows its user's Excel speaks decimal-comma opts in.
+    Excel's list separator is ";" precisely when its decimal mark is ",", so the
+    two always travel together: ";" with "1.5" would split into columns but land
+    every number in the sheet as TEXT.
+    """
+    delimiter: Literal[",", ";", "\t"] = ","
+    decimal: Literal[".", ","] = "."
+
+    @model_validator(mode="after")
+    def _dialect_is_unambiguous(self):
+        if self.delimiter == self.decimal:
+            raise ValueError(
+                "delimiter and decimal must differ — a file that uses ',' for both "
+                "cannot be read back."
+            )
+        return self
+
+    @property
+    def is_default_dialect(self) -> bool:
+        return self.delimiter == "," and self.decimal == "."
+
+
+def _csv_response(text: str, filename: str, body: "ExportDataBody") -> Response:
+    """The CSV bytes, with a byte-order mark only when the dialect is not the default.
+
+    Windows Excel assumes the local ANSI code page for a CSV that has none, so a
+    parameter named "Γ_G" arrives as mojibake — but a BOM is not free either:
+    stdlib `csv.DictReader` then reports the first column as "\ufeffx" and R's
+    read.csv as "ï..x", and pandas only skips it because our own importer asks for
+    utf-8-sig. The default comma file is what every existing script already reads,
+    so it keeps arriving byte for byte as before; a caller that asks for ";" + ","
+    is aiming at a spreadsheet and gets the mark it needs. utils/fitExport.ts
+    applies the same rule to the client-side fit CSV.
+    """
+    encoding = "utf-8" if body.is_default_dialect else "utf-8-sig"
+    return Response(
+        content=text.encode(encoding),
+        media_type="text/csv",
+        headers=_attachment(filename),
+    )
+
+
 @router.post("/export-data")
-async def export_data(request: Request, body: ExportDataRequest):
+async def export_data(request: Request, body: ExportDataBody):
     """Tabular export of the map results.
 
     * csv + scope "current": the y×x grid of ONE parameter (unchanged).
@@ -1261,12 +1311,8 @@ async def export_data(request: Request, body: ExportDataRequest):
         if param is None or param not in session.map_results:
             raise HTTPException(status_code=404, detail=f"Parameter '{param}' not found")
         buf = io.StringIO()
-        session.map_results[param].to_csv(buf)
-        return Response(
-            content=buf.getvalue().encode("utf-8"),
-            media_type="text/csv",
-            headers=_attachment(f"nitida_map_{param}.csv"),
-        )
+        session.map_results[param].to_csv(buf, sep=body.delimiter, decimal=body.decimal)
+        return _csv_response(buf.getvalue(), f"nitida_map_{param}.csv", body)
 
     pivots = _numeric_map_pivots(session.map_results, body.parameters)
     if not pivots:
@@ -1275,12 +1321,8 @@ async def export_data(request: Request, body: ExportDataRequest):
 
     if fmt == "csv":
         buf = io.StringIO()
-        wide.to_csv(buf, index=False, na_rep="")
-        return Response(
-            content=buf.getvalue().encode("utf-8"),
-            media_type="text/csv",
-            headers=_attachment("nitida_map_all_parameters.csv"),
-        )
+        wide.to_csv(buf, index=False, na_rep="", sep=body.delimiter, decimal=body.decimal)
+        return _csv_response(buf.getvalue(), "nitida_map_all_parameters.csv", body)
 
     if fmt == "excel":
         buf = io.BytesIO()

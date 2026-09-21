@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { FitResultResponse } from "@/types/api";
+import type { FitExportMeta } from "./fitExport";
+import { COMMA_DIALECT, SEMICOLON_DIALECT } from "@/lib/csvDialect";
 import {
   buildFitResultsCsv,
   buildFitResultsJson,
@@ -28,7 +30,9 @@ const fit = (): FitResultResponse => ({
   residuals: [],
 });
 
-const parse = (csv: string) => csv.trimEnd().split("\r\n").map((l) => l.split(","));
+/** Rows, with the leading BOM stripped — its presence is asserted on its own. */
+const body = (csv: string) => csv.replace(/^\ufeff/, "");
+const parse = (csv: string) => body(csv).trimEnd().split("\r\n").map((l) => l.split(","));
 
 describe("buildFitResultsCsv", () => {
   it("writes one row per peak with fit-level values repeated (lorentzian)", () => {
@@ -86,9 +90,70 @@ describe("buildFitResultsCsv", () => {
       method: "lmfit", peakShape: "lorentzian",
       assignments: { 0: 'D band, "defect"', 1: " G band " },
     });
-    const lines = csv.trimEnd().split("\r\n");
+    const lines = body(csv).trimEnd().split("\r\n");
     expect(lines[1].startsWith('1,"D band, ""defect""",1350.25,')).toBe(true);
     expect(lines[2].startsWith("2,G band,1581.75,")).toBe(true);
+  });
+});
+
+// Excel in Italy, Belgium, France … splits on ";" and reads "," as the decimal
+// mark, so a comma CSV arrives there in a single column.
+describe("buildFitResultsCsv in the semicolon dialect", () => {
+  const meta: FitExportMeta = { method: "lmfit", peakShape: "lorentzian", sampleCoords: [2, 3.5] };
+
+  it("defaults to the comma dialect, byte for byte as before", () => {
+    const today = buildFitResultsCsv(fit(), meta);
+    expect(buildFitResultsCsv(fit(), meta, COMMA_DIALECT)).toBe(today);
+    // No byte-order mark on the default file. It would fix Excel's decoding but
+    // break readers that were never broken — Python's csv.DictReader would report
+    // the first column as "\ufeffpeak", R's read.csv as "ï..peak". Only a user who
+    // asks for the ";" dialect is aiming at a spreadsheet, and only they get one.
+    expect(today.startsWith("\ufeff")).toBe(false);
+    expect(today.split("\r\n")[0]).toBe(
+      "peak,assignment,position_cm-1,amplitude,fwhm_cm-1,hwhm_cm-1,baseline,"
+      + "r_squared,reduced_chi2,chi2,aic,bic,method,peak_shape,sample_x,sample_y",
+    );
+    expect(today).toContain(",1350.25,");
+  });
+
+  it("moves the delimiter AND the decimal mark together", () => {
+    const csv = buildFitResultsCsv(fit(), meta, SEMICOLON_DIALECT);
+    // Windows Excel would otherwise decode a "Γ band" label with the local ANSI
+    // code page and show mojibake.
+    expect(csv.startsWith("\ufeff")).toBe(true);
+    const [header, r1] = body(csv).trimEnd().split("\r\n").map((l) => l.split(";"));
+    expect(header).toEqual([
+      "peak", "assignment", "position_cm-1", "amplitude", "fwhm_cm-1", "hwhm_cm-1", "baseline",
+      "r_squared", "reduced_chi2", "chi2", "aic", "bic", "method", "peak_shape", "sample_x", "sample_y",
+    ]);
+    expect(r1).toEqual([
+      "1", "", "1350,25", "900,5", "30,25", "15,125", "12,5",
+      "0,98765", "1,2345", "456,5", "-12,5", "-3,25", "lmfit", "lorentzian", "2", "3,5",
+    ]);
+    // ";" with "." numbers would split into columns but land as TEXT in that Excel
+    expect(csv).not.toContain("1350.25");
+  });
+
+  it("quotes on the delimiter in use, not on a comma that is now a decimal mark", () => {
+    const csv = buildFitResultsCsv(
+      fit(),
+      { ...meta, assignments: { 0: "D band; defect", 1: "G band, graphite" } },
+      SEMICOLON_DIALECT,
+    );
+    const lines = body(csv).trimEnd().split("\r\n");
+    expect(lines[1].startsWith('1;"D band; defect";1350,25;')).toBe(true);
+    // a comma is ordinary text here — quoting it would be wrong, and every number
+    // this file holds would have to be quoted too
+    expect(lines[2].startsWith("2;G band, graphite;1581,75;")).toBe(true);
+  });
+
+  it("still leaves a missing value empty rather than turning it into a zero", () => {
+    const f = fit();
+    f.peaks[0].fwhm = Number.NaN;
+    const [header, r1] = body(buildFitResultsCsv(f, { ...meta, sampleCoords: null }, SEMICOLON_DIALECT))
+      .trimEnd().split("\r\n").map((l) => l.split(";"));
+    expect(r1[header.indexOf("fwhm_cm-1")]).toBe("");
+    expect(r1[header.indexOf("sample_x")]).toBe("");
   });
 });
 

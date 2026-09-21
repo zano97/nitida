@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Nitida API",
     description="Advanced Raman Spectroscopy Analysis API",
-    version="2.1.4",
+    version="2.1.5",
     lifespan=lifespan,
     # Hide /docs in bundled build — they're for developers, not end users.
     docs_url=None if BUNDLED else "/docs",
@@ -147,7 +147,7 @@ async def get_status(request: Request):
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
-    return {"status": "ok", "app": "Nitida", "version": "2.1.4", "bundled": BUNDLED}
+    return {"status": "ok", "app": "Nitida", "version": "2.1.5", "bundled": BUNDLED}
 
 
 @app.post("/api/system/open-url")
@@ -171,15 +171,36 @@ async def open_url_in_system_browser(body: dict):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
 
 
+# The running uvicorn Server, registered by backend/sidecar.py. None in dev
+# (`./run.sh` runs uvicorn from the command line) and in the tests.
+_server = None
+
+
+def set_server(server) -> None:
+    """Hand /api/shutdown the uvicorn Server so it can stop it gracefully."""
+    global _server
+    _server = server
+
+
 @app.post("/api/shutdown")
 async def shutdown():
     """Gracefully stop the backend. Called by the 'Quit' button in Settings."""
     # Schedule the shutdown after the response flushes, so the UI sees HTTP 200.
     async def _later():
         await asyncio.sleep(0.3)
-        # SIGINT is supported on both Unix and Windows and cleanly triggers uvicorn's
-        # own shutdown handler (unlike os._exit which would leave file handles dirty).
-        os.kill(os.getpid(), signal.SIGINT)
+        if _server is not None:
+            # The clean path on every platform: uvicorn runs its own shutdown,
+            # the lifespan hook completes and the socket closes.
+            _server.should_exit = True
+            return
+        # No server registered (dev / tests). NOT a graceful path on Windows:
+        # os.kill() with anything but CTRL_C_EVENT/CTRL_BREAK_EVENT is documented
+        # to call TerminateProcess, so signalling ourselves there would hard-kill
+        # the process and orphan every multiprocessing Pool worker.
+        if sys.platform == "win32":
+            os._exit(0)
+        else:
+            os.kill(os.getpid(), signal.SIGINT)
 
     asyncio.create_task(_later())
     return {"shutting_down": True}

@@ -59,6 +59,33 @@ npm run tauri:build         # → src-tauri/target/release/bundle/ (.dmg/.msi/.A
 ```
 Prereqs: Rust (stable) + Tauri v2 system deps (on Linux: `libwebkit2gtk-4.1-dev`, `librsvg2-dev`, `patchelf`, …). The icon set lives in `frontend/src-tauri/icons/` (regen with `npm run tauri icon ../../assets/Nitida.png`).
 
+### Windows: two installers, one of them linked
+
+`bundle.targets` builds both an NSIS `…_x64-setup.exe` and a WiX `…_x64_en-US.msi`.
+The site and the updater's `windows-x86_64-nsis` key point at the **setup.exe**;
+only the generic `windows-x86_64` key in `latest.json` points at the .msi.
+
+The setup.exe carries `frontend/src-tauri/installer-hooks.nsh` (registered via
+`bundle.windows.nsis.installerHooks`), which kills a leftover
+`nitida-backend.exe` before copying files and clears an Add/Remove-Programs
+entry whose `uninstall.exe` is gone. **BUILD.md → "Windows installer hooks"**
+explains why, and what to grep for in the Windows CI job log to prove the hooks
+compiled and ran.
+
+Before tagging, make sure that file is committed —
+`git ls-files --error-unmatch frontend/src-tauri/installer-hooks.nsh`. If
+`tauri.conf.json` names a hook file the tagged tree does not contain, the
+Windows job dies before `makensis` runs and (with `fail-fast: false`) the
+release goes out with no `setup.exe` at all.
+
+The .msi has none of that: `main.wxs` is `InstallScope="perMachine"` with no
+`CloseApplication`/RestartManager handling, so an MSI update cannot close the
+sidecar, and a machine that has ever run the .msi makes the NSIS reinstall page
+force an `msiexec` uninstall it cannot escape (`PageLeaveReinstall` jumps to
+`reinst_uninstall` whenever `$WixMode = 1`, ignoring the radio buttons — and it
+checks that *before* the update-mode shortcut). Open item: decide whether to
+drop `"msi"` from `bundle.targets`.
+
 ---
 
 ## 2 · Variables — what, and where

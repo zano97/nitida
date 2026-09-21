@@ -12,6 +12,9 @@ import { useHeatmapFigure } from "@/components/map/useHeatmapFigure";
 import { exportData, exportFigure } from "@/api/visualization";
 import { saveBlob } from "@/lib/saveFile";
 import { EXPORT_PRESETS } from "@/lib/plotlyExport";
+import { CsvDialectSelect } from "@/components/common/CsvDialectSelect";
+import { resolveCsvDialect } from "@/lib/csvDialect";
+import { useAppStore } from "@/store/appStore";
 
 type TableExport =
   | { kind: "all"; format: "csv" | "excel" }
@@ -19,6 +22,9 @@ type TableExport =
 
 export function MapExportPanel({ parameters }: { parameters: string[] }) {
   const [parameter, setParameter] = useState<string>(parameters[0] ?? "");
+  // Which CSV her spreadsheet can open. "auto" reads the system locale; the
+  // control below prints the resolved separator so the choice is never silent.
+  const csvDialect = resolveCsvDialect(useAppStore((s) => s.csvDialect));
   // Keep the single-parameter picker valid when the list changes (new analysis,
   // custom parameter added/removed).
   useEffect(() => {
@@ -34,8 +40,8 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
     mutationFn: async (req: TableExport) => {
       const { blob, filename } =
         req.kind === "all"
-          ? await exportData(req.format, "all")
-          : await exportData("csv", "current", req.parameter);
+          ? await exportData(req.format, "all", undefined, csvDialect)
+          : await exportData("csv", "current", req.parameter, csvDialect);
       return saveBlob(blob, filename);
     },
     onSuccess: (result, req) => {
@@ -99,6 +105,8 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
               sheet per parameter. Pixels without a value are left empty.
             </p>
           </div>
+
+          <CsvDialectSelect />
 
           <div className="space-y-2 border-t pt-3">
             <Label className="text-xs">Single parameter (y × x grid)</Label>

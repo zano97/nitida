@@ -20,6 +20,7 @@ from models.schemas import (
 from io_utils.file_loader import (
     process_standard_format, process_leuven_format, process_custom_format,
     process_frame_series, detect_format, normalize_frame_options,
+    data_mode_from_coordinates,
 )
 from io_utils import binary_loader
 
@@ -69,8 +70,13 @@ def _parse_file_content(
     else:
         resolved = str(data_format)
 
+    # data_mode is computed from the coordinates the parser actually produced,
+    # never assumed: answering "map" for every text file drew a single
+    # spectrum as one giant heatmap and left the Map step enabled on data
+    # that has no grid. The vendor pipeline has always done it this way.
     if fmt == "leuven":
-        return process_leuven_format(file_content, max_lines), "map", "Leuven", {}
+        df = process_leuven_format(file_content, max_lines)
+        return df, data_mode_from_coordinates(df), "Leuven", {}
     if fmt.replace("_", "").replace("-", "").replace(" ", "") == "frameseries":
         # Coordinate-less "Frame N" export. Layout "auto": square count (from
         # 4x4) → map, else collection; "collection" / "map" (+ width) are the
@@ -81,7 +87,8 @@ def _parse_file_content(
     if fmt == "custom":
         df, mode = process_custom_format(file_content, max_lines)
         return df, mode, "Custom", {}
-    return process_standard_format(file_content, max_lines), "map", "Standard", {}
+    df = process_standard_format(file_content, max_lines)
+    return df, data_mode_from_coordinates(df), "Standard", {}
 
 
 # Byte-order marks → codec. UTF-32 first: its LE mark starts with UTF-16's.
@@ -117,6 +124,23 @@ def _read_text_file(path: str) -> str:
     encoding = _sniff_text_encoding(path)
     with open(path, 'r', encoding=encoding, errors='replace') as f:
         return f.read()
+
+
+def _clear_session(session) -> None:
+    """Drop the dataset and every result derived from it.
+
+    Used by /data/clear and by both load routes when a parse fails. A failed
+    load used to leave the PREVIOUS file loaded: /data/info still answered
+    loaded=true, every pipeline step stayed enabled, and the user went on
+    fitting the old dataset with nothing but a red box on the Data page to
+    say the new file had never arrived.
+    """
+    session.data = None
+    session.data_format = "Standard"
+    session.data_mode = "map"
+    session.custom_sample_coords = None
+    session.data_metadata = {}
+    session.reset_processing()
 
 
 def _frame_options(frame_layout, frame_map_width):
@@ -226,7 +250,12 @@ async def upload_file(
     max_lines: Optional[int] = Form(None),
     downsample: Optional[int] = Form(None),
     frame_layout: str = Form("auto"),
-    frame_map_width: Optional[int] = Form(None),
+    # Declared as a string, not an int: a multipart field is text on the wire,
+    # and a form that renders the width box but leaves it blank sends "". With
+    # Optional[int] pydantic rejects that with a 422 before our code runs, even
+    # though normalize_frame_options has always read "" as "not given". A
+    # non-numeric value still lands there and comes back as an actionable 400.
+    frame_map_width: Optional[str] = Form(None),
 ):
     """Upload and parse a Raman data file.
 
@@ -267,7 +296,14 @@ async def upload_file(
         )
 
         if data.empty:
-            raise HTTPException(status_code=400, detail="No valid data could be parsed from the file.")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"The file was recognised as {resolved_format} but every "
+                    f"row was empty or non-numeric. Check the column "
+                    f"separator and the decimal mark."
+                ),
+            )
 
         # Apply downsampling if requested
         if downsample and downsample > 1:
@@ -294,9 +330,15 @@ async def upload_file(
             "data_mode": data_mode,
         }
 
+    except asyncio.CancelledError:
+        # The user hit Cancel: nothing was parsed, so the dataset they are
+        # currently working on stays exactly as it was.
+        raise
     except HTTPException:
+        _clear_session(session)
         raise
     except Exception as e:
+        _clear_session(session)
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         if tmp_path:
@@ -333,7 +375,14 @@ async def load_from_path(request: Request, body: LoadPathRequest):
         )
 
         if data.empty:
-            raise HTTPException(status_code=400, detail="No valid data parsed from file.")
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"The file was recognised as {resolved_format} but every "
+                    f"row was empty or non-numeric. Check the column "
+                    f"separator and the decimal mark."
+                ),
+            )
 
         if body.downsample and body.downsample > 1:
             coords = data.groupby(['x', 'y']).ngroup()
@@ -358,9 +407,13 @@ async def load_from_path(request: Request, body: LoadPathRequest):
             "data_format": resolved_format,
             "data_mode": data_mode,
         }
+    except asyncio.CancelledError:
+        raise
     except HTTPException:
+        _clear_session(session)
         raise
     except Exception as e:
+        _clear_session(session)
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -372,12 +425,7 @@ async def clear_data(request: Request):
     make sure nothing from a previous load (data, format, fit, map, MVA,
     AI chat, …) leaks into the next run.
     """
-    session = request.state.session
-    session.data = None
-    session.data_format = "Standard"
-    session.data_mode = "map"
-    session.custom_sample_coords = None
-    session.reset_processing()
+    _clear_session(request.state.session)
     return {"success": True}
 
 

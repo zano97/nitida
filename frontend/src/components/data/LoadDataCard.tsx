@@ -49,6 +49,18 @@ const ACCEPTED_EXTENSIONS = [
  * of uploading. The mutation is the same endpoint contract the pipeline
  * already relies on — only the UI around it changes.
  */
+/**
+ * Did the backend answer "I could not parse this file" (HTTP 400)?
+ *
+ * That is the one failure that drops the session server-side, so it is the
+ * one the frontend must mirror. A 404 (path not found) never touched the
+ * dataset, and a network error never reached the server at all: wiping the
+ * pipeline for those would throw away a perfectly good session.
+ */
+function isParseFailure(err: unknown): boolean {
+  return (err as any)?.response?.status === 400;
+}
+
 export function LoadDataCard() {
   const qc = useQueryClient();
 
@@ -158,6 +170,15 @@ export function LoadDataCard() {
         (err as any)?.response?.data?.detail ?? (err as Error)?.message ?? "Unknown error";
       setPhase("error");
       setErrorMessage(String(detail));
+      // The backend dropped the session when the parse failed, so the previous
+      // dataset is gone: forget it here too. Without this the Data page kept
+      // showing the OLD file's KPIs and preview — and every pipeline step
+      // stayed enabled — behind the red error box, so the user went on fitting
+      // a file they thought they had replaced.
+      if (isParseFailure(err)) {
+        resetPipeline();
+        resetDatasetQueries(qc);
+      }
       toast.error(`Upload failed: ${detail}`, { id: "upload-toast" });
     },
   });
@@ -186,6 +207,12 @@ export function LoadDataCard() {
     onError: (err: unknown) => {
       const detail =
         (err as any)?.response?.data?.detail ?? (err as Error)?.message ?? "Unknown error";
+      // Same reason as the upload path: a failed parse clears the session
+      // server-side, so nothing stale may survive on this side either.
+      if (isParseFailure(err)) {
+        resetPipeline();
+        resetDatasetQueries(qc);
+      }
       toast.error(`Failed to load file: ${detail}`, { id: "load-path-toast" });
     },
   });

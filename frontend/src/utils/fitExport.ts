@@ -5,6 +5,7 @@
  * (The .xlsx variant is built by the backend — POST /fitting/export-results — and
  * gets the same metadata through `buildFitResultsXlsxRequest`.)
  */
+import { COMMA_DIALECT, isDefaultCsvDialect, type CsvDialect } from "@/lib/csvDialect";
 import type { FitMethod, FitResultResponse, FitResultsExportRequest, PeakShape } from "@/types/api";
 
 export interface FitExportMeta {
@@ -70,17 +71,32 @@ export function fitExportMeta(
 
 const EOL = "\r\n";
 
-function num(value: unknown): string {
-  return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+/* Byte-order mark. Windows Excel assumes the local ANSI code page for a CSV that
+ * has none, so a peak the user labelled "Γ band" arrives as mojibake. It is written
+ * only for a non-default dialect, because a BOM is not free either: stdlib
+ * `csv.DictReader` then reports the first column as "\ufeffpeak" and R's read.csv
+ * as "ï..peak". The comma file is the one those scripts already read, and it must
+ * keep arriving byte for byte as before. The backend CSV exports follow the same
+ * rule — see routes_visualization._csv_response. */
+const BOM = "\ufeff";
+
+function num(value: unknown, decimal: CsvDialect["decimal"]): string {
+  if (!(typeof value === "number" && Number.isFinite(value))) return "";
+  const text = String(value);
+  // JS always prints a point; only the mark changes, never the digits.
+  return decimal === "," ? text.replace(".", ",") : text;
 }
 
 function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** RFC 4180 quoting — only free text (assignments) can need it. */
-function cell(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+/** RFC 4180 quoting — only free text (assignments) can need it. The trigger is
+ *  THIS file's delimiter: in the ";" dialect a comma is ordinary text (it is the
+ *  decimal mark), and quoting every number would be wrong as well as ugly. */
+function cell(value: string, delimiter: CsvDialect["delimiter"]): string {
+  const needsQuotes = value.includes(delimiter) || /["\r\n]/.test(value);
+  return needsQuotes ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
 function assignmentOf(meta: FitExportMeta, fitPeak: FitResultResponse["peaks"][number], i: number): string {
@@ -105,11 +121,19 @@ function widthColumn(shape: PeakShape): string | null {
  * One rectangular table, one row per peak; fit-level values are repeated on every
  * row so files from several samples can simply be concatenated.
  * Numbers keep full precision; missing / non-finite values are empty cells.
+ * `dialect` decides the separator AND the decimal mark — they always travel
+ * together, see lib/csvDialect.ts.
  */
-export function buildFitResultsCsv(fit: FitResultResponse, meta: FitExportMeta): string {
+export function buildFitResultsCsv(
+  fit: FitResultResponse,
+  meta: FitExportMeta,
+  dialect: CsvDialect = COMMA_DIALECT,
+): string {
   const voigt = meta.peakShape === "voigt";
   const widthCol = widthColumn(meta.peakShape);
   const stats = (fit.stats ?? {}) as Record<string, unknown>;
+  const n = (value: unknown) => num(value, dialect.decimal);
+  const c = (value: string) => cell(value, dialect.delimiter);
 
   const header = [
     "peak",
@@ -132,32 +156,33 @@ export function buildFitResultsCsv(fit: FitResultResponse, meta: FitExportMeta):
   ];
 
   const shared = [
-    num(globalBaseline(fit)),
-    num(fit.r_squared ?? stats.r_squared),
-    num(fit.redchi ?? stats.redchi),
-    num(stats.chisqr),
-    num(stats.aic),
-    num(stats.bic),
+    n(globalBaseline(fit)),
+    n(fit.r_squared ?? stats.r_squared),
+    n(fit.redchi ?? stats.redchi),
+    n(stats.chisqr),
+    n(stats.aic),
+    n(stats.bic),
     meta.method,
     meta.peakShape,
-    num(meta.sampleCoords?.[0]),
-    num(meta.sampleCoords?.[1]),
+    n(meta.sampleCoords?.[0]),
+    n(meta.sampleCoords?.[1]),
   ];
 
   const rows = fit.peaks.map((pk, i) =>
     [
       String(i + 1),
-      cell(assignmentOf(meta, pk, i)),
-      num(pk.position),
-      num(pk.amplitude),
-      num(pk.fwhm),
-      ...(voigt ? [num(pk.eta)] : []),
-      ...(widthCol ? [num(pk.sigma)] : []),
+      c(assignmentOf(meta, pk, i)),
+      n(pk.position),
+      n(pk.amplitude),
+      n(pk.fwhm),
+      ...(voigt ? [n(pk.eta)] : []),
+      ...(widthCol ? [n(pk.sigma)] : []),
       ...shared,
-    ].join(","),
+    ].join(dialect.delimiter),
   );
 
-  return [header.join(","), ...rows].join(EOL) + EOL;
+  const bom = isDefaultCsvDialect(dialect) ? "" : BOM;
+  return bom + [header.join(dialect.delimiter), ...rows].join(EOL) + EOL;
 }
 
 /** Same content as the CSV, nested, plus the raw optimiser vector. */

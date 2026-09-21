@@ -114,6 +114,116 @@ SmartScreen warning. Not recommended for the first release.
 
 ---
 
+## Windows installer hooks (Tauri/NSIS) — `frontend/src-tauri/installer-hooks.nsh`
+
+> This is about the **shipped** Windows installer (`Nitida_<ver>_x64-setup.exe`,
+> built by `tauri-action` in `.github/workflows/release.yml`), not the legacy
+> Nuitka zip above. See `DISTRIBUTION.md` for the release flow.
+
+**Why the file exists.** Tauri generates its own `installer.nsi` from a
+template and lets us splice macros into it via
+`bundle.windows.nsis.installerHooks`. We use two:
+
+| Hook | What ours does |
+|---|---|
+| `NSIS_HOOK_PREINSTALL` | closes the GUI exe, then kills every `nitida-backend.exe` |
+| `NSIS_HOOK_PREUNINSTALL` | the same, before the uninstaller starts deleting |
+
+The sidecar is the point. `tauri-plugin-updater` ends `install_inner()` with
+`std::process::exit(0)`, so `RunEvent::Exit` never fires and `lib.rs` never
+calls `stop_backend()`. `nitida-backend.exe` outlives the app, keeps
+`$INSTDIR\nitida-backend\*.dll` open, and the next installer's `File`
+instructions cannot overwrite them — the install section aborts and the machine
+collects one more orphan per attempt (that is the 2.1.4 Windows bug). Tauri's
+stock template already closes the GUI exe for us
+(`!insertmacro CheckIfAppIsRunning` right after the hook) but knows nothing
+about the sidecar. Note the GUI exe is **`nitida.exe`**, lowercase: Tauri's
+`${MAINBINARYNAME}` is the *cargo crate name* (`Cargo.toml` → `name = "nitida"`),
+`tauri.conf.json` sets no `mainBinaryName`, and v2 no longer renames the binary
+to `productName`. The hooks use `${MAINBINARYNAME}.exe` rather than spelling it
+out — a hardcoded `Nitida.exe` would only match because `nsis_tauri_utils`
+lowercases both sides. The same file also drops an Add/Remove-Programs entry whose
+`uninstall.exe` no longer exists, which is what causes "Already Installed" with
+no way forward after someone deletes `%LOCALAPPDATA%\Nitida` by hand.
+
+**Re-check this file on every Tauri upgrade.** It is written against the
+`installer.nsi` template shipped with `@tauri-apps/cli` 2.11.3 and depends on
+three things that template could change: the hook insertion points, the
+`nsis_tauri_utils` plugin being `!addplugindir`'d before them, and MUI2's
+`MUI_CUSTOMFUNCTION_GUIINIT` being free for us to define. The file carries a
+line-numbered map of where it lands, plus `!error` guards that fail the build
+loudly if `MAINBINARYNAME` is out of scope at expansion time or if `UNINSTKEY`
+stops matching the registry path the stale-key cleanup hardcodes. Diff
+the new template (`tauri-apps/tauri`, `crates/tauri-bundler/src/windows/nsis/
+installer.nsi`) against the map in the header before shipping an upgrade.
+
+**Verifying it compiled and ran.** Run the preprocessor locally — this is the
+real gate, and it is fast:
+
+```bash
+brew install makensis          # or: apt-get install nsis
+scripts/check-installer-hooks.sh
+```
+
+It feeds the hooks file to `makensis -PPO` inside a harness that reproduces the
+defines Tauri has in scope at the insertion points, with `nsis_tauri_utils`
+stubbed (that plugin is a Windows DLL). It asserts the file is included, that
+**both** hook macros expand with `MAINBINARYNAME=nitida` (lowercase — a capital
+`N` would mean someone set `mainBinaryName` or renamed the crate, and the hooks
+would be killing a process that no longer exists), that the kills land in the
+installer *and* the uninstaller, and that the stale-key cleanup is reached from
+`.onGUIInit`. It also fails if the file stops being pure ASCII: NSIS reads a
+BOM-less include in the platform code page, so a stray em dash aborts the
+compile on one OS and is silent mojibake on another.
+
+The two failures it catches that nothing else does: a macro renamed so Tauri's
+`!ifmacrodef` no longer matches — which expands to **nothing**, silently, with a
+perfectly green Windows build — and a guard that never fires because the macro
+was never expanded.
+
+**What the Windows CI job can and cannot tell you.** `tauri-bundler` prints
+*none* of makensis's output: the log jumps straight from
+`Running makensis to produce …_x64-setup.exe` to the next bundler step, minutes
+later. The `[nitida-hooks]` `!warning` markers are therefore **invisible in CI** —
+do not look for them there (an earlier version of this document said to; it was
+wrong). What the job does prove is that makensis accepted the script, because a
+syntax error or an `!error` guard aborts the bundle: if the log later lists
+`bundle\nsis\Nitida_<version>_x64-setup.exe`, the hooks compiled. That is the
+**version from `tauri.conf.json`, not the tag** — tag `v2.1.5-test` still
+produces `Nitida_2.1.5_x64-setup.exe`.
+
+Raising the verbosity does not help enough to be worth it: `--verbose` on the
+tauri-action `args` maps to `-V4`, which adds a line per `File` — about 600 of
+them for the one-dir sidecar.
+
+`matrix.fail-fast` is `false`, so **a broken NSIS build does not fail the run** —
+macOS and Linux still upload and the release just quietly has no Windows
+assets. Always check the job, not only the release page.
+
+**The static check** (`cd frontend && npx vitest run src/lib/installerHooks.test.ts`)
+runs everywhere, with no NSIS installed. It verifies the hook is registered, the
+file exists, both macros are defined, both process names are killed, the GUI exe
+is never hardcoded, the remaining hardcoded names still match
+`tauri.conf.json`, the registry delete is guarded and HKCU-only, and the
+block/label/`StrCpy` structure is sane. It is not a compiler.
+
+**Before you tag, check the hook file is actually committed.** It is a new,
+untracked file and `git commit -am …` stages only *tracked* ones, so it is easy
+to tag a commit whose `tauri.conf.json` names a hook file that is not in the
+tree. Tauri then dies in `dunce::canonicalize` before `makensis` starts, and
+because `matrix.fail-fast` is `false` the release publishes with macOS/Linux
+assets and **no Windows setup.exe** — strictly worse than 2.1.4. The gate:
+
+```bash
+git ls-files --error-unmatch \
+  frontend/src-tauri/installer-hooks.nsh \
+  frontend/src/lib/installerHooks.test.ts
+```
+
+Non-zero exit means the file is untracked — `git add` it before tagging.
+
+---
+
 ## Linux build (deferred)
 
 When we get to it: create `scripts/build-linux.sh` that produces an

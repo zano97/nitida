@@ -28,6 +28,83 @@ export interface SaveFilter {
 
 export type SaveResult = "saved" | "cancelled";
 
+/** What went wrong when the write failed — "io" means "we could not tell". */
+export type SaveErrorKind = "in-use" | "denied" | "no-space" | "io";
+
+/** A failed write, with the little the OS tells us kept machine-readable. */
+export class SaveFileError extends Error {
+  readonly kind: SaveErrorKind;
+  readonly path: string;
+  readonly osError: number | null;
+
+  constructor(message: string, kind: SaveErrorKind, path: string, osError: number | null) {
+    super(message);
+    this.name = "SaveFileError";
+    this.kind = kind;
+    this.path = path;
+    this.osError = osError;
+  }
+}
+
+/**
+ * What the OS actually said, turned into a cause we can name.
+ *
+ * tauri-plugin-fs serialises its Rust `Error::Io` with `#[error("{0}")]`, so the
+ * promise rejects with a bare STRING whose only machine-readable part is Rust's
+ * `(os error N)` suffix — the human half is whatever FormatMessageW produced in the
+ * user's language, so matching English words would both miss and misfire.
+ *
+ * N alone is not enough either: the SAME number means different things per OS
+ * (32 is a Windows sharing violation but EPIPE on macOS/Linux), so the path decides
+ * which table to read. The path comes from our own Save dialog, so "C:\…" or a
+ * "\\server\share" UNC prefix is a reliable discriminator and needs no plugin.
+ * Anything we cannot place stays "io" and keeps the original wording.
+ */
+export function classifyWriteError(
+  path: string,
+  reason: string,
+): { kind: SaveErrorKind; osError: number | null } {
+  const match = /\(os error (\d+)\)/.exec(reason);
+  if (!match) return { kind: "io", osError: null };
+  const osError = Number(match[1]);
+
+  const windows = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+  if (windows) {
+    // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION — the file is open elsewhere.
+    if (osError === 32 || osError === 33) return { kind: "in-use", osError };
+    if (osError === 5) return { kind: "denied", osError };          // ERROR_ACCESS_DENIED
+    if (osError === 112) return { kind: "no-space", osError };      // ERROR_DISK_FULL
+    return { kind: "io", osError };
+  }
+  if (osError === 13 || osError === 1) return { kind: "denied", osError };  // EACCES / EPERM
+  if (osError === 28) return { kind: "no-space", osError };                 // ENOSPC
+  return { kind: "io", osError };
+}
+
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
+
+/** The toast text. Every classified case keeps the OS's own words as a suffix, so
+ *  nothing is swallowed and an unexpected errno is still reported verbatim. */
+function writeErrorMessage(kind: SaveErrorKind, path: string, reason: string): string {
+  const name = baseName(path);
+  switch (kind) {
+    case "in-use":
+      return `Could not save ${name}: the file is open in another program — usually Excel. `
+        + `Close it there, or save under a different name. (${path}: ${reason})`;
+    case "denied":
+      return `Could not save ${name}: this folder does not allow writing. `
+        + `Choose another folder, e.g. Documents. (${path}: ${reason})`;
+    case "no-space":
+      return `Could not save ${name}: the disk is full. `
+        + `Free some space or pick another drive. (${path}: ${reason})`;
+    default:
+      return `Could not write ${path}: ${reason}`;
+  }
+}
+
 /** Same detection as src/api/client.ts. Evaluated per call so tests can toggle it. */
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -105,8 +182,11 @@ export async function saveBlob(
     try {
       await writeFile(path, await blobBytes(blob));
     } catch (err) {
+      // plugin-fs rejects with a bare string, so `err instanceof Error` is usually
+      // false here — String(err) IS the message.
       const reason = err instanceof Error ? err.message : String(err);
-      throw new Error(`Could not write ${path}: ${reason}`);
+      const { kind, osError } = classifyWriteError(path, reason);
+      throw new SaveFileError(writeErrorMessage(kind, path, reason), kind, path, osError);
     }
     return "saved";
   }

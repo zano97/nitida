@@ -53,14 +53,6 @@ def test_settings_presets(client):
     assert any("Diamond" in k for k in presets.keys())
 
 
-def test_ai_keys_status(client):
-    r = client.get("/api/ai/keys-status")
-    assert r.status_code == 200
-    body = r.json()
-    assert body["claude_set"] is False
-    assert body["brave_set"] is False
-
-
 def test_data_info_empty(client):
     r = client.get("/api/data/info")
     assert r.status_code == 200

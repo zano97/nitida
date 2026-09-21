@@ -1,4 +1,5 @@
 import { api } from "./client";
+import type { CsvDialect } from "@/lib/csvDialect";
 import type {
   PlotlyJSON,
   HeatmapPlotRequest,
@@ -97,12 +98,25 @@ export function exportFigure(plot_type: string, format: "html", request_body: Re
  *    per parameter, one row per pixel; XLSX: that table as the first sheet
  *    ("All parameters") plus one y × x grid sheet per parameter.
  *  - scope "current" (CSV): the y × x grid of `parameter` only.
+ *
+ * `dialect` is a CSV concept and is sent for CSV only: the backend default is
+ * comma + point, so omitting it reproduces the file every existing script reads.
  */
-export function exportData(format: "csv" | "excel" | "json", scope: "current" | "all" = "current", parameter?: string) {
+export function exportData(
+  format: "csv" | "excel" | "json",
+  scope: "current" | "all" = "current",
+  parameter?: string,
+  dialect?: CsvDialect,
+) {
   const ext = format === "excel" ? "xlsx" : format;
   return api.postBlob(
     "/viz/export-data",
-    { format, scope, parameter },
+    {
+      format, scope, parameter,
+      ...(format === "csv" && dialect
+        ? { delimiter: dialect.delimiter, decimal: dialect.decimal }
+        : {}),
+    },
     // Fallback only — the backend names the file via Content-Disposition.
     `nitida_map_${scope === "all" ? "all_parameters" : (parameter ?? "export")}.${ext}`,
   );

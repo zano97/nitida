@@ -838,13 +838,15 @@ def test_http_upload_frame_layout_override(client):
     spec = client.get("/api/data/spectrum", params={"x": 5, "y": 2})
     np.testing.assert_allclose(spec.json()["intensity"], _expected(2 * 8 + 5))
 
-    # width that does not divide → actionable 400, session data untouched
+    # width that does not divide → actionable 400. The failed load CLEARS the
+    # session: leaving the previous map live let the tester keep fitting it
+    # behind a red error box (see test_failed_upload_clears_the_previous_dataset).
     r = _upload(client, blob, frame_layout="map", frame_map_width="5")
     assert r.status_code == 400
     detail = r.json()["detail"]
     assert "24 frames" in detail and "not a multiple of 5" in detail
     assert "2, 3, 4, 6, 8, 12" in detail
-    assert client.get("/api/data/info").json()["y_range"] == [0.0, 2.0]
+    assert client.get("/api/data/info").json()["loaded"] is False
 
     # map without a width on a non-square count → actionable 400
     r = _upload(client, blob, frame_layout="map")

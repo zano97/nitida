@@ -39,10 +39,23 @@ PORT = int(os.environ.get("NITIDA_PORT", "8000"))
 
 def main() -> int:
     import uvicorn
-    from main import app  # late import: after env is set
+    import main as backend  # late import: after env is set
+    import parent_watchdog
+
+    # Die with the app even when it never gets to kill us — a crash, "End task",
+    # or the updater exiting the process without running Tauri's event loop.
+    # No-op unless NITIDA_PARENT_PID is set, so ./run.sh is unaffected.
+    parent_watchdog.start()
 
     print(f"[sidecar] Nitida backend listening on http://{HOST}:{PORT}", flush=True)
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    # Config + Server instead of uvicorn.run(): identical behaviour, but it hands
+    # /api/shutdown a handle to stop the server gracefully. Without it the Quit
+    # button signals itself, which on Windows is TerminateProcess — a hard kill
+    # that orphans every multiprocessing Pool worker (see main.shutdown).
+    config = uvicorn.Config(backend.app, host=HOST, port=PORT, log_level="warning")
+    server = uvicorn.Server(config)
+    backend.set_server(server)
+    server.run()
     return 0
 
 

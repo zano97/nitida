@@ -1,0 +1,142 @@
+name: Tests
+
+# Runs the test suites that `release.yml` does NOT run.
+#
+# Until v2.1.5 the only workflow was the release build, so nothing ever executed
+# pytest or vitest in CI — a backend test had been failing on a newer pydantic
+# for a while and no one saw it. A suite nobody runs protects nobody, so every
+# push and PR to main now runs all three.
+#
+# The `rust` job is the important one for Windows: most of the sidecar
+# process-tree code is behind `#[cfg(windows)]`, which a Linux compiler never
+# even parses. Only the windows-latest runner proves it compiles.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install pytest
+      - name: pytest
+        working-directory: backend
+        run: python -m pytest tests -q
+
+  frontend:
+    name: frontend (vitest + tsc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: vitest
+        working-directory: frontend
+        run: npx vitest run
+
+      # No `npm run lint` step yet on purpose. `npm run build` compiles with
+      # `tsc -b --noCheck`, so type errors have never blocked a release and four
+      # have accumulated (RoiPickerDialog, licenseStore, SettingsPage, appStore),
+      # all predating v2.1.5. Adding the step now would just paint this workflow
+      # red on its first run. Fix those four, then add:
+      #   - name: Type-check
+      #     working-directory: frontend
+      #     run: npm run lint
+
+  installer:
+    name: installer hooks (makensis -PPO)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NSIS
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      # The Windows bundle is NOT a check on this file: tauri-bundler prints
+      # none of makensis's output, and a hook macro renamed so Tauri's
+      # !ifmacrodef no longer matches expands to nothing — silently, with a
+      # green build. The preprocessor sees all of it. See BUILD.md.
+      - name: Preprocess the installer hooks
+        run: scripts/check-installer-hooks.sh
+
+  rust:
+    name: rust (cargo check)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_NET_RETRY: "10"
+      CARGO_HTTP_MULTIPLEXING: "false"
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            patchelf libssl-dev build-essential file libgtk-3-dev
+
+      # tauri-build reads tauri.conf.json at compile time: `frontendDist`
+      # (../dist) and the `nitida-backend/**/*` resource glob must both exist.
+      # We are only type-checking Rust here, so a built frontend and an empty
+      # sidecar folder are enough — the real sidecar is a 15-minute PyInstaller
+      # run that belongs in release.yml, not in a per-push check.
+      - name: Build frontend (tauri-build needs dist/)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Placeholder sidecar resource
+        shell: bash
+        run: |
+          mkdir -p frontend/src-tauri/nitida-backend
+          touch frontend/src-tauri/nitida-backend/.gitkeep
+
+      - name: cargo check
+        working-directory: frontend/src-tauri
+        run: cargo check --all-targets
+
+      # `cargo check` compiles the tests but never runs them, and the one test
+      # that matters here spawns a grandchild the way the backend's Pool does
+      # and asserts it dies with the parent — the exact bug that stranded
+      # nitida-backend.exe through the 2.1.4 updater. On Windows it exercises
+      # the real job object (a Start-Process grandchild escapes TerminateProcess
+      # but not KILL_ON_JOB_CLOSE); on Linux, the process group.
+      - name: cargo test
+        working-directory: frontend/src-tauri
+        run: cargo test

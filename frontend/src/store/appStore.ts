@@ -9,6 +9,7 @@ import type {
   PeakShape,
 } from "@/types/api";
 import { DEFAULT_BG_PARAMS, DEFAULT_FONTS } from "@/types/api";
+import type { CsvDialectPreference } from "@/lib/csvDialect";
 
 export interface ManualPeak {
   amplitude: number;
@@ -145,6 +146,11 @@ interface AppState {
   // Crop
   cropRange: [number | null, number | null];
 
+  /** CSV separator for every table export. "auto" follows the system locale —
+   *  Excel here splits on ";" and reads "," as the decimal mark, there on ",".
+   *  The user can pin it; the export panel always shows what it resolved to. */
+  csvDialect: CsvDialectPreference;
+
   // Fitting
   fitMethod: FitMethod;
   peakShape: PeakShape;
@@ -216,6 +222,7 @@ interface AppState {
   setBackgroundApplied: (b: boolean) => void;
   setCosmicRayRemoval: (b: boolean) => void;
   setCropRange: (r: [number | null, number | null]) => void;
+  setCsvDialect: (d: CsvDialectPreference) => void;
   setFitMethod: (m: FitMethod) => void;
   setPeakShape: (s: PeakShape) => void;
   setNumPeaks: (n: number) => void;
@@ -305,7 +312,7 @@ function deepMerge<T>(base: T, patch: DeepPartial<T> | undefined): T {
 type AppStateData = Omit<AppState,
   | "setDataFormat" | "setMaterialName" | "setSampleCoords" | "setBackgroundParams"
   | "setExcludedRegions" | "addExcludedRegion" | "removeExcludedRegion" | "clearExcludedRegions"
-  | "setBackgroundApplied" | "setCosmicRayRemoval" | "setCropRange" | "setFitMethod" | "setPeakShape" | "setNumPeaks" | "setPeakSelectionMode"
+  | "setBackgroundApplied" | "setCosmicRayRemoval" | "setCropRange" | "setCsvDialect" | "setFitMethod" | "setPeakShape" | "setNumPeaks" | "setPeakSelectionMode"
   | "setPeakSensitivity" | "setMinPeakWidth" | "setManualPeaks" | "setSelectedPeaks"
   | "setLiteraturePeaks" | "setUseRigidConstraints" | "setRigidConstraints" | "setGlobalBaseline"
   | "setPublicationLabels" | "setPublicationFonts" | "setPublicationColors" | "setHeatmapParameter"
@@ -332,6 +339,7 @@ const INITIAL: AppStateData = {
   backgroundApplied: false,
   cosmicRayRemoval: true,
   cropRange: [null, null],
+  csvDialect: "auto",
   fitMethod: "lmfit",
   peakShape: "lorentzian",
   numPeaks: 2,
@@ -474,6 +482,7 @@ export const useAppStore = create<AppState>()(
       setBackgroundApplied: (backgroundApplied) => set({ backgroundApplied }),
       setCosmicRayRemoval: (cosmicRayRemoval) => set({ cosmicRayRemoval }),
       setCropRange: (cropRange) => set({ cropRange }),
+      setCsvDialect: (csvDialect) => set({ csvDialect }),
       setFitMethod: (fitMethod) => set({ fitMethod }),
       setPeakShape: (peakShape) => set({ peakShape }),
       setNumPeaks: (numPeaks) => set({ numPeaks }),
@@ -541,6 +550,7 @@ export const useAppStore = create<AppState>()(
         set((s) => ({
           ...INITIAL,
           // keep user-configured presentation settings across reload
+          csvDialect: s.csvDialect,
           publicationFonts: s.publicationFonts,
           heatmapFonts: s.heatmapFonts,
           surfaceFonts: s.surfaceFonts,
@@ -597,7 +607,7 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: "nitida.appStore",
-      version: 3,
+      version: 4,
       migrate: (persisted: any, version) => {
         // v1 → v2: introduce peakShape (default lorentzian). Older saved state won't
         // have it so we inject the default explicitly instead of relying on TS default.
@@ -613,6 +623,13 @@ export const useAppStore = create<AppState>()(
           } else {
             persisted.mva = deepMerge(INITIAL.mva, persisted.mva);
           }
+        }
+        // v3 → v4: the CSV separator preference. Existing installs default to
+        // "auto" (follow the locale), which is what they effectively had — except
+        // that "auto" now actually looks at the locale instead of always writing
+        // commas. resolveCsvDialect() treats a missing value the same way.
+        if (version < 4 && persisted && typeof persisted === "object") {
+          if (persisted.csvDialect === undefined) persisted.csvDialect = "auto";
         }
         return persisted;
       },
