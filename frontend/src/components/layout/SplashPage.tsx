@@ -119,7 +119,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
         }}
       >
         <Logo variant="d" size={24} withWordmark showTag />
-        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "2.1.5"}</div>
+        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "2.1.6"}</div>
       </div>
 
       <div
