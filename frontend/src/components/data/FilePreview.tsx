@@ -38,7 +38,7 @@ export function FilePreview({ file, onRemove, disabled, ready, className }: File
             <>
               <span aria-hidden>·</span>
               <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-3 w-3" /> ready to upload
+                <CheckCircle2 className="h-3 w-3" /> ready
               </span>
             </>
           )}

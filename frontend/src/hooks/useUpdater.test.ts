@@ -30,10 +30,9 @@ const download = vi.fn(async (cb?: (e: any) => void) => {
   cb?.({ event: "Started", data: { contentLength: 4 } });
   cb?.({ event: "Finished" });
 });
+const check = vi.fn(async () => ({ version: "2.1.5", download, install }));
 
-vi.mock("@tauri-apps/plugin-updater", () => ({
-  check: async () => ({ version: "2.1.5", download, install }),
-}));
+vi.mock("@tauri-apps/plugin-updater", () => ({ check: () => check() }));
 vi.mock("@tauri-apps/plugin-process", () => ({
   relaunch: async () => {
     calls.push("relaunch");
@@ -68,6 +67,7 @@ async function runInstall() {
 describe("useUpdater install", () => {
   beforeEach(() => {
     calls.length = 0;
+    vi.clearAllMocks();
     shutdownImpl = async () => {
       calls.push("shutdown");
       return { shutting_down: true };
@@ -123,6 +123,26 @@ describe("useUpdater install", () => {
     ]);
   });
 
+  it("covers the page meanwhile, and after a failure installs again without a second download", async () => {
+    const useUpdater = await loadHook();
+    const { useUiStore } = await import("@/store/uiStore");
+    const { result } = renderHook(() => useUpdater());
+    await waitFor(() => expect(result.current.status).toBe("available"));
+    install.mockImplementationOnce(async () => {
+      expect(useUiStore.getState().loadingOverlayVisible).toBe(true);
+      throw new Error("Permission denied (os error 13)");
+    });
+    await act(() => result.current.install());
+    expect(result.current).toMatchObject({
+      status: "error", downloaded: true, error: "Permission denied (os error 13)",
+    });
+    expect(useUiStore.getState().loadingOverlayVisible).toBe(false);
+    calls.length = 0;
+    await act(() => result.current.install());
+    expect(calls).toEqual(["shutdown", "health", "prepare_shutdown", "install", "relaunch"]);
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
   // The three below are the wedged-backend cases, and they are NOT the same as
   // the failing ones above: a request that hangs never rejects, so the
   // try/catch around it never fires. apiClient waits 30 minutes before giving
@@ -161,4 +181,68 @@ describe("useUpdater install", () => {
     await runInstall();
     expect(calls).toEqual(["shutdown", "prepare_shutdown", "install", "relaunch"]);
   }, 20_000);
+});
+
+/** The sidebar is mounted anew for every analysis: also when the next file is loaded. */
+describe("the download, while one goes on working", () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => {
+    cleanup();
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  });
+
+  it("goes on in another analysis, and is there when it has ended", async () => {
+    const useUpdater = await loadHook();
+    let step: (event: unknown) => void;
+    let end: () => void;
+    download.mockImplementationOnce((onEvent) => {
+      step = onEvent!;
+      return new Promise<void>((resolve) => { end = resolve; });
+    });
+    const first = renderHook(() => useUpdater());
+    await waitFor(() => expect(first.result.current.status).toBe("available"));
+    act(() => {
+      void first.result.current.download();
+      step({ event: "Started", data: { contentLength: 100 } });
+      step({ event: "Progress", data: { chunkLength: 40 } });
+    });
+    first.unmount();
+
+    const second = renderHook(() => useUpdater());
+    expect(second.result.current).toMatchObject({ status: "downloading", progress: 40, version: "2.1.5" });
+    await act(() => second.result.current.download());
+    act(() => step({ event: "Progress", data: { chunkLength: 15 } }));
+    expect(second.result.current.progress).toBe(55);
+    second.unmount();
+    await act(async () => end());
+
+    const third = renderHook(() => useUpdater());
+    expect(third.result.current).toMatchObject({ status: "ready", downloaded: true });
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("is looked for again when the first time there was no network", async () => {
+    check.mockRejectedValueOnce(new Error("offline"));
+    vi.spyOn(console, "warn").mockImplementationOnce(() => undefined);
+    const useUpdater = await loadHook();
+    const first = renderHook(() => useUpdater());
+    await act(async () => undefined);
+    expect(first.result.current.status).toBe("idle");
+    first.unmount();
+    const second = renderHook(() => useUpdater());
+    await waitFor(() => expect(second.result.current.status).toBe("available"));
+  });
+
+  it("can be tried again when it failed", async () => {
+    download.mockRejectedValueOnce(new Error("connection reset"));
+    vi.spyOn(console, "error").mockImplementationOnce(() => undefined);
+    const useUpdater = await loadHook();
+    const { result } = renderHook(() => useUpdater());
+    await waitFor(() => expect(result.current.status).toBe("available"));
+    await act(() => result.current.download());
+    expect(result.current).toMatchObject({ status: "error", error: "connection reset", downloaded: false });
+    await act(() => result.current.download());
+    expect(result.current).toMatchObject({ status: "ready", error: null });
+  });
 });

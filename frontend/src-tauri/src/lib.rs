@@ -14,6 +14,10 @@ const BACKEND_PORT: u16 = 8000;
 /// How long the backend gets to wind down on its own before we force the issue.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(2000);
 
+/// The same when the user quits: the backend may still have to write the last change of the
+/// open workspaces, slowly on an old disk. It usually leaves at once, and so do we.
+const QUIT_GRACE: Duration = Duration::from_millis(6000);
+
 fn backend_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], BACKEND_PORT))
 }
@@ -21,12 +25,12 @@ fn backend_addr() -> SocketAddr {
 // ─────────────────────────────────────────────────────────────────────────────
 // Windows: job object
 // ─────────────────────────────────────────────────────────────────────────────
-// Killing the backend PID is not enough: map analysis runs a spawn-mode
-// multiprocessing.Pool (backend/core/map_analysis.py), so on Windows every
-// worker is a separate nitida-backend.exe GRANDCHILD that a TerminateProcess on
-// the parent leaves running. Those survivors keep resources\nitida-backend\
-// _internal\*.dll memory-mapped, and Windows refuses to overwrite a mapped
-// image — which is why the NSIS updater silently failed for the v2.1.4 tester.
+// Killing the backend PID is not enough when it has started processes of its own
+// (up to v2.1.6 every map analysis did, today only a library might): on Windows each
+// is a separate nitida-backend.exe GRANDCHILD that a TerminateProcess on the parent
+// leaves running. Those survivors keep resources\nitida-backend\_internal\*.dll
+// memory-mapped, and Windows refuses to overwrite a mapped image — which is why the
+// NSIS updater silently failed for the v2.1.4 tester.
 //
 // A job object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE is the only mechanism
 // that covers every exit path: children (and grandchildren) inherit the job,
@@ -110,9 +114,8 @@ struct Backend {
     /// Windows only: the job that owns the whole backend process tree.
     #[cfg(windows)]
     job: Mutex<Option<win_job::Job>>,
-    /// Set when we refused to start a backend because :8000 was taken by
-    /// something that is not ours to kill. Read by the `backend_status` command.
-    conflict: Mutex<Option<String>>,
+    /// Why there is no backend of ours, for the user. Read by the `backend_status` command.
+    problem: Mutex<Option<String>>,
 }
 
 /// Apply the platform flags the backend child needs. Shared with the tests so
@@ -127,7 +130,7 @@ fn configure_backend_process(cmd: &mut Command) {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     // POSIX counterpart of the job object: make the backend a process-group
-    // leader so one killpg() takes its Pool workers with it. Side effect: a
+    // leader so one killpg() takes its own children with it. Side effect: a
     // Ctrl-C in a terminal launch no longer reaches the backend (it is no
     // longer in the terminal's group) — stop_backend_tree covers that.
     #[cfg(unix)]
@@ -144,24 +147,25 @@ fn configure_backend_process(cmd: &mut Command) {
 /// Who, if anyone, is already listening on the backend port.
 enum PortOwner {
     Free,
-    /// A bundled Nitida backend. single_instance guarantees no second Nitida UI
-    /// is running, so this can only be an orphan from a previous session.
+    /// A bundled Nitida backend. single_instance guarantees that this user has no second
+    /// Nitida window: it is an orphan from a previous session, or belongs to another account.
     Orphan,
     /// Something else — another app, or a developer's `./run.sh` backend. Not
     /// ours to kill, and not ours to talk to either.
-    Foreign(String),
+    Foreign(&'static str),
 }
 
-/// One-shot HTTP/1.1 exchange on loopback. Deliberately hand-rolled: the only
-/// request Rust ever makes is GET /api/health against our own server, which
-/// isn't worth an HTTP client crate (and the updater's reqwest is not a
+/// One-shot HTTP/1.1 exchange on loopback, without a body. Deliberately hand-rolled: the only
+/// requests Rust ever makes are GET /api/health and POST /api/shutdown against our own
+/// server, which isn't worth an HTTP client crate (and the updater's reqwest is not a
 /// dependency we control).
-fn loopback_get(path: &str, timeout: Duration) -> Option<String> {
+fn loopback(method: &str, path: &str, timeout: Duration) -> Option<String> {
     let mut stream = TcpStream::connect_timeout(&backend_addr(), timeout).ok()?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
     let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {BACKEND_HOST}:{BACKEND_PORT}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {BACKEND_HOST}:{BACKEND_PORT}\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = Vec::new();
@@ -175,9 +179,9 @@ fn probe_port() -> PortOwner {
     if TcpStream::connect_timeout(&backend_addr(), Duration::from_millis(250)).is_err() {
         return PortOwner::Free;
     }
-    let body = match loopback_get("/api/health", Duration::from_millis(1500)) {
+    let body = match loopback("GET", "/api/health", Duration::from_millis(1500)) {
         Some(b) => b.chars().filter(|c| !c.is_whitespace()).collect::<String>(),
-        None => return PortOwner::Foreign("port busy, no HTTP response".into()),
+        None => return PortOwner::Foreign("another program"),
     };
     // /api/health answers {"status":"ok","app":"Nitida","version":…,"bundled":…}.
     // `bundled` is what separates one of our shipped backends from a developer's
@@ -186,10 +190,10 @@ fn probe_port() -> PortOwner {
         if body.contains("\"bundled\":true") {
             PortOwner::Orphan
         } else {
-            PortOwner::Foreign("a development Nitida backend (SPECTRA_BUNDLED unset)".into())
+            PortOwner::Foreign("a development version of Nitida")
         }
     } else {
-        PortOwner::Foreign("an unrelated service".into())
+        PortOwner::Foreign("another program")
     }
 }
 
@@ -209,8 +213,9 @@ fn port_free_within(deadline: Duration) -> bool {
 /// Kill an orphaned backend family left behind by a previous session so the new
 /// UI cannot end up talking to the OLD backend (which makes every shipped fix
 /// look absent). Only ever called once probe_port() has identified the listener
-/// as one of our own bundled backends. Kill by image name on purpose: the
-/// orphan's Pool workers do not hold the port but must go too.
+/// as one of our own bundled backends. Kill by image name on purpose: processes that the
+/// orphan has started do not hold the port but must go too. The system does not let us stop
+/// one that belongs to another account: the port then stays taken.
 fn reclaim_stale_backend() -> bool {
     #[cfg(windows)]
     {
@@ -239,7 +244,9 @@ fn reclaim_stale_backend() -> bool {
 /// one-file re-extraction cost (~123 s on macOS) and so we don't depend on the
 /// shell plugin's scope. The frontend talks to it at http://127.0.0.1:8000/api
 /// (see src/api/client.ts).
-fn start_backend(app: &tauri::AppHandle) {
+///
+/// The error is for the user, who sees it instead of the app (EngineGate.tsx).
+fn start_backend(app: &tauri::AppHandle) -> Result<(), String> {
     // Before anything else: is :8000 already taken? If it is and we spawn
     // anyway, our backend dies with "address already in use" and the UI happily
     // talks to whatever is there instead.
@@ -248,33 +255,25 @@ fn start_backend(app: &tauri::AppHandle) {
         PortOwner::Orphan => {
             eprintln!("[nitida] a stale nitida-backend still owns :8000 — reclaiming it");
             if !reclaim_stale_backend() {
-                let msg = "A previous Nitida backend is still running and could not be stopped. \
-                           Quit it from the Task Manager / Activity Monitor and restart Nitida."
-                    .to_string();
-                eprintln!("[nitida] {msg}");
-                *app.state::<Backend>().conflict.lock().unwrap() = Some(msg);
-                return;
+                return Err(
+                    "Nitida is already running on this computer, probably in the account of \
+                     another user. Close it there, then try again."
+                        .into(),
+                );
             }
         }
+        // Never kill it, never silently use it.
         PortOwner::Foreign(what) => {
-            // Never kill it, never silently use it.
-            let msg = format!(
-                "Port {BACKEND_PORT} is in use by {what}. Nitida did not start its backend; \
-                 free the port and restart the app."
-            );
-            eprintln!("[nitida] {msg}");
-            *app.state::<Backend>().conflict.lock().unwrap() = Some(msg);
-            return;
+            return Err(format!(
+                "Nitida needs the port {BACKEND_PORT} of this computer, and {what} is using it. \
+                 Close that program, then try again."
+            ));
         }
     }
 
-    let resource_dir = match app.path().resource_dir() {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("[nitida] could not resolve resource dir: {e}");
-            return;
-        }
-    };
+    let resource_dir = app.path().resource_dir().map_err(|e| {
+        format!("Nitida cannot find its own files ({e}). Install it again.")
+    })?;
     let exe_name = if cfg!(windows) {
         "nitida-backend.exe"
     } else {
@@ -312,46 +311,57 @@ fn start_backend(app: &tauri::AppHandle) {
 
     // Create the job BEFORE spawning so the window in which the child exists
     // unjobbed is microseconds wide — Python needs seconds to reach the point
-    // where it could fork a Pool worker.
+    // where it could start a process of its own.
     #[cfg(windows)]
     let job = win_job::Job::create();
 
-    match cmd.spawn() {
-        Ok(child) => {
-            #[cfg(windows)]
-            {
-                // Keep the job ONLY if the child actually landed in it. An
-                // unassigned job is an EMPTY job: TerminateJobObject would kill
-                // nothing, and because terminate_tree would still see Some(job)
-                // it would look like the tree had been dealt with. Assignment
-                // can genuinely fail (ERROR_ACCESS_DENIED, or a non-nestable
-                // job imposed by an EDR/sandbox host), so drop the job there and
-                // fall back to killing the process we spawned — the v2.1.4
-                // behaviour, which is worse than the job but far better than
-                // nothing.
-                let job = match job {
-                    Some(j) if j.assign(&child) => Some(j),
-                    Some(_) => {
-                        eprintln!(
-                            "[nitida] could not assign the backend to the job object — \
-                             falling back to killing the backend process directly; \
-                             orphaned workers are possible"
-                        );
-                        None
-                    }
-                    None => {
-                        eprintln!("[nitida] could not create the backend job object");
-                        None
-                    }
-                };
-                *app.state::<Backend>().job.lock().unwrap() = job;
-            }
-            app.state::<Backend>().child.lock().unwrap().replace(child);
-        }
-        Err(e) => eprintln!(
-            "[nitida] could not spawn backend ({}): {e}",
+    let child = cmd.spawn().map_err(|e| {
+        format!(
+            "Nitida could not start its engine ({e}). An antivirus program may have blocked or \
+             removed it: allow {}, or install Nitida again.",
             backend_exe.display()
-        ),
+        )
+    })?;
+    #[cfg(windows)]
+    {
+        // Keep the job ONLY if the child actually landed in it. An
+        // unassigned job is an EMPTY job: TerminateJobObject would kill
+        // nothing, and because terminate_tree would still see Some(job)
+        // it would look like the tree had been dealt with. Assignment
+        // can genuinely fail (ERROR_ACCESS_DENIED, or a non-nestable
+        // job imposed by an EDR/sandbox host), so drop the job there and
+        // fall back to killing the process we spawned — the v2.1.4
+        // behaviour, which is worse than the job but far better than
+        // nothing.
+        let job = match job {
+            Some(j) if j.assign(&child) => Some(j),
+            Some(_) => {
+                eprintln!(
+                    "[nitida] could not assign the backend to the job object — \
+                     falling back to killing the backend process directly; \
+                     orphaned children are possible"
+                );
+                None
+            }
+            None => {
+                eprintln!("[nitida] could not create the backend job object");
+                None
+            }
+        };
+        *app.state::<Backend>().job.lock().unwrap() = job;
+    }
+    app.state::<Backend>().child.lock().unwrap().replace(child);
+    Ok(())
+}
+
+/// Wait for the backend to end by itself, at most for `grace`.
+fn wait_for_exit(child: &mut Child, grace: Duration) {
+    let until = Instant::now() + grace;
+    while Instant::now() < until {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -367,15 +377,9 @@ fn terminate_tree(child: &mut Child, grace: Duration) {
     unsafe {
         libc::kill(-pid, libc::SIGTERM);
     }
-    let until = Instant::now() + grace;
-    while Instant::now() < until {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_exit(child, grace);
     // Unconditional: the backend may well have exited cleanly while leaving its
-    // Pool workers behind — they are in the same group, so this is what reaps
+    // own children behind — they are in the same group, so this is what reaps
     // them. ESRCH when the group is already empty is exactly what we want.
     // (try_wait() above reaps the child, so in theory the PID could be recycled
     // before this line; hitting the wrong process would additionally require the
@@ -385,11 +389,16 @@ fn terminate_tree(child: &mut Child, grace: Duration) {
     }
 }
 
-/// Windows: TerminateJobObject kills the backend and every descendant at once.
-/// `grace` is unused — there is no signal to ask a Windows process politely; the
-/// graceful attempt happens one layer up, over HTTP (see useUpdater.ts).
+/// Windows: there is no signal to ask a process politely, so ask over HTTP — the backend then
+/// saves the open workspaces and leaves. TerminateJobObject ends every descendant that is
+/// left, or all of them when nobody answered.
 #[cfg(windows)]
-fn terminate_tree(child: &mut Child, job: Option<&win_job::Job>, _grace: Duration) {
+fn terminate_tree(child: &mut Child, job: Option<&win_job::Job>, grace: Duration) {
+    if matches!(child.try_wait(), Ok(None))
+        && loopback("POST", "/api/shutdown", Duration::from_millis(500)).is_some()
+    {
+        wait_for_exit(child, grace);
+    }
     if let Some(j) = job {
         j.terminate();
     }
@@ -429,12 +438,11 @@ async fn prepare_shutdown(app: tauri::AppHandle) {
     stop_backend_tree(&app, SHUTDOWN_GRACE);
 }
 
-/// None when the backend started normally; otherwise a human-readable reason we
-/// refused to start one (see start_backend). Lets the UI say something better
-/// than "backend unreachable" when the port is held by a foreign process.
+/// None when the backend was started; otherwise why not (see start_backend). Not async: it
+/// runs on the main thread, so the answer comes after `setup` has finished.
 #[tauri::command]
 fn backend_status(app: tauri::AppHandle) -> Option<String> {
-    app.state::<Backend>().conflict.lock().unwrap().clone()
+    app.state::<Backend>().problem.lock().unwrap().clone()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -465,7 +473,10 @@ pub fn run() {
             #[cfg(desktop)]
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
-            start_backend(app.handle());
+            if let Err(problem) = start_backend(app.handle()) {
+                eprintln!("[nitida] {problem}");
+                *app.state::<Backend>().problem.lock().unwrap() = Some(problem);
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -475,7 +486,7 @@ pub fn run() {
             // process without running the event loop, which is why the frontend
             // calls prepare_shutdown first and why the job object exists.
             if let RunEvent::ExitRequested { .. } | RunEvent::Exit = event {
-                stop_backend_tree(app, SHUTDOWN_GRACE);
+                stop_backend_tree(app, QUIT_GRACE);
             }
         });
 }
@@ -484,9 +495,9 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    /// The regression test for the orphaned-worker bug: the thing we kill must
-    /// be the whole tree, not just the process we spawned. Mirrors what map
-    /// analysis does (backend spawns Pool workers) with a shell stand-in.
+    /// The regression test for the orphaned-worker bug of v2.1.4: the thing we kill must
+    /// be the whole tree, not just the process we spawned. A shell stands in for a backend
+    /// that has started a process.
     #[cfg(unix)]
     #[test]
     fn stop_backend_tree_kills_grandchildren() {
@@ -548,7 +559,7 @@ mod tests {
     fn stop_backend_tree_kills_grandchildren() {
         use std::io::BufRead;
 
-        // PowerShell stands in for the Pool: it starts a detached grandchild and
+        // PowerShell stands in for the backend: it starts a detached grandchild and
         // prints its PID, then blocks like the backend's request loop.
         let mut cmd = Command::new("powershell");
         cmd.args([

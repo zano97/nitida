@@ -302,7 +302,7 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
         }}
       >
         <span>Local-first · No telemetry</span>
-        <span>Nitida · v2.0.0</span>
+        <span>Nitida · v{import.meta.env.VITE_APP_VERSION}</span>
       </div>
     </div>
   );

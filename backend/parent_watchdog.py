@@ -27,6 +27,9 @@ THREAD_NAME = "nitida-parent-watchdog"
 # to in milliseconds, and this thread lives for the whole process lifetime.
 POLL_SECONDS = 2.0
 
+# How long the last save may take. The port must be free again for the next start.
+FLUSH_SECONDS = 5.0
+
 # Exit code the backend uses when the watchdog fires, so an orphan death is
 # distinguishable from a crash in the logs.
 EXIT_CODE = 3
@@ -49,9 +52,9 @@ def start() -> bool:
     ppid = _parent_pid()
     if ppid is None:
         return False
-    # Map analysis runs a spawn-mode Pool, and a spawn worker re-imports the
-    # backend from the top. Only the main process watches: it is the group
-    # leader, so when it goes the workers go with it.
+    # A process that a library starts with multiprocessing imports the backend from the
+    # top again. Only the main process watches: it is the group leader, so when it goes
+    # the others go with it.
     if multiprocessing.current_process().name != "MainProcess":
         return False
     try:
@@ -107,13 +110,19 @@ def _wait_posix(ppid: int) -> bool:
 
 
 def _fire() -> None:
-    print(
-        "[watchdog] the Nitida app is gone — stopping the backend",
-        file=sys.stderr,
-        flush=True,
-    )
     try:
-        # Take the Pool workers with us. Only safe when we really are the group
+        # The last change of an open workspace may not be on the disk yet.
+        from services.session import get_session_manager
+
+        get_session_manager().flush(timeout=FLUSH_SECONDS)
+    except Exception:  # noqa: BLE001
+        pass
+    try:                        # stderr may have gone with the app
+        print("[watchdog] the Nitida app is gone — stopping the backend", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        # Take our own children with us. Only safe when we really are the group
         # leader (Rust spawns us with process_group(0)); otherwise the group
         # holds processes that are not ours to kill.
         if hasattr(os, "killpg") and os.getpgrp() == os.getpid():

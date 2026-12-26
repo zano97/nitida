@@ -77,7 +77,7 @@ def test_full_workflow(client, fixtures_dir):
 
     # 9. Poll until complete
     for _ in range(60):
-        status = client.get(f"/api/map/status/{job_id}").json()
+        status = client.get("/api/map/status").json()
         if status["status"] in ("completed", "error"):
             break
         time.sleep(0.5)
@@ -91,8 +91,7 @@ def test_full_workflow(client, fixtures_dir):
     # 11. Heatmap plot
     resp = client.post("/api/viz/heatmap-plot", json={
         "parameter": "peak1_pos", "colorscale": "Viridis",
-        "interpolation": "None", "show_grid": True, "show_values": True,
-        "high_res": False, "free_zoom": False,
+        "interpolation": "None", "show_values": True, "free_zoom": False,
     })
     assert resp.status_code == 200
     assert len(resp.json()["data"]) == 1
@@ -150,20 +149,17 @@ def test_full_workflow(client, fixtures_dir):
     assert list(sheets["All parameters"].columns) == list(wide.columns)
     assert len(sheets["All parameters"]) == 9
     assert "I_D_I_G" in sheets and "popt_json" not in sheets
-    assert len(sheets) == 1 + len(available)
+    assert list(sheets)[1] == "Fit conditions"
+    assert len(sheets) == 2 + len(available)
 
-    # 16. Settings export
-    resp = client.post("/api/settings/export")
-    assert resp.status_code == 200
-
-    # 17. Load preset
-    resp = client.post("/api/settings/presets/load", json={
-        "preset_name": "Graphene (D+G bands)"
-    })
+    # 16. Settings, and a preset
+    assert client.post("/api/settings/current").status_code == 200
+    preset = client.get("/api/settings/presets").json()["presets"]["Graphene (D+G bands)"]
+    resp = client.post("/api/settings/apply", json={"settings": preset})
     assert resp.status_code == 200
     assert resp.json()["success"] is True
 
-    # 18. Compare methods (curve_fit vs lmfit)
+    # 17. Compare methods (curve_fit vs lmfit)
     resp = client.post("/api/fitting/compare", json={
         "num_peaks": 2, "method": "lmfit", "max_iterations": 5,
     })
@@ -174,7 +170,7 @@ def test_full_workflow(client, fixtures_dir):
     assert cmp["curve_fit"]["r_squared"] > 0.9
     assert cmp["lmfit"]["r_squared"] > 0.9
 
-    # 19. Surface plot with full label/font customization (parity with legacy)
+    # 18. Surface plot with full label/font customization (parity with legacy)
     resp = client.post("/api/viz/surface-plot", json={
         "parameter": "peak1_pos", "colorscale": "Plasma",
         "camera_preset": "Isometric",
@@ -190,7 +186,7 @@ def test_full_workflow(client, fixtures_dir):
     # LaTeX should be converted to HTML
     assert "<sub>" in str(fig["layout"]["title"]["text"])
 
-    # 20. Refit single point with custom initial_params (user-adjusted)
+    # 19. Refit single point with custom initial_params (user-adjusted)
     resp = client.post("/api/map/refit-point", json={
         "x": 1.0, "y": 1.0, "num_peaks": 2, "method": "lmfit",
         "initial_params": [900, 1350, 15, 0, 1300, 1580, 15, 0, 0],

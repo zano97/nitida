@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Download, FileSpreadsheet, Image, Loader2, Table2 } from "lucide-react";
 import { toast } from "sonner";
@@ -6,10 +5,12 @@ import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import { FigureExportButtons, toastExportError } from "@/components/charts/FigureExportButtons";
+import { ParameterSelect } from "@/components/map/ParameterSelect";
+import { parameterLabel } from "@/components/map/parameterNames";
 import { useHeatmapFigure } from "@/components/map/useHeatmapFigure";
-import { exportData, exportFigure } from "@/api/visualization";
+import { useMapResults } from "@/components/map/useMapResults";
+import { exportData } from "@/api/visualization";
 import { saveBlob } from "@/lib/saveFile";
 import { EXPORT_PRESETS } from "@/lib/plotlyExport";
 import { CsvDialectSelect } from "@/components/common/CsvDialectSelect";
@@ -20,19 +21,14 @@ type TableExport =
   | { kind: "all"; format: "csv" | "excel" }
   | { kind: "single"; parameter: string };
 
-export function MapExportPanel({ parameters }: { parameters: string[] }) {
-  const [parameter, setParameter] = useState<string>(parameters[0] ?? "");
+export function MapExportPanel() {
+  const { parameters, peakNames } = useMapResults();
   // Which CSV her spreadsheet can open. "auto" reads the system locale; the
   // control below prints the resolved separator so the choice is never silent.
   const csvDialect = resolveCsvDialect(useAppStore((s) => s.csvDialect));
-  // Keep the single-parameter picker valid when the list changes (new analysis,
-  // custom parameter added/removed).
-  useEffect(() => {
-    if (!parameters.includes(parameter)) setParameter(parameters[0] ?? "");
-  }, [parameters, parameter]);
 
   // The exact figure the 2D Heatmap tab shows (shared react-query cache entry).
-  const heatmap = useHeatmapFigure(parameters[0]);
+  const { figure, isStale, parameter, chooseParameter } = useHeatmapFigure();
 
   // Every file goes through saveBlob (native Save dialog in the desktop app).
   // "cancelled" = the user closed that dialog → no toast.
@@ -40,7 +36,7 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
     mutationFn: async (req: TableExport) => {
       const { blob, filename } =
         req.kind === "all"
-          ? await exportData(req.format, "all", undefined, csvDialect)
+          ? await exportData(req.format, "all", undefined, csvDialect, peakNames)
           : await exportData("csv", "current", req.parameter, csvDialect);
       return saveBlob(blob, filename);
     },
@@ -49,7 +45,7 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
       toast.success(
         req.kind === "all"
           ? `All ${parameters.length} parameters saved (${req.format === "excel" ? "XLSX" : "CSV"})`
-          : `${req.parameter} saved (CSV)`,
+          : `${parameterLabel(req.parameter, peakNames)} saved (CSV)`,
       );
     },
     onError: (e) => toastExportError("Data export", e),
@@ -101,8 +97,10 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              XLSX: first sheet “All parameters” (same table as the CSV), then one y × x grid
-              sheet per parameter. Pixels without a value are left empty.
+              XLSX: first sheet “All parameters” (same table as the CSV), then “Fit conditions”
+              (the peaks with their names, the limits, the background), then one y × x sheet per
+              parameter if the pixels make a grid. Pixels without a value are left empty. In the
+              tables a column is called by its peak number: peak1_pos, peak1_amp, peak1_fwhm…
             </p>
           </div>
 
@@ -112,20 +110,11 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
             <Label className="text-xs">Single parameter (y × x grid)</Label>
             <div className="flex gap-2">
               <div className="min-w-0 flex-1">
-                <Select value={parameter} onValueChange={setParameter}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {parameters.map((p) => (
-                      <SelectItem key={p} value={p}>{p}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <ParameterSelect value={parameter} onChange={chooseParameter} />
               </div>
               <Button
                 variant="outline"
-                onClick={() => tableMut.mutate({ kind: "single", parameter })}
+                onClick={() => parameter && tableMut.mutate({ kind: "single", parameter })}
                 disabled={tableMut.isPending || !parameter}
               >
                 {pending?.kind === "single" ? (
@@ -147,21 +136,16 @@ export function MapExportPanel({ parameters }: { parameters: string[] }) {
           </CardTitle>
           <CardDescription>
             Save the heatmap exactly as the 2D Heatmap tab shows it
-            {heatmap.parameter ? <> (<span className="font-medium">{heatmap.parameter}</span>)</> : null} —
-            colorscale, range, labels and fonts included.
+            {parameter && <> (<span className="font-medium">{parameterLabel(parameter, peakNames)}</span>)</>} —
+            colour scale, range, labels and fonts included.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <FigureExportButtons
-            figure={heatmap.figure}
-            basename={`nitida_heatmap_${heatmap.parameter ?? "map"}`}
+            figure={figure}
+            basename={`nitida_heatmap_${parameter ?? "map"}`}
             options={EXPORT_PRESETS.heatmap}
-            disabled={!heatmap.request || heatmap.isStale}
-            exportHtml={
-              heatmap.request
-                ? () => exportFigure("heatmap", "html", { ...heatmap.request })
-                : undefined
-            }
+            disabled={!figure || isStale}
           />
           <p className="text-xs text-muted-foreground">
             The 3D surface has its own PNG / SVG buttons in the 3D Surface tab. The camera icon

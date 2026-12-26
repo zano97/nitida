@@ -31,9 +31,12 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
           </div>
           <h2 className="text-xl font-semibold">Something went wrong</h2>
           <p className="max-w-md text-sm text-muted-foreground">
-            {this.state.error?.message ?? "An unexpected error occurred. Please reload the page."}
+            Your data and your results are kept. Reload to go on.
           </p>
-          <Button onClick={() => window.location.reload()}>Reload page</Button>
+          <Button onClick={() => window.location.reload()}>Reload</Button>
+          {this.state.error?.message && (
+            <p className="mono max-w-md text-xs text-muted-foreground">{this.state.error.message}</p>
+          )}
         </div>
       );
     }

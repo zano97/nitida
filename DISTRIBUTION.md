@@ -8,7 +8,7 @@ validates keys against Polar client‑side.
 
 ```
 GitHub repo  zano97/Raman_program          # app + releases
-  backend/         FastAPI + analysis       → frozen to the sidecar (PyInstaller)
+  backend/         FastAPI + analysis       → frozen to the sidecar folder (PyInstaller, one-dir)
   frontend/        React + Vite UI          → Tauri webview
   frontend/src-tauri/  Tauri v2 shell (Rust): spawns the sidecar, bundles the app
   .github/workflows/release.yml             # builds + publishes installers (Block C)
@@ -44,13 +44,12 @@ npm install && npm run dev                          # http://localhost:5173 (pro
 
 ### App — desktop (Tauri + sidecar)
 ```bash
-# 1. Freeze the backend into the sidecar binary (once, or when backend changes)
+# 1. Freeze the backend into the sidecar folder (once, or when backend changes)
 cd backend && source .venv/bin/activate
 pip install "pyinstaller>=6.10" "pyinstaller-hooks-contrib>=2024.9"
 python -m PyInstaller --clean --noconfirm nitida-backend.spec
-TRIPLE=$(rustc -Vv | sed -n 's/host: //p')
-mkdir -p ../frontend/src-tauri/binaries
-cp dist/nitida-backend "../frontend/src-tauri/binaries/nitida-backend-$TRIPLE"   # add .exe on Windows
+rm -rf ../frontend/src-tauri/nitida-backend
+cp -R dist/nitida-backend ../frontend/src-tauri/nitida-backend
 
 # 2. Run the desktop app (spawns the sidecar on 127.0.0.1:8000)
 cd ../frontend && npm install

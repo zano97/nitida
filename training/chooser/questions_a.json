@@ -1,0 +1,1551 @@
+[
+ {
+  "q": "assegnazione picchi",
+  "lang": "it",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "il 521 da dove salta fuori",
+  "lang": "it",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "Scusami, sono alle prime armi: i tre segnali che abbiamo trovato come si chiamano e a cosa sono dovuti?",
+  "lang": "it",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "cosa c'è nel mio campione?",
+  "lang": "it",
+  "ok": [
+   "identify_peaks",
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "what's Peak 3 supposed to be",
+  "lang": "en",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "the one at 408, is that the in-plane or the out-of-plane one?",
+  "lang": "en",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "nanotube sample here, which ones are the breathing modes",
+  "lang": "en",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "Sind da auch Obertöne dabei?",
+  "lang": "de",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "d'après toi, quel pic vient du substrat et pas de l'échantillon ?",
+  "lang": "fr",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "me sale un pico en 144 en la muesta de TiO2, qué será",
+  "lang": "es",
+  "ok": [
+   "identify_peaks"
+  ]
+ },
+ {
+  "q": "quanto e spesso il flake",
+  "lang": "it",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "E2g e A1g distano 19 cm-1, che se ne deduce?",
+  "lang": "it",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "il silicio qui è in trazione o in compressione?",
+  "lang": "it",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "mono or bi?",
+  "lang": "en",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "ID/IG is 1.3, is that bad?",
+  "lang": "en",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "Hi! We grew this batch by CVD last week and before I book the cleanroom I'd like to know whether it is good enough for transistors or whether we should grow it again.",
+  "lang": "en",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "rough estimate of the crystallite size?",
+  "lang": "en",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "wie kaputt ist mein Graphen",
+  "lang": "de",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "alors, cristallin ou amorphe ?",
+  "lang": "fr",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "está dopado el grafeno?",
+  "lang": "es",
+  "ok": [
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "ma non sarà mica WSe2?",
+  "lang": "it",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "WSe2"
+  }
+ },
+ {
+  "q": "anatasio o rutilo",
+  "lang": "it",
+  "ok": [
+   "compare_material",
+   "identify_peaks"
+  ],
+  "about": {
+   "material": "TiO2"
+  }
+ },
+ {
+  "q": "Il mio collega giura che è disolfuro di tungsteno, a me sembra MoS2. Chi ha ragione?",
+  "lang": "it",
+  "ok": [
+   "compare_material",
+   "identify_peaks"
+  ],
+  "about": {
+   "material": "WS2"
+  }
+ },
+ {
+  "q": "my PI thinks there's some graphene left on top, do you see any sign of it?",
+  "lang": "en",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "graphene"
+  }
+ },
+ {
+  "q": "The supplier sold it to us as WSe2. I have my doubts, do the numbers back that up?",
+  "lang": "en",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "WSe2"
+  }
+ },
+ {
+  "q": "does the line around 521 come from the silicon underneath",
+  "lang": "en",
+  "ok": [
+   "compare_material",
+   "identify_peaks"
+  ],
+  "about": {
+   "material": "silicon"
+  }
+ },
+ {
+  "q": "passt das zu Perowskit?",
+  "lang": "de",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "perovskite"
+  }
+ },
+ {
+  "q": "Koennten die Linien auch von Kohlenstoffnanoroehren stammen statt von Graphen?",
+  "lang": "de",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "carbon nanotubes"
+  }
+ },
+ {
+  "q": "aucune trace de hbn ?",
+  "lang": "fr",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "hBN"
+  }
+ },
+ {
+  "q": "no cuadraria mejor con WS2?",
+  "lang": "es",
+  "ok": [
+   "compare_material"
+  ],
+  "about": {
+   "material": "WS2"
+  }
+ },
+ {
+  "q": "perche la FWHM di Peak 3 è inchiodata a 50",
+  "lang": "it",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "devo aggiungere un'altra componente tra E2g e A1g?",
+  "lang": "it",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "Vorrei mettere questi numeri nella tesi, ma la mia relatrice è severissima: li posso usare così come sono o rischio una figuraccia?",
+  "lang": "it",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "non vedo l'A1g in elenco, te lo sei perso?",
+  "lang": "it",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "residuals look wavy around 1450, any idea why?",
+  "lang": "en",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "R2 0.93, good enough?",
+  "lang": "en",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "some pixels give me a negative D intensity, that cant be right",
+  "lang": "en",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "Die rote Kurve liegt beim 2D komplett daneben, was kann ich machen?",
+  "lang": "de",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "le fit tient la route ?",
+  "lang": "fr",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "el error del 2D es enorme, me lo creo?",
+  "lang": "es",
+  "ok": [
+   "check_fit"
+  ]
+ },
+ {
+  "q": "dove cade l'A1g",
+  "lang": "it",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "E2g",
+    "position": 384.1
+   },
+   {
+    "name": "A1g",
+    "position": 403.2
+   },
+   {
+    "name": "Peak 3",
+    "position": 451.8
+   }
+  ],
+  "about": {
+   "peaks": [
+    2
+   ],
+   "quantity": "position"
+  }
+ },
+ {
+  "q": "quanti cm-1 ci sono tra E2g e A1g?",
+  "lang": "it",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "E2g",
+    "position": 383.4
+   },
+   {
+    "name": "A1g",
+    "position": 405.6
+   },
+   {
+    "name": "Si",
+    "position": 520.7
+   }
+  ],
+  "about": {
+   "peaks": [
+    1,
+    2
+   ],
+   "quantity": "distance"
+  }
+ },
+ {
+  "q": "recap veloce dei valori",
+  "lang": "it",
+  "ok": [
+   "list_values",
+   "write_summary"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1348.9
+   },
+   {
+    "name": "G",
+    "position": 1582.4
+   },
+   {
+    "name": "Peak 3",
+    "position": 1621.7
+   },
+   {
+    "name": "2D",
+    "position": 2688.3
+   }
+  ],
+  "about": {
+   "peaks": [],
+   "quantity": null
+  }
+ },
+ {
+  "q": "2D over G = ?",
+  "lang": "en",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1345.2
+   },
+   {
+    "name": "G",
+    "position": 1584.0
+   },
+   {
+    "name": "2D",
+    "position": 2683.5
+   }
+  ],
+  "about": {
+   "peaks": [
+    3,
+    2
+   ],
+   "quantity": "ratio"
+  }
+ },
+ {
+  "q": "how broad is the G",
+  "lang": "en",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1351.7
+   },
+   {
+    "name": "G",
+    "position": 1587.3
+   },
+   {
+    "name": "Peak 3",
+    "position": 1618.9
+   },
+   {
+    "name": "2D",
+    "position": 2696.2
+   }
+  ],
+  "about": {
+   "peaks": [
+    2
+   ],
+   "quantity": "width"
+  }
+ },
+ {
+  "q": "is 2D taller than G or the other way round",
+  "lang": "en",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "G",
+    "position": 1580.9
+   },
+   {
+    "name": "Peak 2",
+    "position": 2451.3
+   },
+   {
+    "name": "2D",
+    "position": 2679.4
+   }
+  ],
+  "about": {
+   "peaks": [
+    3,
+    1
+   ],
+   "quantity": "height"
+  }
+ },
+ {
+  "q": "Could you read me out the centre of every line with its error, please? I'm filling in my lab notebook by hand.",
+  "lang": "en",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "Peak 1",
+    "position": 143.8
+   },
+   {
+    "name": "Peak 2",
+    "position": 197.2
+   },
+   {
+    "name": "Peak 3",
+    "position": 396.5
+   },
+   {
+    "name": "Peak 4",
+    "position": 515.9
+   },
+   {
+    "name": "Peak 5",
+    "position": 638.7
+   }
+  ],
+  "about": {
+   "peaks": [],
+   "quantity": "position"
+  }
+ },
+ {
+  "q": "welcher peak ist am schmalsten",
+  "lang": "de",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "2LA",
+    "position": 350.9
+   },
+   {
+    "name": "E2g",
+    "position": 356.2
+   },
+   {
+    "name": "A1g",
+    "position": 418.7
+   }
+  ],
+  "about": {
+   "peaks": [],
+   "quantity": "width"
+  }
+ },
+ {
+  "q": "combien de pics au total ?",
+  "lang": "fr",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "Peak 1",
+    "position": 176.3
+   },
+   {
+    "name": "2LA",
+    "position": 351.4
+   },
+   {
+    "name": "E2g",
+    "position": 355.8
+   },
+   {
+    "name": "A1g",
+    "position": 419.2
+   }
+  ],
+  "about": {
+   "peaks": [],
+   "quantity": null
+  }
+ },
+ {
+  "q": "intensidad del D y del G, porfa",
+  "lang": "es",
+  "ok": [
+   "list_values"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1343.6
+   },
+   {
+    "name": "G",
+    "position": 1579.8
+   },
+   {
+    "name": "D'",
+    "position": 1617.4
+   },
+   {
+    "name": "2D",
+    "position": 2682.1
+   }
+  ],
+  "about": {
+   "peaks": [
+    1,
+    2
+   ],
+   "quantity": "height"
+  }
+ },
+ {
+  "q": "il campione e uguale dapertutto?",
+  "lang": "it",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "da un punto all'altro, quando si sposta l'E2g si sposta anche l'A1g?",
+  "lang": "it",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "cosa dicono le mappe",
+  "lang": "it",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "do the edges behave diferently from the middle",
+  "lang": "en",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "which parameter varies the most over the flake",
+  "lang": "en",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "single layer all over, or are there thicker bits?",
+  "lang": "en",
+  "ok": [
+   "describe_maps",
+   "describe_sample"
+  ]
+ },
+ {
+  "q": "Was fällt dir auf, wenn du alle Karten nebeneinander legst?",
+  "lang": "de",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "gibt es Bereiche, die aus der Reihe tanzen",
+  "lang": "de",
+  "ok": [
+   "describe_maps",
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "la largeur du 2D et la position du G sont correlées sur la carte ?",
+  "lang": "fr",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "que parametros van de la mano en el mapa",
+  "lang": "es",
+  "ok": [
+   "describe_maps"
+  ]
+ },
+ {
+  "q": "mappa fwhm G",
+  "lang": "it",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1347.1
+   },
+   {
+    "name": "G",
+    "position": 1583.2
+   },
+   {
+    "name": "2D",
+    "position": 2690.6
+   }
+  ],
+  "about": {
+   "peaks": [
+    2
+   ],
+   "quantity": "width"
+  }
+ },
+ {
+  "q": "in che angolo il 2D è più stretto?",
+  "lang": "it",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "G",
+    "position": 1582.7
+   },
+   {
+    "name": "Peak 2",
+    "position": 2449.0
+   },
+   {
+    "name": "2D",
+    "position": 2681.8
+   }
+  ],
+  "about": {
+   "peaks": [
+    3
+   ],
+   "quantity": "width"
+  }
+ },
+ {
+  "q": "voglio vedere la posizone dell'E2g colorata punto per punto",
+  "lang": "it",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "E2g",
+    "position": 383.0
+   },
+   {
+    "name": "A1g",
+    "position": 407.9
+   }
+  ],
+  "about": {
+   "peaks": [
+    1
+   ],
+   "quantity": "position"
+  }
+ },
+ {
+  "q": "A1g intesity over the whole flake pls",
+  "lang": "en",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "Peak 1",
+    "position": 352.3
+   },
+   {
+    "name": "E2g",
+    "position": 356.9
+   },
+   {
+    "name": "A1g",
+    "position": 417.8
+   }
+  ],
+  "about": {
+   "peaks": [
+    3
+   ],
+   "quantity": "height"
+  }
+ },
+ {
+  "q": "are there spots where the E2g drops below 382",
+  "lang": "en",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "E2g",
+    "position": 383.7
+   },
+   {
+    "name": "A1g",
+    "position": 404.4
+   },
+   {
+    "name": "Si",
+    "position": 520.5
+   }
+  ],
+  "about": {
+   "peaks": [
+    1
+   ],
+   "quantity": "position"
+  }
+ },
+ {
+  "q": "where do I put the contacts if I want as little D as possible?",
+  "lang": "en",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1350.4
+   },
+   {
+    "name": "G",
+    "position": 1585.6
+   },
+   {
+    "name": "Peak 3",
+    "position": 2456.0
+   },
+   {
+    "name": "2D",
+    "position": 2693.7
+   }
+  ],
+  "about": {
+   "peaks": [
+    1
+   ],
+   "quantity": null
+  }
+ },
+ {
+  "q": "I need to find bare substrate, can you colour the scan by the silicon line?",
+  "lang": "en",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "E2g",
+    "position": 382.9
+   },
+   {
+    "name": "A1g",
+    "position": 406.1
+   },
+   {
+    "name": "Peak 3",
+    "position": 453.6
+   },
+   {
+    "name": "Si",
+    "position": 520.8
+   }
+  ],
+  "about": {
+   "peaks": [
+    4
+   ],
+   "quantity": null
+  }
+ },
+ {
+  "q": "Falschfarbenbild vom Verhaltnis A1g zu E2g bitte",
+  "lang": "de",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "2LA",
+    "position": 349.7
+   },
+   {
+    "name": "E2g",
+    "position": 355.5
+   },
+   {
+    "name": "A1g",
+    "position": 418.4
+   },
+   {
+    "name": "Si",
+    "position": 520.6
+   }
+  ],
+  "about": {
+   "peaks": [
+    3,
+    2
+   ],
+   "quantity": "ratio"
+  }
+ },
+ {
+  "q": "ou est-ce que l'A1g part vers le rouge sur le flocon",
+  "lang": "fr",
+  "ok": [
+   "show_map"
+  ],
+  "table": [
+   {
+    "name": "E2g",
+    "position": 384.5
+   },
+   {
+    "name": "A1g",
+    "position": 402.8
+   },
+   {
+    "name": "Peak 3",
+    "position": 520.9
+   }
+  ],
+  "about": {
+   "peaks": [
+    2
+   ],
+   "quantity": "position"
+  }
+ },
+ {
+  "q": "hay D por todas partes o solo en los bordes?",
+  "lang": "es",
+  "ok": [
+   "show_map",
+   "describe_maps"
+  ],
+  "table": [
+   {
+    "name": "D",
+    "position": 1344.8
+   },
+   {
+    "name": "G",
+    "position": 1581.1
+   },
+   {
+    "name": "D'",
+    "position": 1620.3
+   }
+  ],
+  "about": {
+   "peaks": [
+    1
+   ],
+   "quantity": null
+  }
+ },
+ {
+  "q": "Buongiorno, ieri sera ho lanciato l'analisi: quante famiglie di spettri sono uscite?",
+  "lang": "it",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "la PC1 a cosa e legata",
+  "lang": "it",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "cos'ha tirato fuori il k-means?",
+  "lang": "it",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "che cosa distingue la famiglia rossa da quella blu",
+  "lang": "it",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "how much varaince do the first two PCs take",
+  "lang": "en",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "did the segmentation manage to tell bare substrate from flake?",
+  "lang": "en",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "which spectra look alike",
+  "lang": "en",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "wie viel Prozent der Pixel landen in der zweiten Sorte?",
+  "lang": "de",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "le dendrogramme donne quoi ?",
+  "lang": "fr",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "que picos son los que mas separan las dos familias",
+  "lang": "es",
+  "ok": [
+   "describe_groups"
+  ]
+ },
+ {
+  "q": "spettro pls",
+  "lang": "it",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "Ho chiuso la finestra per sbaglio, mi rimetti a schermo la curva con le gaussiane?",
+  "lang": "it",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "posso vedere i residui?",
+  "lang": "it",
+  "ok": [
+   "show_spectrum",
+   "check_fit"
+  ]
+ },
+ {
+  "q": "draw the deconvolution, I need a figure for a slide",
+  "lang": "en",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "can i see the curve over the data points",
+  "lang": "en",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "picture of the 2D band and its sub-peaks pls",
+  "lang": "en",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "Messkurve plus Modell, bitte",
+  "lang": "de",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "Liegt die Kurve wirklich auf den Messpunkten? Zeig mal",
+  "lang": "de",
+  "ok": [
+   "show_spectrum",
+   "check_fit"
+  ]
+ },
+ {
+  "q": "montre la courbe entre 350 et 420",
+  "lang": "fr",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "pinta el espectro con las lorentzianas",
+  "lang": "es",
+  "ok": [
+   "show_spectrum"
+  ]
+ },
+ {
+  "q": "lo spettro da quanto a quanto va?",
+  "lang": "it",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "la fluorescenza c'e ancora o l'abbiamo gia levata?",
+  "lang": "it",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "su che misura sto lavorando",
+  "lang": "it",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "grid size?",
+  "lang": "en",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "which baseline did we end up usign",
+  "lang": "en",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "were the spikes taken out",
+  "lang": "en",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "Before I go on, can you remind me what I opened this morning and whether it has been touched at all since?",
+  "lang": "en",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "sind das noch die Rohdaten",
+  "lang": "de",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "c'est une carte ou un seul spectre ?",
+  "lang": "fr",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "el espectro está recortado o lo tengo entero?",
+  "lang": "es",
+  "ok": [
+   "describe_data"
+  ]
+ },
+ {
+  "q": "bibliografia sul raman del wse2",
+  "lang": "it",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "Raman"
+   ],
+   "material": "WSe2"
+  }
+ },
+ {
+  "q": "chi ha pubblicato valori simili ai miei?",
+  "lang": "it",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": []
+  }
+ },
+ {
+  "q": "mi serve una citazione per la separazione E2g-A1g nel monostrato",
+  "lang": "it",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "E2g-A1g separation",
+    "monolayer"
+   ]
+  }
+ },
+ {
+  "q": "has anybody reported a G this narrow before?",
+  "lang": "en",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "G band",
+    "linewidth"
+   ]
+  }
+ },
+ {
+  "q": "arxiv graphene doping raman",
+  "lang": "en",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "doping",
+    "Raman"
+   ],
+   "material": "graphene"
+  }
+ },
+ {
+  "q": "trouve moi un DOI pour les modes de l'anatase",
+  "lang": "fr",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "Raman modes"
+   ],
+   "material": "anatase"
+  }
+ },
+ {
+  "q": "Bonjour, je rédige mon état de l'art et il me faudrait des travaux récents sur les pérovskites sous pression.",
+  "lang": "fr",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "pressure"
+   ],
+   "material": "perovskite"
+  }
+ },
+ {
+  "q": "que puedo leer sobre nanotubos de carbono y el modo RBM",
+  "lang": "es",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "RBM"
+   ],
+   "material": "carbon nanotubes"
+  }
+ },
+ {
+  "q": "in general, which one has the bigger E2g-A1g splitting, MoS2 or WS2?",
+  "lang": "en",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "E2g-A1g splitting",
+    "WS2"
+   ],
+   "material": "MoS2"
+  }
+ },
+ {
+  "q": "Kurze Frage aus Neugier: Warum wird E2g eigentlich weicher, wenn man am Kristall zieht?",
+  "lang": "de",
+  "ok": [
+   "find_papers"
+  ],
+  "about": {
+   "topic": [
+    "strain",
+    "softening",
+    "E2g"
+   ]
+  }
+ },
+ {
+  "q": "tira un po le somme",
+  "lang": "it",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "mi butti giu due righe per il prof su quello che abbiamo trovato?",
+  "lang": "it",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "Per favore prepara un testo da incollare nella sezione Risultati della tesi, con tutto quello che è uscito da questo campione.",
+  "lang": "it",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "facciamo il punto della situazione",
+  "lang": "it",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "tl;dr please",
+  "lang": "en",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "I have group meeting in ten minutes, give me the key takeaways of all this as bullet points",
+  "lang": "en",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "draft me an abstract out of these resutls",
+  "lang": "en",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "Schreib mir bitte ein kurzes Fazit fürs Laborbuch.",
+  "lang": "de",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "fais-moi un bilan de la manip",
+  "lang": "fr",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "Buenas, mañana tengo reunión con mi directora, ¿me puedes poner por escrito todo lo que ha salido?",
+  "lang": "es",
+  "ok": [
+   "write_summary"
+  ]
+ },
+ {
+  "q": "perche il 2D del grafene si chiama cosi",
+  "lang": "it",
+  "ok": [
+   "explain_word",
+   "find_papers"
+  ],
+  "about": {
+   "term": "2D band",
+   "topic": [
+    "2D band"
+   ],
+   "material": "graphene"
+  }
+ },
+ {
+  "q": "how does the asymetric least squares baseline actually work",
+  "lang": "en",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "asymmetric least squares"
+  }
+ },
+ {
+  "q": "ça veut dire quoi FWHM ?",
+  "lang": "fr",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "FWHM"
+  }
+ },
+ {
+  "q": "en que se diferencian Raman e infrarrojo",
+  "lang": "es",
+  "ok": [
+   "explain_word",
+   "find_papers"
+  ],
+  "about": {
+   "term": "Raman",
+   "topic": [
+    "Raman",
+    "infrared"
+   ]
+  }
+ },
+ {
+  "q": "cos'è un raggio cosmico e che c'entra col mio spettro?",
+  "lang": "it",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "cosmic ray"
+  }
+ },
+ {
+  "q": "spiegami il chi quadro ridotto in parole povere",
+  "lang": "it",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "reduced chi-square"
+  }
+ },
+ {
+  "q": "what on earth are loadings",
+  "lang": "en",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "loadings"
+  }
+ },
+ {
+  "q": "k-means in laymans terms",
+  "lang": "en",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "k-means"
+  }
+ },
+ {
+  "q": "whats a wavenumber and why not just use nm",
+  "lang": "en",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "wavenumber"
+  }
+ },
+ {
+  "q": "was versteht man unter Residuum",
+  "lang": "de",
+  "ok": [
+   "explain_word"
+  ],
+  "about": {
+   "term": "residual"
+  }
+ },
+ {
+  "q": "cosa sai fare?",
+  "lang": "it",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "grazie mille!!",
+  "lang": "it",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "che potenza avevo sul campione?",
+  "lang": "it",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "how do you say linewidth in Italian",
+  "lang": "en",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "sposta il D a 1345 e blocca la larghezza",
+  "lang": "it",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "morning! the cryostat kept me here till 2am, I need coffee",
+  "lang": "en",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "redo it with voigt profiles",
+  "lang": "en",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "Mit welcher Wellenlaenge wurde eigentlich angeregt?",
+  "lang": "de",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "efface tout et recommence",
+  "lang": "fr",
+  "ok": [
+   "none"
+  ]
+ },
+ {
+  "q": "de qué proveedor era esta oblea?",
+  "lang": "es",
+  "ok": [
+   "none"
+  ]
+ }
+]

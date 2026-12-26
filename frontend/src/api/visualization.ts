@@ -12,17 +12,8 @@ export interface SpectrumPlotRequest {
   x?: number;
   y?: number;
   show_processed?: boolean;
-  title?: string;
-  x_label?: string;
-  y_label?: string;
-  fonts?: FontSizes;
-}
-
-export interface BackgroundPlotRequest {
-  params: Record<string, unknown>;
-  excluded_regions: [number, number][];
-  spectrum_x?: number;
-  spectrum_y?: number;
+  /** With what the crop leaves out. */
+  whole_range?: boolean;
 }
 
 export interface FitPlotRequest {
@@ -50,10 +41,6 @@ export function getSpectrumPlot(body: SpectrumPlotRequest) {
   return api.post<PlotlyJSON>("/viz/spectrum-plot", body);
 }
 
-export function getBackgroundPlot(body: BackgroundPlotRequest) {
-  return api.post<PlotlyJSON>("/viz/background-plot", body);
-}
-
 export function getFitPlot(body: FitPlotRequest) {
   return api.post<PlotlyJSON>("/viz/fit-plot", body);
 }
@@ -74,22 +61,10 @@ export function getFittedSpectrumPlot(body: FittedSpectrumRequest) {
   return api.post<PlotlyJSON>("/viz/fitted-spectrum-plot", body);
 }
 
-/**
- * Server-side figure export — interactive HTML only.
- *
- * PNG/SVG are rendered in the webview with `figureToBlob` from
- * "@/lib/plotlyExport" (or the <FigureExportButtons> component): on the server
- * they need kaleido's headless Chromium, which fails to start inside the bundled
- * desktop backend (HTTP 500 on customer PCs). The `"html"`-only type is the
- * compile-time guard against reintroducing that path.
- * Hand the resulting blob to `saveBlob` from "@/lib/saveFile".
- */
-export function exportFigure(plot_type: string, format: "html", request_body: Record<string, unknown>) {
-  return api.postBlob(
-    "/viz/export-figure",
-    { plot_type, format, request_body },
-    `nitida_${plot_type}.${format}`,
-  );
+/** The figure as a page that can be zoomed and opens without internet. Images are made here in
+ *  the interface: `figureToBlob` of "@/lib/plotlyExport". */
+export function exportFigure({ data, layout, config }: PlotlyJSON) {
+  return api.postBlob("/viz/export-figure", { data, layout, config }, "nitida_figure.html");
 }
 
 /**
@@ -107,6 +82,8 @@ export function exportData(
   scope: "current" | "all" = "current",
   parameter?: string,
   dialect?: CsvDialect,
+  /** Peak names for the "Fit conditions" sheet of the workbook. */
+  labels?: (string | null)[],
 ) {
   const ext = format === "excel" ? "xlsx" : format;
   return api.postBlob(
@@ -116,6 +93,7 @@ export function exportData(
       ...(format === "csv" && dialect
         ? { delimiter: dialect.delimiter, decimal: dialect.decimal }
         : {}),
+      ...(labels ? { labels } : {}),
     },
     // Fallback only — the backend names the file via Content-Disposition.
     `nitida_map_${scope === "all" ? "all_parameters" : (parameter ?? "export")}.${ext}`,

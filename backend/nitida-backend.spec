@@ -16,9 +16,13 @@
 #
 # Note: scientific deps (numba/llvmlite/scipy/sklearn/umap) need their data and
 # dynamic libs collected explicitly.
+import os
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas, binaries, hiddenimports = [], [], []
+# The network with which the assistant understands a question (ai/chooser.py).
+datas = [(os.path.join(SPECPATH, "ai", "chooser.npz"), "ai")]   # noqa: F821
+binaries, hiddenimports = [], []
 
 for pkg in (
     "numba", "llvmlite", "scipy", "sklearn", "umap", "pynndescent",

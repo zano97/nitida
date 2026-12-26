@@ -7,11 +7,13 @@ parameter with index "y" and columns "x".
 import csv
 import io
 import json
+import time
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from api import routes_visualization
 from api.routes_visualization import (
     _map_results_wide_table,
     _safe_sheet_name,
@@ -102,6 +104,46 @@ def test_csv_all_is_one_wide_table(map_client):
     assert int(wide.isna().sum().sum()) == 1
 
 
+def measured(client, places):
+    """A map of one band whose pixels lie at ``places``."""
+    shift = np.arange(300.0, 420.0, 4.0)
+    lines = [f"{x:.4f}\t{y:.4f}\t{a}\t{50 + (300 + 10 * n) / (1 + ((a - 360 - n / 9) / 6) ** 2):.4f}"
+             for n, (x, y) in enumerate(places) for a in shift]
+    reply = client.post("/api/data/upload", files={"file": ("map.txt", "\n".join(lines).encode())}, data={"data_format": "Auto"})
+    assert reply.status_code == 200 and reply.json()["num_spectra"] == len(places), reply.text
+    assert client.post("/api/map/analyze", json={"num_peaks": 1, "peaks": [{"position": 360, "width": 12}]}).status_code == 200
+    while client.get("/api/map/status").json()["status"] == "running":
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("angle, grid", [(0, True), (10, False)], ids=["straight", "at an angle"])
+def test_a_row_is_a_pixel_wherever_the_pixels_lie(client, angle, grid):
+    """In an area measured at an angle no two pixels share an x: the table had a row for every x with every y."""
+    turn = np.exp(1j * np.radians(angle))
+    points = [complex(i, j) * turn for j in range(6) for i in range(7) if (i, j) != (3, 2)]        # one was not measured
+    places = sorted((round(p.imag, 4), round(p.real, 4)) for p in points)
+    measured(client, [(x, y) for y, x in places])
+    wide = pd.read_csv(io.BytesIO(_export(client, format="csv", scope="all").content))
+    np.testing.assert_allclose(wide[["y", "x"]], places, atol=1e-6)
+    np.testing.assert_allclose(wide["peak1_pos"], 360 + np.arange(41) / 9, atol=0.02)
+    assert _export(client, format="json", scope="all").json()["rows"][0]["peak1_amp"] == pytest.approx(300, abs=2)
+    sheets = pd.read_excel(io.BytesIO(_export(client, format="excel", scope="all").content), sheet_name=None)
+    assert len(sheets["All parameters"]) == 41
+    assert ("peak1_pos" in sheets) == grid
+    if grid:
+        assert sheets["peak1_pos"].shape == (6, 8) and sheets["peak1_pos"].isna().to_numpy().sum() == 1
+
+
+def test_a_map_that_no_sheet_can_hold_says_so(map_client, monkeypatch):
+    monkeypatch.setattr(routes_visualization, "_SHEET_ROWS", 6)
+    reply = _export(map_client, format="excel", scope="all")
+    assert reply.status_code == 400 and "Use the CSV export" in reply.json()["detail"]
+    monkeypatch.setattr(routes_visualization, "_SHEET_ROWS", 7)
+    monkeypatch.setattr(routes_visualization, "_SHEET_COLUMNS", 3)
+    reply = _export(map_client, format="excel", scope="all")
+    assert reply.status_code == 200 and "peak1_pos" not in pd.read_excel(io.BytesIO(reply.content), sheet_name=None)
+
+
 def test_csv_all_can_be_restricted_to_selected_parameters(map_client):
     resp = _export(map_client, format="csv", scope="all", parameters=["r_squared", "peak1_pos"])
     assert resp.status_code == 200
@@ -130,6 +172,12 @@ def test_xlsx_has_all_parameters_sheet_then_one_grid_per_parameter(map_client):
     assert wide.shape == (len(XS) * len(YS), 2 + len(EXPECTED_PARAMS))
     assert int(wide.isna().sum().sum()) == 1
 
+    # every column is wide enough for its title
+    from openpyxl import load_workbook
+    sheet = load_workbook(io.BytesIO(resp.content))["All parameters"]
+    for title in sheet[1]:
+        assert sheet.column_dimensions[title.column_letter].width >= len(title.value)
+
     # "/" is illegal in a sheet title → sanitised, the export no longer crashes
     assert "I_D_I_G" in names
     # two names that truncate to the same 31 characters stay distinct
@@ -142,6 +190,15 @@ def test_xlsx_has_all_parameters_sheet_then_one_grid_per_parameter(map_client):
                                _synthetic_map_results()["peak1_pos"].to_numpy(dtype=float))
     assert [float(c) for c in grid.columns] == XS
     assert [float(i) for i in grid.index] == YS
+
+
+def test_a_parameter_whose_name_begins_like_a_formula_is_no_formula(map_client):
+    from openpyxl import load_workbook
+    results = session_manager.get_session(map_client.session_id).map_results
+    results["=D/G"] = results["I_D/I_G"]
+    book = load_workbook(io.BytesIO(_export(map_client, format="excel", scope="all").content))
+    assert [title.value for title in book["All parameters"][1]][-1] == "=D/G"
+    assert [title.data_type for title in book["All parameters"][1]] == ["s"] * (3 + len(EXPECTED_PARAMS))
 
 
 def test_json_is_valid_and_nan_becomes_null(map_client):

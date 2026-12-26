@@ -1,17 +1,60 @@
+import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useLocation, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
+import { useMapJob } from "@/hooks/useMapJob";
 import { useUiStore } from "@/store/uiStore";
-import { useNavigate } from "react-router-dom";
+import type { DataInfoResponse, FitResultResponse } from "@/types/api";
 
 /**
- * Floating circular progress indicator for map analysis.
- * Visible from any page, anchored to bottom-right corner.
- * Click to navigate to the map page.
+ * The progress of a map analysis, in the corner of every page but the one that shows it anyway.
+ * A click opens that page. Always mounted, it also announces the end of an analysis.
  */
 export function MapProgressWidget() {
-  const running = useUiStore((s) => s.mapRunning);
-  const progress = useUiStore((s) => s.mapProgress);
+  const { job, running, progress } = useMapJob();
+  const start = useUiStore((s) => s.start);     // its cube shows the progress there
+  const { pathname } = useLocation();
   const navigate = useNavigate();
+  const qc = useQueryClient();
 
-  if (!running) return null;
+  // Its tab shows the progress too.
+  useEffect(() => void qc.invalidateQueries({ queryKey: ["workspaces"] }), [running, qc]);
+
+  // The last analysis whose end is known; undefined until the first answer.
+  const ended = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!job) return;
+    const first = ended.current === undefined;
+    if (job.status === "running") {
+      if (first) ended.current = null;
+      return;
+    }
+    if (ended.current === job.job_id) return;
+    ended.current = job.job_id;
+    // The first answer is no news, unless the map ended after the page had asked what there is.
+    const missed = job.status === "completed" && qc.getQueryData<DataInfoResponse>(["data", "info"])?.has_map_results === false;
+    if (job.status === "idle" || (first && !missed)) return;
+    if (job.status === "completed") {
+      qc.invalidateQueries({ queryKey: ["map"], predicate: (q) => q.queryKey[1] !== "job" });
+      qc.removeQueries({ queryKey: ["viz", "heatmap-plot"], type: "inactive" });
+      qc.removeQueries({ queryKey: ["viz", "surface-plot"], type: "inactive" });
+      // The figures on screen follow by themselves: the version of the map is in their key. Asked for
+      // again here, they would want parameters of the map before.
+      qc.invalidateQueries({ queryKey: ["data", "info"] });
+      // Without a fit of the user, the Fit page has the one that this map began with.
+      const fit = qc.getQueryData<FitResultResponse | null>(["fitting", "results"]);
+      if (!fit || fit.fit_context.of_map) {
+        qc.invalidateQueries({ queryKey: ["fitting"] });
+        qc.invalidateQueries({ queryKey: ["viz", "fit-plot"] });
+      }
+    }
+    if (start) return;      // WorkspaceTabs says it there, with the name
+    if (job.status === "completed") toast.success("Map analysis completed");
+    else if (job.status === "cancelled") toast.info("Map analysis cancelled");
+    else toast.error(job.message ?? "The map analysis failed");
+  }, [job, qc, start]);
+
+  if (!running || start || pathname === "/map") return null;
 
   const pct = Math.round(progress * 100);
   const radius = 22;

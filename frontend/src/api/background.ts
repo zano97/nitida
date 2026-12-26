@@ -16,10 +16,6 @@ export interface BackgroundResponse {
   subtracted: number[];
 }
 
-export function getBackgroundMethods() {
-  return api.get<Record<string, unknown>>("/background/methods");
-}
-
 export function previewBackground(body: BackgroundRequest) {
   return api.post<BackgroundResponse>("/background/preview", body);
 }

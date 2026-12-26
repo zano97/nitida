@@ -16,3 +16,11 @@ export function resetDatasetQueries(qc: QueryClient): void {
     qc.refetchQueries({ queryKey: [root], type: "active" });
   }
 }
+
+/** The background, the cosmic rays or the crop changed: asks again for everything made with the old ones. */
+export function refreshProcessed(qc: QueryClient): void {
+  // The results of the map stay, but they are out of date now: the Map page learns it from them.
+  for (const queryKey of [["viz"], ["fitting"], ["map", "results"], ["mva"], ["data", "info"]]) {
+    qc.invalidateQueries({ queryKey });
+  }
+}

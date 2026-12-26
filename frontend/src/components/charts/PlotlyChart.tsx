@@ -1,15 +1,20 @@
 import React from "react";
-import { createPortal } from "react-dom";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import Plot from "react-plotly.js";
 import { Loader2, Maximize2, X } from "lucide-react";
 import { toast } from "sonner";
 import type { PlotlyJSON } from "@/types/api";
 import { cn } from "@/lib/utils";
-import { mergeSpectraLayout } from "@/lib/plotly-theme";
+import { mergeSpectraLayout, onPaper } from "@/lib/plotly-theme";
 import {
   cloneJson,
   copyViewState,
+  keepCameras,
+  keepLiveCameras,
   figureToBlob,
+  fitToContainer,
+  hideHoverLabel,
+  liveLayout,
   withTraceVisibility,
   withViewState,
   type PlotlyGraphDivLike,
@@ -34,6 +39,9 @@ interface PlotlyChartProps {
   height?: number | string;
   className?: string;
   onPointClick?: (point: PlotlyPointEvent) => void;
+  /** Where the mouse is on the plot, not the nearest data point: to pick a position. `reach`: 4 pixels
+   *  on the x axis, as far as a hand can be off. */
+  onCursorClick?: (at: { x: number; y: number; reach: number }) => void;
   /** Receives the live Plotly graph div (null after unmount) — lets an export
    *  button carry the on-screen view (zoom of every axis, 3D camera, legend state)
    *  into the image: `figureToBlob(withViewState(figure, graphDivRef.current), …)`. */
@@ -43,7 +51,8 @@ interface PlotlyChartProps {
 const DEFAULT_CONFIG = {
   displaylogo: false,
   responsive: true,
-  modeBarButtonsToRemove: ["sendDataToCloud"],
+  // Nothing in the app uses a selection: the two tools only left dashed shapes on the plot.
+  modeBarButtonsToRemove: ["sendDataToCloud", "lasso2d", "select2d"],
   toImageButtonOptions: { format: "png", scale: 2 },
 };
 
@@ -54,10 +63,6 @@ const CAMERA_ICON = {
   path: "m500 450c-83 0-150-67-150-150 0-83 67-150 150-150 83 0 150 67 150 150 0 83-67 150-150 150z m400 150h-120c-16 0-34 13-39 29l-31 93c-6 15-23 28-40 28h-340c-16 0-34-13-39-28l-31-94c-6-15-23-28-40-28h-120c-55 0-100-45-100-100v-450c0-55 45-100 100-100h800c55 0 100 45 100 100v450c0 55-45 100-100 100z m-400-550c-138 0-250 112-250 250 0 138 112 250 250 250 138 0 250-112 250-250 0-138-112-250-250-250z m365 380c-19 0-35 16-35 35 0 19 16 35 35 35 19 0 35-16 35-35 0-19-16-35-35-35z",
   transform: "matrix(1 0 0 -1 0 850)",
 };
-
-interface LiveGraphDiv extends PlotlyGraphDivLike {
-  _fullLayout?: { width?: number; height?: number };
-}
 
 // RAW figure behind each live graph div, refreshed on every Plotly update, so the
 // (module-level, hence referentially stable) modebar button can find it.
@@ -78,7 +83,7 @@ const SAVE_PNG_BUTTON = {
   name: "nitidaSavePng",
   title: "Save plot as PNG",
   icon: CAMERA_ICON,
-  click: (gd: LiveGraphDiv) => {
+  click: (gd: PlotlyGraphDivLike) => {
     const figure = gd ? RAW_FIGURES.get(gd) : undefined;
     if (!figure) return;
     const width = gd._fullLayout?.width;
@@ -112,19 +117,19 @@ const SAVE_PNG_BUTTON = {
 function buildDisplayFigure(
   figure: PlotlyJSON,
   datarevision: number,
-  /** A fixed pixel height, "fill" (autosize to the container), or the figure's own. */
-  size: number | "fill" | undefined,
+  /** A fixed pixel height, or "fill" to take the size of the container. */
+  size: number | "fill",
 ) {
   const layout = cloneJson({
     ...mergeSpectraLayout(figure.layout as any),
     autosize: true,
     datarevision,
   }) as Record<string, unknown>;
-  if (typeof size === "number") {
-    layout.height = size;
-  } else if (size === "fill") {
+  if (size === "fill") {
     delete layout.height;
     delete layout.width;
+  } else {
+    layout.height = size;
   }
   const data = ((figure.data ?? []) as unknown[]).map((trace) =>
     trace && typeof trace === "object" && !Array.isArray(trace) ? { ...(trace as object) } : trace,
@@ -150,6 +155,10 @@ function useThemeEpoch(): number {
   }, []);
   return epoch;
 }
+
+/** Tells the style sheet the background of a figure that brings its own. */
+const paperOf = ({ layout }: PlotlyJSON) =>
+  (onPaper(layout) ? { "--chart-paper": layout.paper_bgcolor } : {}) as React.CSSProperties;
 
 function withSaveImageButton(config: Record<string, unknown>): Record<string, unknown> {
   const asArray = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -193,6 +202,7 @@ function LivePlotlyChart({
   height = 480,
   className,
   onPointClick,
+  onCursorClick,
   graphDivRef,
 }: PlotlyChartProps & { figure: PlotlyJSON }) {
   React.useEffect(() => {
@@ -205,7 +215,8 @@ function LivePlotlyChart({
   // re-renders (e.g. flipping fill opacity, entering draw-mode in Crop)
   // caused Plotly to recompute its own layout and grow the SVG beyond the
   // wrapper, which showed up as the chart spilling out of the Card.
-  const numericHeight = typeof height === "number" ? height : undefined;
+  // A CSS length (`clamp(…)`): the chart fills it.
+  const size = typeof height === "number" ? height : "fill";
 
   // Bump `datarevision` on every new `figure` reference. Without this,
   // react-plotly.js relies on a shallow shape comparison and skips the
@@ -224,146 +235,119 @@ function LivePlotlyChart({
 
   // Fullscreen view — fixes "squashed" charts (e.g. the Peak Fit figure at
   // narrow window proportions): any chart can be popped into a viewport-sized
-  // overlay where Plotly autosizes to the full screen.
-  const [expanded, setExpanded] = React.useState(false);
-  React.useEffect(() => {
-    if (!expanded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExpanded(false);
-    };
-    window.addEventListener("keydown", onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [expanded]);
+  // dialog where Plotly autosizes to the full screen. Holds the view it was opened on.
+  const [expanded, setExpanded] = React.useState<{ layout: unknown; data: unknown[] } | null>(null);
+  const fullRef = React.useRef<PlotlyGraphDivLike | null>(null);
 
-  // Built once per figure (and per theme), NOT per render: the same objects go back
-  // to Plotly on every re-render, so the zoom / rotation / legend state Plotly wrote
-  // into them stays on screen, and nothing is ever written into `figure` itself.
+  // Built once per figure (and per theme), NOT per render, like the config below. With the same
+  // objects a re-render does not reach Plotly at all. It has to be so: Plotly writes the zoom into
+  // them, and would take it for a range the page has set if it got them back, not for one to keep
+  // on the next figure (`uirevision`).
   const themeEpoch = useThemeEpoch();
   const displayRef = React.useRef<{
     figure: PlotlyJSON;
     layout: Record<string, unknown>;
     data: unknown[];
   } | null>(null);
+  const liveRef = React.useRef<PlotlyGraphDivLike | null>(null);
+  /** `layout` with the view on screen, if Plotly has drawn it by now. */
+  const onScreen = (layout: Record<string, unknown>) =>
+    liveRef.current?.layout === layout ? liveLayout(liveRef.current) : layout;
   const display = React.useMemo(() => {
-    const next = buildDisplayFigure(figure, revisionRef.current, numericHeight);
+    const next = buildDisplayFigure(figure, revisionRef.current, size);
     // Same figure rebuilt (theme flip / new height): keep the user's current view
-    // (zoom, camera) and legend state.
+    // (zoom, camera) and legend state. With a `uirevision` Plotly does that.
     const prev = displayRef.current;
-    if (prev && prev.figure === figure) {
-      copyViewState(next.layout, prev.layout);
+    if (prev && prev.figure === figure && !next.layout.uirevision) {
+      copyViewState(next.layout, onScreen(prev.layout));
       next.data = withTraceVisibility(next.data, prev.data) ?? next.data;
+    } else if (prev && next.layout.uirevision && next.layout.uirevision === prev.layout.uirevision) {
+      keepCameras(next.layout, onScreen(prev.layout), { before: prev.figure.layout, now: figure.layout });
     }
     displayRef.current = { figure, layout: next.layout, data: next.data };
     return next;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [figure, numericHeight, themeEpoch]);
+  }, [figure, size, themeEpoch]);
 
-  // Click-handling strategy:
-  //   1. `plotly_click` (via react-plotly's `onClick`) — fires on real data
-  //      points. We keep this because it carries `pointIndex` / `customdata`
-  //      which MVA scatter panels use to identify the clicked row.
-  //   2. DOM `click` on the graph-div — covers the common case where the
-  //      user clicks on empty plot area (Background exclusion, Crop,
-  //      MVA custom bins were unusable without this because the line is too
-  //      thin to hit reliably).
-  // A ref-guarded flag prevents the DOM handler from firing a second event
-  // when `plotly_click` already did the work.
-  const handlerRef = React.useRef<((ev: MouseEvent) => void) | null>(null);
-  const justHandledRef = React.useRef(false);
-
-  const attachDomClick = React.useCallback((gd: any) => {
-    if (!onPointClick || !gd) return;
-
-    // Remove any previous handler so swapping figures doesn't accumulate
-    // listeners across re-renders.
-    if (handlerRef.current) {
-      gd.removeEventListener?.("click", handlerRef.current);
-      handlerRef.current = null;
-    }
-
-    const handler = (ev: MouseEvent) => {
-      // `plotly_click` already routed this click — don't double-fire.
-      if (justHandledRef.current) return;
-
-      const full = gd._fullLayout;
-      if (!full?.xaxis?.p2c || !full?.yaxis?.p2c) return;
-
-      const rect = gd.getBoundingClientRect?.() ?? { left: 0, top: 0 };
-      const marginL = full.margin?.l ?? 0;
-      const marginT = full.margin?.t ?? 0;
-      const marginR = full.margin?.r ?? 0;
-      const marginB = full.margin?.b ?? 0;
-      const boxW = full.width ?? rect.width;
-      const boxH = full.height ?? rect.height;
-
-      // Position of the click relative to the plot area origin.
-      const px = ev.clientX - rect.left - marginL;
-      const py = ev.clientY - rect.top - marginT;
-
-      // Ignore clicks on axes / legend / modebar / margins.
-      const plotW = boxW - marginL - marginR;
-      const plotH = boxH - marginT - marginB;
-      if (px < 0 || py < 0 || px > plotW || py > plotH) return;
-
-      try {
-        const x = full.xaxis.p2c(px);
-        const y = full.yaxis.p2c(py);
-        if (Number.isFinite(x) && Number.isFinite(y)) {
-          onPointClick({ x: x as number, y: y as number });
-        }
-      } catch {
-        /* internal Plotly API may shift across versions */
-      }
-    };
-
-    gd.addEventListener("click", handler);
-    handlerRef.current = handler;
-  }, [onPointClick]);
-
-  React.useEffect(() => {
-    return () => {
-      handlerRef.current = null;
-    };
-  }, []);
-
-  const trackGraphDiv = (gd: any) => {
-    if (gd) RAW_FIGURES.set(gd, figure);
+  const page = useChartClicks(onPointClick, onCursorClick);
+  const full = useChartClicks(onPointClick, onCursorClick);
+  const boxRef = React.useRef<HTMLDivElement>(null);
+  const track = (gd: any) => {
+    if (!gd) return;
+    RAW_FIGURES.set(gd, figure);
+    keepLiveCameras(gd);
+  };
+  const trackPage = (gd: any) => {
+    track(gd);
     if (graphDivRef) graphDivRef.current = gd ?? null;
-    attachDomClick(gd);
+    liveRef.current = gd ?? null;
+    page.listen(gd);
+  };
+  const trackFull = (gd: any) => {
+    track(gd);
+    fullRef.current = gd ?? null;
+    full.listen(gd);
   };
 
-  const plotConfig = withSaveImageButton({
+  const is3D = ({ target }: React.MouseEvent) => !!(target as Element).closest(".gl-container");
+  // Plotly takes every turn of the wheel over a 3D figure and zooms: who scrolls the page would lose the
+  // surface out of sight. In full screen, which is no part of the box, there is nothing to scroll.
+  const scrollThePage = (e: React.WheelEvent) => {
+    if (is3D(e) && e.currentTarget.contains(e.target as Element) && !e.ctrlKey && !e.metaKey) e.stopPropagation();
+  };
+  // Then, or when it is drawn under the mouse, Plotly does not know where the mouse is and would take the next
+  // press for a turn. Without its window WebKit leaves out how far the page has scrolled.
+  const tellPlace = (e: React.MouseEvent) => {
+    const { clientX, clientY, view } = e.nativeEvent;
+    if (is3D(e)) e.target.dispatchEvent(new MouseEvent("mousemove", { clientX, clientY, view, bubbles: true }));
+  };
+
+  // Plotly follows the window only. The place for a chart also changes with the sidebar.
+  React.useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    let drawn = false;
+    const observer = new ResizeObserver(() => {
+      if (drawn && liveRef.current) void fitToContainer(liveRef.current);
+      drawn = true; // the first call tells the size it is being drawn in
+    });
+    observer.observe(boxRef.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const plotConfig = React.useMemo(() => withSaveImageButton({
     ...DEFAULT_CONFIG,
     ...((figure.config as Record<string, unknown> | undefined) ?? {}),
-  });
+  }), [figure.config]);
 
   // The fullscreen copy gets its OWN layout + traces (Plotly mutates what it is
   // given, so the two Plot instances must not share them, nor touch `figure`), with
-  // the fixed height/width dropped so Plotly autosizes to the overlay.
-  const expandedDisplay = React.useMemo(
-    () => (expanded ? buildDisplayFigure(figure, revisionRef.current, "fill") : null),
+  // the fixed height/width dropped so Plotly autosizes to the dialog. It opens on what
+  // is on the page: the same zoom, the same hidden traces. A surface stays as it is turned there.
+  const expandedDisplay = React.useMemo(() => {
+    if (!expanded) return (fullRef.current = null);
+    const next = buildDisplayFigure(figure, revisionRef.current, "fill");
+    copyViewState(next.layout, expanded.layout);
+    if (fullRef.current) keepCameras(next.layout, liveLayout(fullRef.current), {});
+    return { ...next, data: withTraceVisibility(next.data, expanded.data) ?? next.data };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [expanded, figure, themeEpoch],
-  );
+  }, [expanded, figure, themeEpoch]);
 
   return (
     <div
+      ref={boxRef}
       className={cn("group/chart relative w-full min-w-0 animate-fade-in", className)}
       // `height` is fixed (not `minHeight`) so Plotly gets a bounded box
       // to render into and can't push the surrounding Card downwards.
       // `overflow: visible` keeps the heatmap colorbar readable even when
       // high-resolution mode extends the plot area to the right.
-      style={{ height, overflow: "visible" }}
+      style={{ height, overflow: "visible", ...paperOf(figure) }}
+      onWheelCapture={scrollThePage}
+      onMouseDownCapture={tellPlace}
     >
       {/* Fullscreen toggle — top-left so it never overlaps Plotly's modebar. */}
       <button
         type="button"
-        onClick={() => setExpanded(true)}
+        onClick={() => setExpanded({ layout: onScreen(display.layout), data: display.data })}
         title="Fullscreen"
         aria-label="Open chart fullscreen"
         className="absolute left-1 top-1 z-10 rounded-md border p-1 opacity-0 transition-opacity group-hover/chart:opacity-70 hover:!opacity-100"
@@ -371,57 +355,44 @@ function LivePlotlyChart({
       >
         <Maximize2 className="h-3.5 w-3.5" style={{ color: "var(--ink-muted, #666)" }} />
       </button>
-      {expanded &&
-        expandedDisplay &&
-        createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
+      {/* A dialog like the others: Escape closes only the one on top, and a window that opens on a
+          click here (a pixel of the map) lies above it. */}
+      <DialogPrimitive.Root open={!!expanded} onOpenChange={(open) => !open && setExpanded(null)}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50"
+            style={{ background: "rgba(15, 15, 15, 0.55)", backdropFilter: "blur(2px)" }} />
+          <DialogPrimitive.Content
+            aria-describedby={undefined}
+            className="fixed z-50"
             style={{
-              position: "fixed",
-              inset: 0,
-              zIndex: 1000,
-              background: "rgba(15, 15, 15, 0.55)",
-              backdropFilter: "blur(2px)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "2vh 2vw",
+              inset: "3vh 2vw",
+              borderRadius: 12,
+              background: "var(--bg, #fff)",
+              border: "1px solid var(--line, #ddd)",
+              boxShadow: "0 24px 80px rgba(0,0,0,0.35)",
+              padding: "12px 44px 12px 12px", // the tools of the chart end where the close button begins
+              ...paperOf(figure),
             }}
-            onClick={() => setExpanded(false)}
           >
-            <div
+            <DialogPrimitive.Title className="sr-only">Chart in full screen</DialogPrimitive.Title>
+            <DialogPrimitive.Close
+              title="Close (Esc)"
+              aria-label="Close fullscreen chart"
               style={{
-                position: "relative",
-                width: "96vw",
-                height: "94vh",
-                borderRadius: 12,
-                background: "var(--bg, #fff)",
+                position: "absolute",
+                top: 10,
+                right: 10,
+                zIndex: 10,
+                borderRadius: 8,
                 border: "1px solid var(--line, #ddd)",
-                boxShadow: "0 24px 80px rgba(0,0,0,0.35)",
-                padding: 12,
+                background: "var(--bg-elev, #fff)",
+                padding: 6,
+                cursor: "pointer",
               }}
-              onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
-                onClick={() => setExpanded(false)}
-                title="Close (Esc)"
-                aria-label="Close fullscreen chart"
-                style={{
-                  position: "absolute",
-                  top: 10,
-                  right: 10,
-                  zIndex: 10,
-                  borderRadius: 8,
-                  border: "1px solid var(--line, #ddd)",
-                  background: "var(--bg-elev, #fff)",
-                  padding: 6,
-                  cursor: "pointer",
-                }}
-              >
-                <X className="h-4 w-4" style={{ color: "var(--ink-muted, #666)" }} />
-              </button>
+              <X className="h-4 w-4" style={{ color: "var(--ink-muted, #666)" }} />
+            </DialogPrimitive.Close>
+            {expandedDisplay && (
               <Plot
                 data={expandedDisplay.data as any}
                 layout={expandedDisplay.layout as any}
@@ -429,43 +400,104 @@ function LivePlotlyChart({
                 config={plotConfig as any}
                 style={{ width: "100%", height: "100%" }}
                 useResizeHandler
-                onInitialized={(_, gd) => RAW_FIGURES.set(gd, figure)}
-                onUpdate={(_, gd) => RAW_FIGURES.set(gd, figure)}
+                onInitialized={(_, gd) => trackFull(gd)}
+                onUpdate={(_, gd) => trackFull(gd)}
+                onClick={full.onClick}
               />
-            </div>
-          </div>,
-          document.body,
-        )}
+            )}
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
       <Plot
         data={display.data as any}
         layout={display.layout as any}
         revision={revisionRef.current}
         config={plotConfig as any}
         style={{ width: "100%", height }}
-        useResizeHandler
-        onInitialized={(_, gd) => trackGraphDiv(gd)}
-        onUpdate={(_, gd) => trackGraphDiv(gd)}
-        onClick={
-          onPointClick
-            ? (event: any) => {
-                if (event.points?.length > 0) {
-                  const pt = event.points[0];
-                  // Signal the DOM handler to skip this click cycle.
-                  justHandledRef.current = true;
-                  setTimeout(() => { justHandledRef.current = false; }, 50);
-                  onPointClick({
-                    x: pt.x as number,
-                    y: pt.y as number,
-                    z: pt.z as number,
-                    pointIndex: pt.pointIndex,
-                    customdata: pt.customdata,
-                    traceName: pt.data?.name,
-                  });
-                }
-              }
-            : undefined
-        }
+        onInitialized={(_, gd) => trackPage(gd)}
+        onUpdate={(_, gd) => trackPage(gd)}
+        onClick={page.onClick}
       />
     </div>
   );
+}
+
+/**
+ * The clicks on one live chart, on its data or beside it:
+ *   1. `plotly_click` (react-plotly's `onClick`) fires on real data points. It carries
+ *      `pointIndex` / `customdata`, which the Multivariate scatter plots use to know the row.
+ *   2. The DOM `click` on the graph div covers the empty plot area (Background exclusion, Crop
+ *      and the custom bins were unusable without it: the line is too thin to hit).
+ * A flag keeps the second one quiet when the first already did the work.
+ * Both read the CURRENT callback: a page that stops listening (it sets `onPointClick` to
+ * undefined) must not keep getting clicks.
+ * `onCursorClick` only uses the second one: `plotly_click` carries the last point hovered, and
+ * hovering is throttled, so a quick click gets the previous position.
+ */
+function useChartClicks(
+  onPointClick: PlotlyChartProps["onPointClick"],
+  onCursorClick: PlotlyChartProps["onCursorClick"],
+) {
+  const onPointClickRef = React.useRef(onPointClick);
+  onPointClickRef.current = onPointClick;
+  const onCursorClickRef = React.useRef(onCursorClick);
+  onCursorClickRef.current = onCursorClick;
+  const listeningRef = React.useRef<EventTarget | null>(null);
+  const justHandledRef = React.useRef(false);
+
+  const listen = React.useCallback((gd: any) => {
+    if (!gd || listeningRef.current === gd) return;
+    listeningRef.current = gd;
+
+    gd.addEventListener("click", (ev: MouseEvent) => {
+      // `plotly_click` already routed this click — don't double-fire. The second
+      // click of a double click (Plotly: reset the zoom) is not a click either.
+      const notify = onCursorClickRef.current ?? (justHandledRef.current ? undefined : onPointClickRef.current);
+      if (!notify || ev.detail > 1) return;
+
+      const { xaxis, yaxis } = gd._fullLayout ?? {};
+      if (!xaxis?.p2c || !yaxis?.p2c) return;
+
+      // Position of the click in the plot area. Where that starts is up to the axes and not to the
+      // margins asked for: Plotly widens those when the numbers of an axis need the room.
+      const rect = gd.getBoundingClientRect();
+      const px = ev.clientX - rect.left - xaxis._offset;
+      const py = ev.clientY - rect.top - yaxis._offset;
+
+      // Ignore clicks on axes / legend / modebar / margins.
+      if (px < 0 || py < 0 || px > xaxis._length || py > yaxis._length) return;
+
+      try {
+        const x = xaxis.p2c(px);
+        const y = yaxis.p2c(py);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          notify({ x: x as number, y: y as number, reach: Math.abs(xaxis.p2c(px + 4) - x) });
+        }
+      } catch {
+        /* internal Plotly API may shift across versions */
+      }
+    });
+  }, []);
+
+  // Always the same function: react-plotly takes a new one only together with a new figure.
+  const onClick = React.useCallback((event: any) => {
+    const notify = onPointClickRef.current;
+    if (!notify || !(event.points?.length > 0)) return;
+    const pt = event.points[0];
+    // Signal the DOM handler to skip this click cycle.
+    justHandledRef.current = true;
+    setTimeout(() => { justHandledRef.current = false; }, 50);
+    if (event.event?.detail > 1) return;
+    // A window that opens on the click would leave the label of this point behind on the chart.
+    if (listeningRef.current) void hideHoverLabel(listeningRef.current);
+    notify({
+      x: pt.x as number,
+      y: pt.y as number,
+      z: pt.z as number,
+      pointIndex: pt.pointIndex,
+      customdata: pt.customdata,
+      traceName: pt.data?.name,
+    });
+  }, []);
+  return { listen, onClick };
 }

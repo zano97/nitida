@@ -1,122 +1,51 @@
-"""Per-session in-memory store of MVA model artifacts.
-
-Artifacts are lightweight: scores, loadings, labels, metrics. We deliberately
-never store the raw feature matrix X alongside a model — the feature matrix
-has its own cache keyed by signature, so cascading invalidation is cheap.
-
-Every artifact records two signatures:
-  - `feature_matrix_sig` — bumped when preprocessing / feature-mode changes.
-  - `model_sig`          — bumped when the above OR method params change.
-The `invalidate_by_*` helpers let the session purge stale entries with one
-call whenever upstream state mutates.
-"""
+"""The results of the methods that were run on an analysis. They are saved with it (services/workspaces.py)."""
 
 from __future__ import annotations
 
 import threading
-import time
-import uuid
-from collections import OrderedDict
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+Model = Dict[str, Any]
 
 
 class ModelRegistry:
-    """LRU-capped registry of MVA model artifacts for a single session."""
+    """The results, the oldest first. A result is never changed.
 
-    def __init__(self, max_entries: int = 32):
-        self._store: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+    With more than ``max_entries`` of them the oldest leave, but never the last one of a method: the page may show it.
+    """
+
+    def __init__(self, max_entries: int = 16):
+        self._models: Dict[str, Model] = {}
         self._lock = threading.Lock()
         self._max_entries = max_entries
 
-    # ------------------------------------------------------------------
-    # Core ops
-    # ------------------------------------------------------------------
+    def put(self, model_id: str, *, method: str, feature_matrix_id: str, request: Dict[str, Any], of_map: bool,
+            artifact: Dict[str, Any]) -> None:
+        """``request``: how the features were asked for, to build them again. ``of_map``: the numbers of the map
+        are part of it, not only the spectra."""
+        self.add({"model_id": model_id, "method": method, "feature_matrix_id": feature_matrix_id, "request": request,
+                  "of_map": of_map, "artifact": artifact})
 
-    def put(
-        self,
-        *,
-        method: str,
-        feature_matrix_sig: str,
-        model_sig: str,
-        artifact: Dict[str, Any],
-        feature_matrix_is_live: bool = True,
-    ) -> Optional[str]:
-        """Insert an artifact; returns the new model_id, or None if FM is stale.
-
-        If the backing feature matrix has already been purged by the time the
-        job tries to write, we refuse the put so the user sees a "stale run"
-        error instead of a ghost artifact.
-        """
-        if not feature_matrix_is_live:
-            return None
-        model_id = str(uuid.uuid4())
-        entry = {
-            "model_id": model_id,
-            "method": method,
-            "feature_matrix_sig": feature_matrix_sig,
-            "model_sig": model_sig,
-            "artifact": artifact,
-            "created_at": time.time(),
-        }
+    def add(self, model: Model) -> None:
         with self._lock:
-            self._store[model_id] = entry
-            self._evict_if_needed()
-        return model_id
+            self._models[model["model_id"]] = model
+            last = {each["method"]: model_id for model_id, each in self._models.items()}
+            older = [model_id for model_id in self._models if model_id not in last.values()]
+            for model_id in older[:max(len(self._models) - self._max_entries, 0)]:
+                del self._models[model_id]
 
-    def get(self, model_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, model_id: str) -> Optional[Model]:
         with self._lock:
-            entry = self._store.get(model_id)
-            if entry is not None:
-                # LRU touch
-                self._store.move_to_end(model_id)
-            return entry
+            return self._models.get(model_id)
 
-    def delete(self, model_id: str) -> bool:
+    def all(self) -> List[Model]:
         with self._lock:
-            return self._store.pop(model_id, None) is not None
+            return list(self._models.values())
 
-    def list(self) -> List[Dict[str, Any]]:
+    def list(self) -> List[Model]:
+        """Every entry without its (large) artifact."""
+        return [{key: value for key, value in model.items() if key != "artifact"} for model in self.all()]
+
+    def drop(self, unwanted: Callable[[Model], bool]) -> None:
         with self._lock:
-            out = []
-            for entry in self._store.values():
-                out.append(
-                    {
-                        "model_id": entry["model_id"],
-                        "method": entry["method"],
-                        "feature_matrix_sig": entry["feature_matrix_sig"],
-                        "model_sig": entry["model_sig"],
-                        "created_at": entry["created_at"],
-                    }
-                )
-            return out
-
-    # ------------------------------------------------------------------
-    # Invalidation
-    # ------------------------------------------------------------------
-
-    def invalidate_by_feature_matrix(self, live_sigs: set) -> int:
-        """Drop every artifact whose feature_matrix_sig is not in `live_sigs`."""
-        dropped = 0
-        with self._lock:
-            stale = [
-                mid
-                for mid, e in self._store.items()
-                if e["feature_matrix_sig"] not in live_sigs
-            ]
-            for mid in stale:
-                self._store.pop(mid, None)
-                dropped += 1
-        return dropped
-
-    def clear(self) -> None:
-        with self._lock:
-            self._store.clear()
-
-    # ------------------------------------------------------------------
-    # LRU helper
-    # ------------------------------------------------------------------
-
-    def _evict_if_needed(self) -> None:
-        while len(self._store) > self._max_entries:
-            # popitem(last=False) removes the oldest
-            self._store.popitem(last=False)
+            self._models = {model_id: model for model_id, model in self._models.items() if not unwanted(model)}

@@ -1,219 +1,158 @@
-"""Clustering algorithms — K-means, GMM, Agglomerative, HDBSCAN, Spectral.
-
-Each returns a dict with `labels`, optional `probabilities`, `centroids`
-where meaningful, and the core validation metrics (silhouette / DB / CH plus
-algorithm-specific extras like BIC, inertia, persistence).
-"""
+"""Groups of spectra that are alike: k-means, Gaussian mixtures, hierarchical, spectral, HDBSCAN."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 
-from . import metrics as mva_metrics
-from .optional_deps import OptionalDependencyMissing, is_available, require
+from core.multivariate import LIBRARIES, MvaError, check_range
+from core.multivariate.embedding import SEED, strongest_components
+
+# It keeps the distance of every spectrum to every other one: this many need half a gigabyte.
+MOST_HIERARCHICAL = 12_000
+
+# Spectral clustering ties every spectrum to this many others.
+NEIGHBOURS = 10
+
+# The silhouette compares every spectrum with every other one: of more it takes this many.
+SAMPLE = 10_000
+
+Grouping = Callable[[int], Tuple[np.ndarray, Optional[float]]]
 
 
-def _base_metrics(X: np.ndarray, labels: np.ndarray) -> Dict[str, Optional[float]]:
-    return {
-        "silhouette": mva_metrics.silhouette(X, labels),
-        "davies_bouldin": mva_metrics.davies_bouldin(X, labels),
-        "calinski_harabasz": mva_metrics.calinski_harabasz(X, labels),
-    }
+def _grouping(algorithm: str, table: np.ndarray, covariance: str, linkage: str) -> Tuple[Grouping, Optional[str]]:
+    """``k -> (labels, criterion)`` and the name of the criterion, the lower the better."""
+    if algorithm == "kmeans":
+        with LIBRARIES:
+            from sklearn.cluster import KMeans
+
+        def kmeans(k):
+            model = KMeans(k, n_init=10, random_state=SEED).fit(table)
+            return model.labels_, float(model.inertia_)
+        return kmeans, "Inertia"
+    if algorithm == "gmm":
+        with LIBRARIES:
+            from sklearn.mixture import GaussianMixture
+        scaled = table / table.std()        # the library adds a fixed number to every variance
+
+        def mixture(k):
+            model = GaussianMixture(k, covariance_type=covariance, n_init=10, max_iter=300, random_state=SEED)
+            return model.fit_predict(scaled), float(model.bic(scaled))
+        return mixture, "BIC"
+    if algorithm == "agglomerative":
+        with LIBRARIES:
+            from scipy.cluster import hierarchy
+        if len(table) > MOST_HIERARCHICAL:
+            raise MvaError(f"Hierarchical clustering works for up to {MOST_HIERARCHICAL} spectra. "
+                           f"Use k-means or HDBSCAN.")
+        tree = hierarchy.linkage(table, method=linkage)
+        return lambda k: (hierarchy.fcluster(tree, k, criterion="maxclust") - 1, None), None
+
+    with LIBRARIES:
+        from sklearn.cluster import SpectralClustering
+
+    def spectral(k):
+        model = SpectralClustering(k, affinity="nearest_neighbors", n_neighbors=min(NEIGHBOURS, len(table) - 1),
+                                   random_state=SEED)
+        return model.fit_predict(table), None
+    return spectral, None
 
 
-def run_kmeans(
-    X: np.ndarray, k: int, *, random_state: int = 42, n_init: int = 10
+def _hdbscan(table: np.ndarray, min_cluster_size: int, min_samples: Optional[int], metric: str) -> np.ndarray:
+    n = len(table)
+    if n < 4:
+        raise MvaError("HDBSCAN needs at least 4 spectra.")
+    check_range(min_cluster_size, 2, n // 2, f"With {n} spectra the size of the smallest cluster")
+    if min_samples is not None:
+        check_range(min_samples, 1, n, f"With {n} spectra the number of neighbours")
+    with LIBRARIES:
+        import hdbscan
+
+    # More than one job would start the program itself again: in the installed app it is its own Python.
+    model = hdbscan.HDBSCAN(min_cluster_size=min_cluster_size, min_samples=min_samples, metric=metric,
+                            core_dist_n_jobs=1)
+    labels = model.fit_predict(table)
+    if labels.max() < 0:
+        raise MvaError(f"HDBSCAN found no cluster of at least {min_cluster_size} spectra. "
+                       f"Try a smaller size, or a method that is told the number of clusters.")
+    return labels
+
+
+def _largest_first(labels: np.ndarray) -> np.ndarray:
+    """1 is the largest group; -1 stays what it is, a spectrum in none of them."""
+    known = labels >= 0
+    _names, number, sizes = np.unique(labels[known], return_inverse=True, return_counts=True)
+    rank = np.empty(len(sizes), dtype=int)
+    rank[np.argsort(-sizes, kind="stable")] = np.arange(1, len(sizes) + 1)
+    ordered = np.full(len(labels), -1)
+    ordered[known] = rank[number]
+    return ordered
+
+
+def silhouette(table: np.ndarray, labels: np.ndarray) -> Optional[float]:
+    """How much closer a spectrum is to its own group than to the next one: 1 far apart, 0 touching."""
+    with LIBRARIES:
+        from sklearn.metrics import silhouette_score
+
+    known = labels > 0
+    table, labels = table[known], labels[known]
+    if len(labels) > SAMPLE:                # with one of every group, also of the one of a single bright spectrum
+        first = np.unique(labels, return_index=True)[1]
+        others = np.random.default_rng(SEED).permutation(np.setdiff1d(np.arange(len(labels)), first))
+        chosen = np.concatenate([first, others[:max(SAMPLE - len(first), 0)]])
+        table, labels = table[chosen], labels[chosen]
+    if not 2 <= len(np.unique(labels)) < len(labels):
+        return None
+    return float(silhouette_score(table, labels))
+
+
+def run_clustering(
+    X: np.ndarray, algorithm: str, *, k: int = 3, sweep: Optional[Tuple[int, int]] = None,
+    covariance: str = "full", linkage: str = "ward", min_cluster_size: int = 15,
+    min_samples: Optional[int] = None, metric: str = "euclidean",
+    report: Callable[[str], None] = lambda message: None,
 ) -> Dict[str, Any]:
-    require("sklearn")
-    from sklearn.cluster import KMeans
-
-    X = np.asarray(X, dtype=np.float32)
-    model = KMeans(n_clusters=int(k), n_init=n_init, random_state=random_state)
-    labels = model.fit_predict(X).astype(np.int32)
+    """``labels[i]`` is the group of row ``i``: 1 the largest one, -1 in no group."""
+    n = len(X)
+    if n < 3:
+        raise MvaError("Clustering needs at least 3 spectra.")
+    # The silhouette is always measured in these places: the user compares the methods by it.
+    places, facts = strongest_components(X)
+    table, notes = places, []
+    if algorithm == "hdbscan":
+        if metric != "euclidean":
+            table, facts = X, []            # only the straight distance is the same in the components
+        labels, tried, criterion = _hdbscan(table, min_cluster_size, min_samples, metric), [], None
+    else:
+        ks = range(sweep[0], sweep[1] + 1) if sweep else []
+        if sweep and not ks:
+            raise MvaError("The numbers of clusters to try must go from a smaller to a larger one.")
+        for number in (k, *ks):
+            check_range(number, 2, n - 1, f"With {n} spectra the number of clusters")
+        if algorithm == "gmm":
+            # It learns a deviation for every pair of dimensions, from the spectra of one group.
+            table, facts = strongest_components(X, max(2, min(10, n // (5 * max((k, *ks))))))
+        if algorithm == "spectral":
+            notes = [f"Spectral clustering ties every spectrum to the {NEIGHBOURS} most like it: a group of fewer "
+                     f"spectra than that can end up in another one."]
+        group, criterion = _grouping(algorithm, table, covariance, linkage)
+        tried = []
+        for number in ks:
+            report(f"Trying {number} clusters")
+            candidate, value = group(number)
+            tried.append({"k": number, "silhouette": silhouette(places, candidate + 1), "criterion": value})
+        report("Grouping the spectra")
+        labels = group(k)[0]
+    labels = _largest_first(labels)
     return {
-        "method": "kmeans",
-        "k": int(k),
         "labels": labels,
-        "centroids": model.cluster_centers_.astype(np.float32),
-        "inertia": float(model.inertia_),
-        "metrics": _base_metrics(X, labels),
-        "random_state": int(random_state),
+        "sizes": np.bincount(labels[labels > 0])[1:].tolist(),
+        "metrics": {"silhouette": silhouette(places, labels)},
+        "sweep": tried, "criterion": criterion,
+        "scores": places[:, :3],
+        "score_names": ["PC1", "PC2", "PC3"][:places.shape[1]],
+        "facts": facts,
+        "notes": notes,
     }
 
-
-def run_gmm(
-    X: np.ndarray,
-    k: int,
-    *,
-    covariance_type: str = "full",
-    random_state: int = 42,
-    max_iter: int = 200,
-) -> Dict[str, Any]:
-    require("sklearn")
-    from sklearn.mixture import GaussianMixture
-
-    X = np.asarray(X, dtype=np.float32)
-    model = GaussianMixture(
-        n_components=int(k),
-        covariance_type=covariance_type,
-        max_iter=max_iter,
-        random_state=random_state,
-    )
-    model.fit(X)
-    labels = model.predict(X).astype(np.int32)
-    probs = model.predict_proba(X).astype(np.float32)
-    return {
-        "method": "gmm",
-        "k": int(k),
-        "covariance_type": covariance_type,
-        "labels": labels,
-        "probabilities": probs,
-        "centroids": model.means_.astype(np.float32),
-        "bic": float(model.bic(X)),
-        "aic": float(model.aic(X)),
-        "log_likelihood": float(model.score(X)),
-        "converged": bool(model.converged_),
-        "metrics": _base_metrics(X, labels),
-    }
-
-
-def run_agglomerative(
-    X: np.ndarray,
-    k: int,
-    *,
-    linkage: str = "ward",
-    metric: str = "euclidean",
-) -> Dict[str, Any]:
-    require("sklearn")
-    from sklearn.cluster import AgglomerativeClustering
-
-    X = np.asarray(X, dtype=np.float32)
-    # `ward` linkage requires euclidean metric
-    eff_metric = "euclidean" if linkage == "ward" else metric
-    model = AgglomerativeClustering(
-        n_clusters=int(k), linkage=linkage, metric=eff_metric
-    )
-    labels = model.fit_predict(X).astype(np.int32)
-    # Centroids are not given by sklearn for agglomerative, compute them
-    centroids = np.array(
-        [X[labels == c].mean(axis=0) for c in np.unique(labels)], dtype=np.float32
-    )
-    return {
-        "method": "agglomerative",
-        "k": int(k),
-        "linkage": linkage,
-        "metric": eff_metric,
-        "labels": labels,
-        "centroids": centroids,
-        "metrics": _base_metrics(X, labels),
-    }
-
-
-def run_hdbscan(
-    X: np.ndarray,
-    *,
-    min_cluster_size: int = 15,
-    min_samples: Optional[int] = None,
-    metric: str = "euclidean",
-) -> Dict[str, Any]:
-    if not is_available("hdbscan"):
-        raise OptionalDependencyMissing("hdbscan", "pip install 'hdbscan>=0.8.33'")
-    import hdbscan as _hdb
-
-    X = np.asarray(X, dtype=np.float32)
-    model = _hdb.HDBSCAN(
-        min_cluster_size=int(min_cluster_size),
-        min_samples=min_samples,
-        metric=metric,
-    )
-    labels = model.fit_predict(X).astype(np.int32)
-    probs = np.asarray(getattr(model, "probabilities_", []), dtype=np.float32)
-    persistence = np.asarray(getattr(model, "cluster_persistence_", []), dtype=np.float32)
-    noise_fraction = float(np.mean(labels == -1))
-    # Centroids over non-noise points
-    uniq = [c for c in np.unique(labels) if c != -1]
-    centroids = (
-        np.array([X[labels == c].mean(axis=0) for c in uniq], dtype=np.float32)
-        if uniq
-        else np.zeros((0, X.shape[1]), dtype=np.float32)
-    )
-    return {
-        "method": "hdbscan",
-        "labels": labels,
-        "probabilities": probs,
-        "cluster_persistence": persistence,
-        "noise_fraction": noise_fraction,
-        "centroids": centroids,
-        "n_clusters": int(len(uniq)),
-        "min_cluster_size": int(min_cluster_size),
-        "metrics": _base_metrics(X, labels),
-    }
-
-
-def run_spectral(
-    X: np.ndarray,
-    k: int,
-    *,
-    affinity: str = "nearest_neighbors",
-    n_neighbors: int = 10,
-    random_state: int = 42,
-) -> Dict[str, Any]:
-    require("sklearn")
-    from sklearn.cluster import SpectralClustering
-
-    X = np.asarray(X, dtype=np.float32)
-    model = SpectralClustering(
-        n_clusters=int(k),
-        affinity=affinity,
-        n_neighbors=int(n_neighbors),
-        assign_labels="kmeans",
-        random_state=random_state,
-    )
-    labels = model.fit_predict(X).astype(np.int32)
-    centroids = np.array(
-        [X[labels == c].mean(axis=0) for c in np.unique(labels)], dtype=np.float32
-    )
-    return {
-        "method": "spectral",
-        "k": int(k),
-        "affinity": affinity,
-        "n_neighbors": int(n_neighbors),
-        "labels": labels,
-        "centroids": centroids,
-        "metrics": _base_metrics(X, labels),
-    }
-
-
-def sweep_k(
-    X: np.ndarray,
-    algorithm: str,
-    k_min: int = 2,
-    k_max: int = 10,
-    **params: Any,
-) -> List[Dict[str, Any]]:
-    """Sweep k for algorithms that take one.
-
-    Returns a list of {k, silhouette, davies_bouldin, inertia?/bic?}.
-    """
-    out: List[Dict[str, Any]] = []
-    for k in range(int(k_min), int(k_max) + 1):
-        try:
-            if algorithm == "kmeans":
-                r = run_kmeans(X, k, **params)
-                out.append({"k": k, "inertia": r["inertia"], **r["metrics"]})
-            elif algorithm == "gmm":
-                r = run_gmm(X, k, **params)
-                out.append({"k": k, "bic": r["bic"], "aic": r["aic"], **r["metrics"]})
-            elif algorithm == "agglomerative":
-                r = run_agglomerative(X, k, **params)
-                out.append({"k": k, **r["metrics"]})
-            elif algorithm == "spectral":
-                r = run_spectral(X, k, **params)
-                out.append({"k": k, **r["metrics"]})
-            else:
-                raise ValueError(f"Sweep not supported for {algorithm!r}")
-        except Exception as exc:  # noqa: BLE001
-            out.append({"k": k, "error": str(exc)})
-    return out

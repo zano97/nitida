@@ -1,11 +1,11 @@
 # Nitida
 
-[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg)](https://fastapi.tiangolo.com)
 [![License](https://img.shields.io/badge/License-Commercial-e28165.svg)](LICENSE)
 
-Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapping, and a local AI research assistant powered by Ollama.
+Raman spectroscopy analysis on your own computer: background, peak fitting, maps, multivariate statistics, and an assistant that answers questions about your data and names the papers it relies on.
 
 > **Proprietary software.** This repository contains the source code of Nitida,
 > distributed commercially under the EULA in [`LICENSE`](LICENSE). Do not
@@ -26,8 +26,9 @@ Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapp
   - [3. Spectral Cropping](#3-spectral-cropping)
   - [4. Peak Fitting](#4-peak-fitting)
   - [5. Map Analysis](#5-map-analysis)
-  - [6. AI Research Assistant](#6-ai-research-assistant)
-  - [7. Settings & Export](#7-settings--export)
+  - [6. Multivariate Analysis](#6-multivariate-analysis)
+  - [7. Assistant](#7-assistant)
+  - [8. Workspaces, Presets & Export](#8-workspaces-presets--export)
 - [Architecture](#architecture)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
@@ -39,39 +40,43 @@ Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapp
 ## Features
 
 ### Spectral Analysis
-- **Multi-peak deconvolution** with Lorentzian, Gaussian, and Pseudo-Voigt profiles
-- **Five background subtraction methods**: Polynomial, arPLS, Rolling Ball, Rubberband, SNIP
-- **Automatic peak detection** with adaptive sensitivity, or manual peak placement
-- **Rigid constraints** for peak positions, amplitudes, and widths
-- **Dual fitting engines**: scipy `curve_fit` and `lmfit` for robust convergence
-- **Cosmic ray removal** with automatic spike detection
+- **Multi-peak fitting** with Lorentzian, Gaussian and pseudo-Voigt peaks; every width on screen is a FWHM
+- **Five background methods**: polynomial, arPLS, rolling ball, rubberband, SNIP
+- **Automatic peak detection**, or peaks placed by clicking on the spectrum
+- **Limits** for the position, width and height of every peak, typed one by one or given to all peaks at once: no fit goes outside them
+- **Two fitting engines**: *Enhanced* tries many starting points, *Standard* one
+- **Cosmic ray removal**
 
 ### Spatial Mapping
-- **2D heatmaps** for any fitted parameter (position, amplitude, FWHM, custom ratios)
-- **3D surface plots** with configurable camera angles and contour overlays
-- **Profile cuts** along any axis (vertical, horizontal, mean projections)
-- **Custom parameters** via mathematical expressions (e.g. `peak1_amp / peak2_amp` for I<sub>D</sub>/I<sub>G</sub>)
-- **Single-point refit** to correct individual map points without re-running the full analysis
+- **Every spectrum of a map fitted in seconds** (441 pixels with 5 peaks: about 1 s on an Apple M4 Max)
+- **2D heatmaps** of any fitted parameter, and of your own formulas (e.g. `peak1_amp / peak2_amp` for I<sub>D</sub>/I<sub>G</sub>)
+- **3D surfaces** and **profile cuts**
+- **Refit of single pixels** without running the map again
+- Pixels in which a peak does not rise above the noise can be hidden
 
-### AI Research Assistant
-- **Fully local** — runs on your machine via [Ollama](https://ollama.com), no API keys needed
-- **Literature search** — searches Google Scholar and downloads papers via Sci-Hub automatically
-- **Agentic workflow** — the AI reads papers, extracts Raman peak data, and compares with your spectrum
-- **Visual analysis** — generates and displays your fitted spectrum and heatmaps directly in the chat
-- **Interactive heatmap selection** — popup dialog lets you choose which map parameters to visualise
-- **PDF viewer** — click any cited paper to read the full PDF in a built-in viewer
+### Multivariate Analysis
+- **Components** (PCA, NMF, VCA, MCR-ALS, UMAP, t-SNE), **clusters**, **correlation** and **classes** (PLS-DA and others)
+
+### Assistant
+- **Understands questions in your own words** (English, Italian, German, French, Spanish), calls the right function of the program and shows its result
+- **Names the paper behind every statement**; the references can be copied, or saved for Zotero, Mendeley and LaTeX
+- **Looks up unknown peaks in papers**, if you switch that on, and shows how many of them agree, each with its sentence
+- **Nothing to install**: it needs no graphics card, no account and no API key, and it never writes free text
+
+### Workspaces
+- **Every analysis is saved by itself**, with its fit, its map and its multivariate results, and is there again after a restart
+- **Several analyses side by side** in tabs, also while a map is running in one of them
 
 ### Publication-Ready Output
 - **Export formats**: PNG (2x resolution), SVG (vector), HTML (interactive)
 - **Data export**: CSV, Excel (multi-sheet), JSON
 - **Full label control** with LaTeX/HTML notation support (I<sub>D</sub>/I<sub>G</sub>, cm<sup>-1</sup>)
-- **Configurable fonts** for title, axes, ticks, legend, and colorbar
-- **8+ scientific color scales** (Viridis, Plasma, Inferno, Hot, RdBu, etc.)
+- **Configurable fonts** for title, axes, ticks, legend and colour bar
+- **8+ scientific colour scales** (Viridis, Plasma, Inferno, Hot, RdBu, etc.)
 
-### Settings Management
-- **Export/import** complete analysis configurations as JSON
-- **Built-in presets** for common materials (Graphene, Silicon, Diamond)
-- **Reproducible workflows** — share settings files with colleagues
+### Presets
+- **Peaks, limits, background and crop under one name**, applied to another file with one click
+- **Files to share** with colleagues; built-in presets for common materials
 
 ---
 
@@ -81,9 +86,8 @@ Advanced Raman spectroscopy analysis suite with multi-peak fitting, spatial mapp
 
 | Requirement | Version | Purpose |
 |---|---|---|
-| **Python** | 3.10+ | Backend server and scientific computing |
+| **Python** | 3.12+ | Backend server and scientific computing |
 | **Node.js** | 18+ | Frontend build tooling |
-| **Ollama** | any | Local AI model (optional, for AI features) |
 
 ### Step 1 — Clone the repository
 
@@ -92,26 +96,7 @@ git clone https://github.com/zano97/Raman_program.git
 cd Raman_program
 ```
 
-### Step 2 — Install Ollama (optional, for AI features)
-
-```bash
-# macOS
-brew install ollama
-
-# Linux
-curl -fsSL https://ollama.com/install.sh | sh
-
-# Windows
-# Download from https://ollama.com/download
-```
-
-Pull the AI model (first time only, ~3 GB download):
-
-```bash
-ollama pull gemma4:e4b
-```
-
-### Step 3 — Launch
+### Step 2 — Launch
 
 ```bash
 chmod +x run.sh
@@ -119,13 +104,12 @@ chmod +x run.sh
 ```
 
 The launcher script automatically:
-1. Finds Python 3.10+ on your system
+1. Finds Python 3.12+ on your system
 2. Creates a virtual environment and installs backend dependencies
 3. Installs frontend dependencies via npm
-4. Starts the Ollama server (if installed)
-5. Launches the FastAPI backend on `http://localhost:8000`
-6. Launches the React frontend on `http://localhost:5173`
-7. Opens your browser
+4. Launches the FastAPI backend on `http://localhost:8000`
+5. Launches the React frontend on `http://localhost:5173`
+6. Opens your browser
 
 That's it. No manual pip install, no separate terminal windows.
 
@@ -144,12 +128,12 @@ That's it. No manual pip install, no separate terminal windows.
 ## Quick Start
 
 1. Run `./run.sh`
-2. Upload your Raman data file (CSV or Leuven format)
+2. Load your Raman data file: a map, a single spectrum or a collection
 3. Subtract the background (sidebar: Background)
-4. Crop to the spectral region of interest (sidebar: Crop)
-5. Fit peaks (sidebar: Peak Fit) — auto-detect or manually place peaks
-6. If you have a spatial map, run Map Analysis to generate heatmaps
-7. Open the AI Assistant to search literature and interpret your results
+4. Crop to the region of interest (sidebar: Crop)
+5. Fit the peaks (sidebar: Peak Fit): detect them, click them or type them
+6. For a map, fit every spectrum with the same table (sidebar: Map)
+7. Ask the Assistant whether the fit can be trusted, what the peaks are and what they say about the sample
 
 ---
 
@@ -157,184 +141,151 @@ That's it. No manual pip install, no separate terminal windows.
 
 ### 1. Load Data
 
-Navigate to the **Data** page (first sidebar item).
+Choose a file on the **Data** page, or drop it there: it is loaded at once.
 
-**Supported formats:**
+**Text files** (`.txt`, `.csv`, `.dat`; decimal points or commas)
 
-| Format | Structure |
+| Layout | Structure |
 |---|---|
-| **Standard** | `x, y, raman_shift, intensity` — one row per spectral point |
-| **Leuven** | Transposed matrix with header metadata |
-| **Custom** | Configurable column mapping |
+| **Spectra** | `raman_shift, intensity`; several one after the other are a collection |
+| **Numbered spectra** | `number, raman_shift, intensity` |
+| **Map, point by point** | `x, y, raman_shift, intensity` |
+| **WiRE frames** | `Frame N (Position: X;Y;Z)` or `Frame N`, followed by its points |
+| **Table** | The Raman shift in the first column and a spectrum in each of the others (Excel, Origin, WITec), or a spectrum per row after its x and y (LabSpec). The names of the columns are kept |
 
-**Data modes** (auto-detected):
-- **Map mode** — multiple spatial coordinates, each with a full spectrum
-- **Single spectrum** — one spectrum without spatial coordinates
-- **Collection** — multiple spectra without spatial structure
+What pandas, R and spreadsheets add is recognised: numbers of the rows and columns, and quotation marks around the cells.
 
-For large files (>100 MB), use the file path input instead of drag-and-drop upload. Downsampling options are available in advanced settings.
+**Files of the instruments**, recognised from their content: Renishaw `.wdf`/`.wxd`, Bruker OPUS, Thermo
+`.spc`/`.spa`, Horiba `.ngs`, Princeton `.spe`, JCAMP-DX, MATLAB `.mat` (also from WITec), NumPy, HDF5/NeXus.
+
+A file is a **map**, a **single spectrum** or a **collection** of spectra; the program finds out which. Files too large
+to be dropped on the page are opened by their path, and can be thinned out while they are read.
 
 ### 2. Background Subtraction
 
-Navigate to **Background** in the sidebar.
+| Method | Best for |
+|---|---|
+| **Polynomial** | Smooth, slowly varying backgrounds |
+| **arPLS** | Fluorescence. Raise lambda if wide peaks lose height |
+| **Rolling Ball** | Broad curves. The window must be wider than the widest peak |
+| **Rubberband** | Backgrounds without humps (convex hull) |
+| **SNIP** | Narrow peaks on any background. More iterations for wide peaks, fewer if a hump is left |
 
-Choose from five methods:
-
-| Method | Best for | Key parameter |
-|---|---|---|
-| **Polynomial** | Smooth, slowly varying backgrounds | `degree` (1-12) |
-| **arPLS** | Fluorescence backgrounds | `lambda` (smoothness), `ratio` |
-| **Rolling Ball** | Broad, curved backgrounds | `window_size` |
-| **Rubberband** | Convex hull estimation | `num_points` |
-| **SNIP** | Complex, multi-component backgrounds | `iterations` |
-
-**Excluded regions**: Define spectral ranges (e.g. 1300-1400 cm<sup>-1</sup>) to protect strong peaks from affecting the background fit. Click "Add region" and set the boundaries.
-
-**Cosmic ray removal**: Enabled by default. Automatically detects and removes sharp spikes caused by cosmic ray events.
-
-Preview the result in real time before applying.
+The preview shows the background, the corrected spectrum and the cosmic rays that were taken out. Two methods can be
+compared by clicking from one to the other: nothing changes in the analysis until *Apply*. **Excluded regions** keep
+strong peaks from pulling the background up.
 
 ### 3. Spectral Cropping
 
-Navigate to **Crop** in the sidebar.
-
-Set the Raman shift range to focus on your region of interest. This affects all subsequent analysis (fitting, mapping). Use the interactive sliders or type exact values.
+Type the range or click its two ends on the spectrum. Everything after it (fit, map, multivariate) works inside it.
 
 ### 4. Peak Fitting
 
-Navigate to **Peak Fit** in the sidebar.
+One table holds the peaks, for the single spectrum and for the map: a row can be detected, clicked on the spectrum or
+typed, switched off without deleting it, and given a name.
 
-**Peak shapes:**
+| Shape | When to use |
+|---|---|
+| **Lorentzian** | Natural line width |
+| **Gaussian** | Lines broadened by the instrument |
+| **Pseudo-Voigt** | A mixture (eta 0 is Gaussian, 1 is Lorentzian) |
 
-| Shape | Parameters | When to use |
-|---|---|---|
-| **Lorentzian** | amplitude, position, HWHM | Natural linewidth of Raman peaks |
-| **Gaussian** | amplitude, position, sigma | Instrument-broadened peaks |
-| **Pseudo-Voigt** | amplitude, position, FWHM, eta | Mixed broadening (eta=0 Gaussian, eta=1 Lorentzian) |
-
-**Peak detection modes:**
-- **Automatic** — adaptive algorithm detects peaks based on prominence and SNR. Adjust sensitivity and minimum width.
-- **Manual** — specify the number of peaks. Click on the spectrum to place initial guesses, or let the algorithm distribute them.
-- **Literature** — use peaks from the AI assistant's literature search as initial positions.
-
-**Fitting engines:**
-- **lmfit** (recommended) — constrained optimization with parameter bounds, better convergence for overlapping peaks
-- **curve_fit** — scipy's standard least-squares, faster but less robust
-
-**Rigid constraints**: Enable per-peak constraints on amplitude range, position range, and width range. Useful for forcing a peak to stay near a known literature value.
-
-The fit result shows R-squared, reduced chi-squared, and per-peak parameters (position, amplitude, FWHM). Individual peak components are plotted as dashed lines.
+- **Limits**: with *Rigid limits* every peak stays inside its own ranges of position, FWHM and height. One command
+  writes them for all the peaks at once. A value that stops at a limit is marked: it is not a measured value.
+- Too many peaks in a narrow crop can push the constant baseline far below the spectrum. A notice tells it, because the
+  height of a wide peak then says little.
+- **Engines**: *Enhanced* starts from many points and keeps the best fit; *Standard* starts from one.
+- The files of the results hold the standard errors of the positions, heights and FWHM, the values that stopped at a
+  limit and the notices of the fit. The Excel file also has a sheet with the conditions of the fit.
 
 ### 5. Map Analysis
 
-Navigate to **Map Analysis** in the sidebar (available only for map-mode data).
+Fits every spectrum with the same peaks and limits, then shows any fitted quantity as a heatmap, a 3D surface or a
+profile along a row or a column. A click on a pixel opens its spectrum, to look at it or to refit it alone. *Custom
+parameters* are formulas such as `peak1_amp / peak2_amp` or `peak2_pos - peak1_pos`. A map can be started without fitting
+a single spectrum before: the fit it begins with is then on the Fit page.
 
-This applies your current fitting configuration (peak shape, number of peaks, constraints) to every spatial point in the map. The analysis runs in a background thread with a progress bar.
+The views and the export show the same quantity, with the range of colours that was typed for it, also when its peak has
+another number in the next map. A height of 0 means that a pixel does not have that peak: its position and FWHM say
+nothing there, and are not counted among the values that stopped at a limit.
 
-**After completion, you can visualise:**
+Two helps against misleading colours: pixels where a peak does not rise above the noise can be hidden, and values far
+from all the others can be left out of the colour scale.
 
-- **Heatmaps** — spatial distribution of any parameter:
-  - Peak positions (`peak1_pos`, `peak2_pos`, ...)
-  - Peak amplitudes (`peak1_amp`, `peak2_amp`, ...)
-  - Peak widths (`peak1_fwhm`, `peak2_fwhm`, ...)
-  - Fit quality (`r_squared`, `redchi`)
-  - Custom ratios (e.g. `peak1_amp / peak2_amp`)
+### 6. Multivariate Analysis
 
-- **3D surface plots** — same parameters with adjustable camera, contour lines, opacity
+Compares all the spectra at once, by the full spectra, by bands or by the fitted peaks: components (PCA, NMF, VCA,
+MCR-ALS, UMAP, t-SNE), clusters, correlation and classes. *XLSX* saves a result as an Excel workbook: the scores,
+cluster or class of every spectrum, the curves, and how it was made.
 
-- **Profile cuts** — extract line profiles along X, Y, or arbitrary paths
+The last result of every method is saved with the analysis. A change of the spectra (background, excluded regions, crop,
+file) removes them all, a new map only the ones that were made from the map; the page says which ones are gone.
 
-- **Single-point refit** — click any map point to view its spectrum and re-fit with different parameters without re-running the full map
+### 7. Assistant
 
-**Custom parameters**: Define mathematical expressions combining any fitted parameter. For example, `peak1_amp / peak2_amp` creates an I<sub>D</sub>/I<sub>G</sub> ratio map.
+Click a question or write one, in English, Italian, German, French or Spanish. The assistant understands which of its
+functions is meant, runs it, and shows the result: whether the fit can be trusted, what the peaks are, what they say
+about the sample, maps, clusters, papers, a summary. The answers are in English. "How do I add a peak?" gets the page
+where this is done, with a button that opens it.
 
-### 6. AI Research Assistant
+It is not a chat model. A small neural network (77 MB, part of the program) only chooses the function, or the page; the
+numbers come from the analysis, and the sentences from the program. When a question can mean different things it asks.
+Reference values carry the number of the paper they come from; hovering it shows the paper. See
+[`training/chooser/README.md`](training/chooser/README.md) for how the network was made.
 
-Navigate to **AI Assistant** in the sidebar.
+The program has published values for 18 materials ([`backend/ai/bands.py`](backend/ai/bands.py)). For any other one, and
+to find papers, it can search the internet. That is switched off until you tick the box on this page, and only the name of
+the material with the positions of its peaks, or the words you type, leave the computer:
 
-This is a local AI chat interface powered by Ollama. No API keys, no cloud services — everything runs on your machine.
+1. The abstracts of papers are searched at once (OpenAlex; Europe PMC when OpenAlex does not answer).
+2. One more click reads whole articles that are open to everybody (PubMed Central), in about half a minute.
 
-**Setup:**
-1. Install Ollama (see [Installation](#installation))
-2. The model downloads automatically on first use (~3 GB)
-3. Click "Load Model" to activate the AI
+The table then shows what papers call each peak, how many of them agree, and the sentence of each. A name in at least two
+papers by different authors is printed in bold. That is still no proof that the peak belongs to your sample: see
+[`training/peaks/README.md`](training/peaks/README.md) for how often it is right. A firewall has to let through
+`api.openalex.org`, `www.ebi.ac.uk` and `pmc-oa-opendata.s3.amazonaws.com`. OpenAlex answers about 100 searches a day for
+one internet address, which a whole institute may share; after that Europe PMC takes its place.
 
-**What it can do:**
+### 8. Workspaces, Presets & Export
 
-| Capability | How it works |
-|---|---|
-| **Literature search** | Searches Google Scholar, downloads papers via Sci-Hub, extracts text |
-| **Peak assignment** | Compares your fitted peaks with published literature values |
-| **Visual analysis** | Generates and shows your fitted spectrum and heatmaps in the chat |
-| **Interactive maps** | Proposes available parameters in a popup — you select which to plot |
-| **PDF viewer** | Click any cited paper to read the full PDF in a built-in viewer |
-| **Data interpretation** | Discusses your analysis results with scientific context |
+**Workspaces.** The program starts with all saved analyses, and every change is saved by itself. The tabs on top are the
+ones opened since the start, as many as you like. Closing a tab only takes it off the row: the analysis stays among the
+workspaces, where it can also be renamed, copied and deleted.
 
-**Quick actions** (suggested prompts on the welcome screen):
-- *Literature research* — searches papers for your material and provides peak assignments
-- *Identify & assign my peaks* — compares your fitted peaks with literature
-- *Full analysis summary & maps* — complete report with spectrum and heatmaps
-- *Interpret spatial distribution* — analyses your map with multiple heatmaps
+**Presets** (on the Fit and Settings pages) hold the peaks with their limits, the background, the excluded regions and
+the crop. They can be written to a file and opened on another computer. Files written by version 2.1 hold no peaks: they
+change the background and the crop, and leave the table as it is.
 
-**Memory management**: The model loads into GPU/CPU memory only when you click "Load Model" and stays loaded until you click "Unload". This way it doesn't consume resources while you're doing spectral processing.
-
-### 7. Settings & Export
-
-Navigate to **Settings** in the sidebar.
-
-**Export your analysis configuration** as a JSON file that captures:
-- Background subtraction method and parameters
-- Excluded regions
-- Crop range
-- Peak positions, constraints, and fitting method
-- Number of peaks and peak shape
-
-**Import** a previously saved configuration to reproduce an analysis or share it with colleagues.
-
-**Built-in presets** for common materials provide a quick starting point.
-
-**Figure and data export** is available from each visualisation page:
-- Figures: PNG (publication resolution), SVG (vector), HTML (interactive)
-- Data: CSV, Excel, JSON
+**Export**: figures as PNG, SVG and HTML; data as CSV and Excel.
 
 ---
 
 ## Architecture
 
-Nitida is a modern web application with a decoupled frontend and backend:
-
 ```
-Frontend (React 18 + TypeScript + Vite)
-  ├── Radix UI components + Tailwind CSS
-  ├── Plotly.js for interactive charts
-  ├── TanStack React Query for data fetching
-  ├── Zustand for client state
-  └── Communicates via REST API + SSE streaming
-
-Backend (FastAPI + Python)
-  ├── NumPy / SciPy / lmfit for scientific computing
-  ├── Plotly + Kaleido for server-side figure generation
-  ├── Ollama for local AI inference
-  ├── scholarly + Sci-Hub for literature retrieval
-  └── Session-based state management (in-memory)
+frontend/            React 18 + TypeScript + Vite; Plotly.js for the charts
+  src-tauri/         the desktop app (Tauri 2, Rust): starts and stops the backend, updates
+backend/             FastAPI + Python
+  core/              fitting (batched Levenberg-Marquardt in NumPy), background, multivariate methods
+  services/          sessions, saved workspaces, maps, reports
+  ai/                the assistant: chooser.py picks a function or a task, reports.py writes the answers, howto.py
+                     tells where things are done, references.py and bands.py hold the papers and their values
+training/chooser/    the questions the small network was trained on, and the script that trains it
+training/peaks/      how often the search in papers gives a peak its right name, and the script that measures it
+scripts/licences.py  writes the licences of the components that Settings shows
 ```
 
-The application runs entirely on your local machine. No data is sent to external servers (except Google Scholar queries and Sci-Hub downloads when using the AI assistant's literature search).
+Everything runs on this computer. The program talks to the internet for the licence, for updates, and when papers are
+searched.
 
 ---
 
 ## Configuration
 
-### Ollama Settings
-
-The launcher configures Ollama with these optimised settings:
-
-| Variable | Value | Purpose |
-|---|---|---|
-| `OLLAMA_NUM_PARALLEL` | 1 | Single request at a time (saves memory) |
-| `OLLAMA_MAX_LOADED_MODELS` | 1 | Only one model in memory |
-| `OLLAMA_KEEP_ALIVE` | -1 | Model stays loaded until explicitly unloaded |
-| `OLLAMA_FLASH_ATTENTION` | 1 | Faster inference |
+| Variable | Purpose |
+|---|---|
+| `NITIDA_DATA_DIR` | Where the analyses are saved. Without it, the desktop app uses the folder `one.nitida` in the application data of the user, and `./run.sh` saves nothing |
+| `NITIDA_PORT` | Port of the backend (8000) |
 
 ### File Format Details
 
@@ -355,14 +306,11 @@ x_coord,y_coord,Raman_shift,Intensity
 
 | Problem | Solution |
 |---|---|
-| `Python 3.10+ not found` | Install Python 3.10 or newer. The launcher searches `python3.13` down to `python3.10`. |
-| `lmfit not available` | Run `pip install lmfit` in the virtual environment (`.venv/bin/pip install lmfit`). The app falls back to `curve_fit` but lmfit is strongly recommended. |
-| AI features unavailable | Install Ollama from [ollama.com](https://ollama.com) and run `ollama pull gemma4:e4b`. |
-| Ollama server won't start | Check if another instance is running: `lsof -i:11434`. Kill it or let the launcher detect it. |
-| Large files load slowly | Use the file path input instead of upload. Enable downsampling in advanced options. |
-| Peak fitting fails to converge | Try lmfit instead of curve_fit. Subtract background first. Reduce the number of peaks. Enable rigid constraints. |
-| Heatmap shows noise/outliers | Use the AI assistant — it sets colorbar limits using P5/P95 percentiles to exclude outliers. Or manually adjust min/max in the heatmap controls. |
-| Blank page after start | Wait for both backend (port 8000) and frontend (port 5173) to be ready. Check the terminal for error messages. |
+| `Python 3.12+ not found` | Install Python 3.12 or newer. |
+| A large file loads slowly | Open it by its path, and keep only one point in every few while it is read (advanced options). |
+| A fit does not follow the spectrum | Subtract the background first, look at the start curves, or ask the Assistant: it names the signal that no peak describes and the values that stopped at a limit. |
+| A few pixels spoil the colours of a heatmap | Use *Leave out outliers*, or tick the box that hides pixels where the peak is not above the noise. |
+| Blank page after `./run.sh` | Wait for both servers (ports 8000 and 5173); their messages are in the terminal. |
 
 ---
 
@@ -379,9 +327,9 @@ as GitHub Releases.
 cd frontend && npm install && npm run tauri:dev      # dev shell + sidecar
 npm run tauri:build                                  # → .dmg / .msi / .AppImage
 
-# Release: push a tag (draft test build first, then the real one)
-git tag v2.0.1-test && git push origin v2.0.1-test   # draft — inspect, then delete
-git tag v2.0.1      && git push origin v2.0.1         # published release
+# Release: push a tag (draft test build first, then the real one; the version: BUILD.md → Versioning)
+git tag v2.2.0-test && git push origin v2.2.0-test   # draft — inspect, then delete
+git tag v2.2.0      && git push origin v2.2.0         # published release
 ```
 
 License gate: [`frontend/src/api/license.ts`](frontend/src/api/license.ts)

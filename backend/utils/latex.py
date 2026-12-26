@@ -22,14 +22,23 @@ _GREEK_LETTERS = {
 }
 
 
+# "MoS2_film", "D_band", "scan_10", "map2_5": a name with underscores, not a formula.
+_FILE_NAME = re.compile(r"[^\W_]{2,}_[^\W\d_]|_[^\W\d_]{2,}|_\d\d|\d_\d")
+
+
+def _subscripts(word: re.Match) -> str:
+    text = word.group()
+    return text if _FILE_NAME.search(text) else re.sub(r"_([^\W_])", r"<sub>\1</sub>", text)
+
+
 def format_latex_for_plotly(text: Any) -> Any:
     """Convert LaTeX / LaTeX-like input to a Plotly-friendly HTML string.
 
     Rules:
       - ``_{abc}`` → ``<sub>abc</sub>``
-      - ``_x`` (single char) → ``<sub>x</sub>``
+      - ``_x`` (single char) → ``<sub>x</sub>``, but not in a file name (``MoS2_film``)
       - ``^{abc}`` → ``<sup>abc</sup>``
-      - ``^x`` (single char) → ``<sup>x</sup>``
+      - ``^x`` (single char) or a whole number (``cm^-1``) → ``<sup>x</sup>``
       - ``\\alpha``, ``\\Omega`` etc. → Unicode
       - Strings wrapped in ``$...$`` have the delimiters stripped first.
 
@@ -43,13 +52,13 @@ def format_latex_for_plotly(text: Any) -> Any:
     if stripped.startswith("$") and stripped.endswith("$") and len(stripped) > 1:
         text = stripped[1:-1]
 
+    # Superscripts first: a subscript may follow one (E^1_2g)
+    text = re.sub(r"\^\{([^}]+)\}", r"<sup>\1</sup>", text)
+    text = re.sub(r"\^([-+−]?\d+|[A-Za-z+−-])", r"<sup>\1</sup>", text)
+
     # Subscripts
     text = re.sub(r"_\{([^}]+)\}", r"<sub>\1</sub>", text)
-    text = re.sub(r"_([A-Za-z0-9])", r"<sub>\1</sub>", text)
-
-    # Superscripts
-    text = re.sub(r"\^\{([^}]+)\}", r"<sup>\1</sup>", text)
-    text = re.sub(r"\^([A-Za-z0-9\-+])", r"<sup>\1</sup>", text)
+    text = re.sub(r"\w+", _subscripts, text)
 
     # Greek letters
     for latex, unicode_char in _GREEK_LETTERS.items():

@@ -1,26 +1,55 @@
 """
-In-memory session management for Nitida.
+Session management for Nitida: the state of every analysis that is open.
 Replaces Streamlit's st.session_state with a server-side session store.
 """
 
 import builtins
+import os
 import uuid
 import time
 import threading
-from typing import Any, Dict, Optional
+from contextlib import contextmanager, suppress
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from core.preprocess import Preprocessing
+from core.spectra import SpectraIndex
+from services.map_service import cancel_map
+from services.workspaces import WorkspaceError, WorkspaceStore, data_folder, now_utc
+
 
 class SessionData:
-    """Holds all state for a single user session."""
+    """Holds all state for a single user session.
 
-    def __init__(self):
+    With a ``store`` it is also saved on disk (see ``services/workspaces.py``, which lists
+    what is saved: a new attribute that belongs to the analysis must be added there).
+    """
+
+    def __init__(self, session_id: Optional[str] = None, store: Optional[WorkspaceStore] = None):
         self.created_at = time.time()
         self.last_accessed = time.time()
+        # Held while results that belong together are replaced (see map_service).
+        self.lock = threading.RLock()
+
+        # Workspace
+        self.id = session_id
+        self.store = store
+        self.name: Optional[str] = None           # given by the user
+        self.created = self.modified = now_utc()
+        self.ui: Dict[str, Any] = {}              # what the interface keeps with the analysis
+        self.preview: Optional[tuple] = None      # a small picture, see services/preview.py
+        self.deleted: bool = False
+        self.saved: Optional[Any] = None          # what is on disk, a workspaces.Saved
+        self.save_error: Optional[str] = None
+        self.changes = self.saved_changes = 0     # requests to save, and how many of them are done
+        self._users = 0                           # requests and jobs that are working on it
+        self._users_lock = threading.Lock()
 
         # Data
         self.data: Optional[pd.DataFrame] = None
+        self._spectra: Optional[SpectraIndex] = None
+        self.data_name: Optional[str] = None      # file name, for titles and reports
         self.data_format: str = "Standard"
         self.data_mode: str = "map"  # "map" | "single" | "collection"
         self.custom_sample_coords: Optional[tuple] = None
@@ -33,7 +62,7 @@ class SessionData:
         self.background_params: Dict[str, Any] = {
             'method': 'polynomial',
             'degree': 3,
-            'lambda_val': 1000,
+            'lambda_val': 1e5,
             'ratio': 0.001,
             'iterations': 10,
             'window_size': 50,
@@ -48,48 +77,37 @@ class SessionData:
         # Fitting
         self.fit_method: str = 'lmfit'
         self.peak_shape: str = 'lorentzian'  # 'lorentzian' | 'gaussian' | 'voigt'
+        # The last single-spectrum fit: its popt, how it was obtained (fit_info)
+        # and the very spectrum it ran on (a core.preprocess.Processed).
         self.fit_params: Optional[np.ndarray] = None
         self.fit_info: Optional[dict] = None
+        self.fit_spectrum: Optional[Any] = None
         self.num_peaks: int = 0
-        self.peak_sensitivity: float = 0.05
-        self.min_peak_width: int = 3
-        self.use_rigid_constraints: bool = False
-        self.peak_constraints: Dict = {}
-        self.detected_peaks: list = []
-        self.selected_peaks: list = []
 
         # Spectrum processing
-        self.subtracted_spectrum: Optional[dict] = None
-        self.original_spectrum: Optional[dict] = None
         self.crop_min: Optional[float] = None
         self.crop_max: Optional[float] = None
 
         # Map analysis
         self.map_results: Optional[Dict] = None
-        self.map_job_id: Optional[str] = None
-        self.map_progress: float = 0.0
-        self.map_running: bool = False
+        self.map_info: Optional[Dict[str, Any]] = None   # how map_results was obtained
+        self.map_failed: Dict[int, str] = {}             # pixel number → why it has no result
+        self.map_job: Optional[Any] = None               # services.map_service.MapJob
 
-        # AI / Literature (Ollama-based agentic chat)
-        self.literature_analysis: Optional[str] = None
-        self.literature_peaks: list = []
-        self.publications: list = []
-        self.chat_history: list = []           # [{role, content, images?}]
-        self.chat_sources: list = []           # [{title, authors, doi, url, abstract?}]
-        self.model_loaded: bool = False
-        self.ai_job_id: Optional[str] = None
-        self.ai_progress: float = 0.0
-        self.ai_message: str = ""
-        self.ai_running: bool = False
+        # What the user asked the assistant, with the answers (see ai/assistant.py)
+        self.chat_history: List[dict] = []
+        self.removed_answers: List[tuple] = []           # those that were removed last, with their places, for "Undo"
+        self.papers_read: List[dict] = []                # about the materials of the answers (see ai/peak_lookup.py)
 
         # Settings
-        self.pending_settings: Optional[dict] = None
+        self.settings_for_next_file: Optional[dict] = None  # applied before a file was loaded
 
         # Map results versioning — bumped on every refit / custom parameter
         self.map_results_version: int = 0
 
-        # Refit tracking: "x,y" → { peak1_amp, peak1_pos, ..., r_squared, refit_count }
-        self.refitted_points: Dict[str, dict] = {}
+        # Pixels refitted by hand: pixel number → {values: what the map had there, failure: why it
+        # had none, count: how many refits, and of the last one at_limit, warnings, without_limits}.
+        self.refitted_points: Dict[int, dict] = {}
 
         # Custom parameter expressions → { "ratio_p1_p2": "peak1_amp / peak2_amp", ... }
         # Stored so we can RECOMPUTE them after a refit/revert changes the
@@ -98,273 +116,327 @@ class SessionData:
         # derived value was computed once and never refreshed.
         self.custom_parameter_expressions: Dict[str, str] = {}
 
-        # --- Multivariate analysis (new tab) ---
-        # Version counter the frontend watches via /api/status to detect
-        # upstream-mutation-driven invalidations.
-        self.mva_version: int = 0
-        # preprocess_signature -> MvaSpectraView (preprocessed spectra on
-        # a common grid). LRU-capped.
-        self.mva_cache: Dict[str, Any] = {}
-        # feature_matrix_sig -> FeatureMatrix
-        self.mva_feature_matrices: Dict[str, Any] = {}
-        # Registry of model artifacts (scores/loadings/labels/metrics).
-        # Allocated lazily in get_mva_registry() to avoid an import cycle.
-        self._mva_model_registry: Optional[Any] = None
-        # Optional user override for the interpolation grid used by MVA.
-        self.mva_common_shifts_hint: Optional[Dict] = None
-        # Per-job metadata for async MVA jobs (job_id -> {status, progress,
-        # result, error, feature_matrix_sig}).
-        self.mva_jobs: Dict[str, Dict[str, Any]] = {}
-        self.mva_cache_max_entries: int = 3
+        # Multivariate analysis (see services/mva_service.py). The results are saved, the
+        # features can be built again.
+        self.mva_version: int = 0                        # goes up when results are dropped: the interface looks at it
+        self.mva_changes: Tuple[int, int] = (0, 0)       # how often the spectra changed, and how often the map
+        self.mva_feature_matrices: Dict[str, Any] = {}   # number → FeatureMatrix
+        self._mva_model_registry: Optional[Any] = None   # the results, see get_mva_registry()
+        self.mva_jobs: Dict[str, Dict[str, Any]] = {}    # number → {status, message, error, …}
 
     def touch(self):
         """Update last accessed time."""
         self.last_accessed = time.time()
 
     # ------------------------------------------------------------------
+    # Workspace
+    # ------------------------------------------------------------------
+
+    @property
+    def title(self) -> str:
+        """The name the user gave, else the one of the file."""
+        return self.name or os.path.splitext(self.data_name or "")[0] or "Untitled"
+
+    @property
+    def is_blank(self) -> bool:
+        """Nothing was ever put in it (the start of the interface makes such sessions)."""
+        return self.data is None and not (self.name or self.ui or self.chat_history or self.settings_for_next_file)
+
+    @property
+    def numbers(self) -> int:
+        """How many numbers its tables keep in memory."""
+        tables = [self.data, *(self.map_results or {}).values(),
+                  *(matrix.X for matrix in list(self.mva_feature_matrices.values()))]
+        return sum(int(np.size(table)) for table in tables if table is not None)
+
+    @contextmanager
+    def in_use(self):
+        """A request or a map analysis is working on it: it must stay in memory."""
+        with self._users_lock:
+            self._users += 1
+        try:
+            yield
+        finally:
+            with self._users_lock:
+                self._users -= 1
+
+    @property
+    def can_leave_memory(self) -> bool:
+        """Nothing is lost: it is saved as it is, and nobody is working on it."""
+        jobs = [job["status"] for job in list(self.mva_jobs.values())]
+        return (
+            self.saved is not None and self.saved_changes == self.changes
+            and not self._users and "running" not in jobs and "pending" not in jobs
+            and time.time() - self.last_accessed > 60
+        )
+
+    def request_save(self) -> None:
+        """Save it in the background, if this server saves sessions at all."""
+        if self.store is not None:
+            self.store.request_save(self)
+
+    def save_work(self) -> None:
+        """Before the dataset is replaced: what is on disk becomes a workspace of its own (see
+        ``WorkspaceStore._set_aside``), and the last changes must be part of it."""
+        if self.store is not None and self.data is not None:
+            self.store.save(self)
+
+    # ------------------------------------------------------------------
+    # Spectra
+    # ------------------------------------------------------------------
+
+    @property
+    def spectra(self) -> Optional[SpectraIndex]:
+        """Direct access to the spectra of the loaded dataset, built once per dataset."""
+        if self.data is None:
+            self._spectra = None
+        elif self._spectra is None or self._spectra.source is not self.data:
+            self._spectra = SpectraIndex(self.data)
+        return self._spectra
+
+    def spectrum_name(self, number: float) -> str:
+        """How the file calls a spectrum of a collection; empty if it gives no names."""
+        names = self.data_metadata.get("spectrum_names") or []
+        return names[int(number)] if 0 <= number < len(names) else ""
+
+    def working_pixel(self) -> Optional[int]:
+        """The spectrum every page works on: the one the user picked, else the centre."""
+        index = self.spectra
+        if index is None:
+            return None
+        if self.custom_sample_coords:
+            return index.nearest(*self.custom_sample_coords)
+        return index.centre()
+
+    def working_coords(self) -> Optional[Tuple[float, float]]:
+        pixel = self.working_pixel()
+        return None if pixel is None else self.spectra.coords(pixel)
+
+    @property
+    def map_running(self) -> bool:
+        return self.map_job is not None and self.map_job.status == "running"
+
+    @property
+    def fitted_shape(self) -> str:
+        """Peak shape ``fit_params`` was fitted with. ``peak_shape`` is a setting: it
+        can change without a new fit."""
+        spec = (self.fit_info or {}).get("spec") or {}
+        return spec.get("peak_shape") or self.peak_shape
+
+    @property
+    def map_shape(self) -> str:
+        """Peak shape of the map results."""
+        spec = (self.map_info or {}).get("spec") or {}
+        return spec.get("peak_shape") or self.peak_shape
+
+    @property
+    def map_num_peaks(self) -> int:
+        spec = (self.map_info or {}).get("spec") or {}
+        return int(spec.get("num_peaks") or self.num_peaks or 0)
+
+    # ------------------------------------------------------------------
     # Multivariate helpers
     # ------------------------------------------------------------------
 
     def get_mva_registry(self):
-        """Lazy accessor for the per-session MVA model registry."""
+        """The results of the Multivariate page."""
         if self._mva_model_registry is None:
             from core.multivariate.registry import ModelRegistry
-            self._mva_model_registry = ModelRegistry(max_entries=32)
+            self._mva_model_registry = ModelRegistry()
         return self._mva_model_registry
 
-    def invalidate_mva(self, reason: str = "") -> None:
-        """Purge MVA caches whose upstream state is no longer current.
+    def invalidate_mva(self, of_map: bool = False) -> None:
+        """The spectra changed, or only the map (``of_map``): drops what the Multivariate page made of them. The
+        interface sees the new ``mva_version`` and asks what is left."""
+        with self.lock:
+            spectra, maps = self.mva_changes
+            self.mva_changes = (spectra + (not of_map), maps + 1)
+            self.mva_feature_matrices = {number: matrix for number, matrix in self.mva_feature_matrices.items()
+                                         if of_map and not matrix.of_map}
+            self.get_mva_registry().drop(lambda model: model["of_map"] or not of_map)
+            self.mva_version += 1
 
-        Called from the existing mutation routes (data load, background,
-        crop, cosmic, map refit). Bumps `mva_version` so the frontend can
-        notice and clear its own in-memory references.
-        """
-        # Compute the current preprocess signature so we know which
-        # MvaSpectraView entries are still live.
-        live_pre_sigs = set()
-        try:
-            from core.multivariate.feature_builder import _hash  # type: ignore
-            payload = {
-                "data_fingerprint": self._data_fingerprint(),
-                "bg_subtracted": self.background_subtracted,
-                "bg_params": self.background_params,
-                "excluded_regions": list(self.excluded_regions),
-                "cosmic_ray_removal": self.cosmic_ray_removal,
-                "crop_min": self.crop_min,
-                "crop_max": self.crop_max,
-                "common_shifts_hint": self.mva_common_shifts_hint,
-            }
-            live_pre_sigs.add(_hash(payload))
-        except Exception:
-            # If anything fails (e.g. no data yet), nuke everything.
-            live_pre_sigs = set()
-
-        # Drop stale spectra-views
-        self.mva_cache = {
-            sig: view for sig, view in self.mva_cache.items() if sig in live_pre_sigs
-        }
-        # Drop feature matrices whose preprocess signature is gone
-        live_fm_sigs = set()
-        kept_fms = {}
-        for fm_sig, fm in self.mva_feature_matrices.items():
-            # Every FeatureMatrix signature is derived from a preprocess_sig;
-            # if its parent spectra-view isn't alive, drop it.
-            parent = getattr(fm, "_preprocess_signature", None)
-            if parent is None or parent in live_pre_sigs:
-                kept_fms[fm_sig] = fm
-                live_fm_sigs.add(fm_sig)
-        self.mva_feature_matrices = kept_fms
-
-        # Drop models whose FM is gone
-        if self._mva_model_registry is not None:
-            self._mva_model_registry.invalidate_by_feature_matrix(live_fm_sigs)
-
-        self.mva_version += 1
-
-    def _data_fingerprint(self) -> str:
-        """Cheap content-hash of the loaded DataFrame."""
-        import hashlib
-        if self.data is None:
-            return "no-data"
-        try:
-            # Use shape + dtype + a sample of values to avoid hashing big arrays.
-            arr = self.data.values
-            h = hashlib.sha1()
-            h.update(str(arr.shape).encode())
-            h.update(str(arr.dtype).encode())
-            if arr.size:
-                h.update(arr.ravel()[:: max(1, arr.size // 4096)].tobytes())
-            return h.hexdigest()
-        except Exception:
-            return f"df-{id(self.data)}"
+    def mva_results(self) -> List[str]:
+        """The numbers of the results it has, and of those that are being made."""
+        with self.lock:
+            return [*(model["model_id"] for model in self.get_mva_registry().all()),
+                    *(number for number, job in self.mva_jobs.items() if job["status"] == "running")]
 
     def reset_processing(self) -> None:
         """Clear all derived results — called when a new dataset is loaded.
 
-        Keeps: data, data_format, API keys, pending_settings.
-        Clears: fit results, map results, cached spectra, literature results.
+        Keeps: data, data_format.
+        Clears: fit results, map results, cached spectra, the answers of the assistant.
         """
-        self.fit_params = None
-        self.fit_info = None
-        self.num_peaks = 0
-        self.detected_peaks = []
-        self.selected_peaks = []
-        self.peak_constraints = {}
-        self.subtracted_spectrum = None
-        self.original_spectrum = None
-        self.background_subtracted = False
-        self.excluded_regions = []
-        self.crop_min = None
-        self.crop_max = None
-        self.map_results = None
-        self.map_job_id = None
-        self.map_progress = 0.0
-        self.refitted_points = {}
-        self.custom_parameter_expressions = {}
-        self.map_running = False
-        self.map_results_version = 0
-        self.literature_analysis = None
-        self.literature_peaks = []
-        self.publications = []
-        self.chat_history = []
-        self.chat_sources = []
-        self.model_loaded = False
-        self.ai_job_id = None
-        self.ai_progress = 0.0
-        self.ai_message = ""
-        self.ai_running = False
-        # MVA reset
-        self.mva_version = 0
-        self.mva_cache = {}
-        self.mva_feature_matrices = {}
-        if self._mva_model_registry is not None:
-            self._mva_model_registry.clear()
-        self.mva_common_shifts_hint = None
-        self.mva_jobs = {}
+        with self.lock:
+            self.fit_params = None
+            self.fit_info = None
+            self.fit_spectrum = None
+            self.num_peaks = 0
+            self.background_subtracted = False
+            self.excluded_regions = []
+            self.cosmic_ray_removal = True      # the page shows it switched on again as well
+            self.crop_min = None
+            self.crop_max = None
+            self.map_results = None
+            self.map_info = None
+            self.map_failed = {}
+            self.map_job = None         # a running analysis sees this and gives up
+            self.refitted_points = {}
+            self.custom_parameter_expressions = {}
+            self.map_results_version += 1     # never back to a number already used as a cache key
+            self.chat_history, self.removed_answers = [], []
+            self.invalidate_mva()
+            self.mva_jobs = {}
 
-    def apply_dict(self, updated: dict) -> None:
-        """Merge a settings-style dict into the session state.
+    @contextmanager
+    def preparing(self):
+        """Change how the spectra are prepared. The multivariate results go, unless it comes to the same."""
+        with self.lock:
+            before = Preprocessing.from_session(self)
+            yield
+            if Preprocessing.from_session(self) != before:
+                self.invalidate_mva()
 
-        Keys recognized (all optional):
-          background_subtracted, background_params, excluded_regions,
-          is_cropped, crop_params, crop_min, crop_max,
-          fit_method, num_peaks, literature_peaks, peak_source,
-          manual_peak_mode, peak_data_preset, use_rigid_preset,
-          constraints_preset, num_peaks_preset.
-        """
-        if 'background_subtracted' in updated:
-            self.background_subtracted = bool(updated['background_subtracted'])
-        if 'background_params' in updated and updated['background_params']:
-            self.background_params = dict(updated['background_params'])
-        if 'excluded_regions' in updated:
-            self.excluded_regions = list(updated['excluded_regions'])
-        if 'crop_min' in updated:
-            self.crop_min = updated['crop_min']
-        if 'crop_max' in updated:
-            self.crop_max = updated['crop_max']
-        # Legacy "crop_params" tuple/list support
-        if 'crop_params' in updated and updated['crop_params']:
-            crop = updated['crop_params']
-            if isinstance(crop, (list, tuple)) and len(crop) == 2:
-                self.crop_min, self.crop_max = float(crop[0]), float(crop[1])
-            elif isinstance(crop, dict):
-                self.crop_min = crop.get('min', self.crop_min)
-                self.crop_max = crop.get('max', self.crop_max)
-        if 'fit_method' in updated:
-            self.fit_method = str(updated['fit_method'])
-        if 'peak_shape' in updated:
-            self.peak_shape = str(updated['peak_shape'])
-        if 'cosmic_ray_removal' in updated:
-            self.cosmic_ray_removal = bool(updated['cosmic_ray_removal'])
-        if 'num_peaks' in updated:
-            self.num_peaks = int(updated['num_peaks'] or 0)
-        if 'literature_peaks' in updated:
-            self.literature_peaks = list(updated['literature_peaks'])
-        if 'use_rigid_preset' in updated:
-            self.use_rigid_constraints = bool(updated['use_rigid_preset'])
-        if 'constraints_preset' in updated:
-            self.peak_constraints = dict(updated['constraints_preset'])
-
-    def to_dict(self) -> dict:
-        """Return a serializable summary of the session state."""
-        return {
-            'has_data': self.data is not None,
-            'data_format': self.data_format,
-            'data_mode': self.data_mode,
-            'background_subtracted': self.background_subtracted,
-            'background_method': self.background_params.get('method', 'polynomial'),
-            'fit_method': self.fit_method,
-            'num_peaks': self.num_peaks,
-            'has_fit': self.fit_params is not None,
-            'has_map_results': self.map_results is not None,
-            'map_running': self.map_running,
-            'map_progress': self.map_progress,
-            'has_literature': self.literature_analysis is not None,
-            'model_loaded': self.model_loaded,
-            'excluded_regions': self.excluded_regions,
-            'custom_sample_coords': self.custom_sample_coords,
-            'mva_version': self.mva_version,
-        }
+    def apply_settings(self, state: Dict[str, Any]) -> None:
+        """Take the processing of a settings file (``LoadedSettings.session``); what it
+        does not mention stays as it is."""
+        with self.preparing():
+            for name, value in state.items():
+                if name == "crop":
+                    self.crop_min, self.crop_max = value or (None, None)
+                else:
+                    setattr(self, name, value)
 
 
 class SessionManager:
-    """Thread-safe session store with automatic cleanup."""
+    """Thread-safe session store.
 
-    def __init__(self, timeout_seconds: int = 7200):
+    On a shared development server a session is dropped after ``timeout_seconds``
+    without requests. In the desktop app (``timeout_seconds=None``) the only user may
+    close the laptop and come back the next day: nothing is dropped for its age.
+
+    With a ``store`` every session with a dataset is a workspace on disk. When those in
+    memory hold more than ``max_numbers`` numbers, the least used ones leave it; they come
+    back with the next request that asks for them. The one used last always stays.
+    """
+
+    def __init__(self, timeout_seconds: Optional[float] = 7200,
+                 store: Optional[WorkspaceStore] = None, max_numbers: int = 16_000_000):
         self._sessions: Dict[str, SessionData] = {}
         self._lock = threading.Lock()
         self._timeout = timeout_seconds
+        self.store = store
+        self._max_numbers = max_numbers
+        # Held while a session is read from the disk or deleted: parallel requests read it
+        # once, and nobody reads what is being deleted. Taken before ``_lock``.
+        self._loading = threading.Lock()
+        threading.Thread(target=self._cleanup_loop, daemon=True).start()
 
-        # Start cleanup thread
-        self._cleanup_thread = threading.Thread(target=self._cleanup_loop, daemon=True)
-        self._cleanup_thread.start()
-
-    def create_session(self) -> str:
+    def create_session(self, name: Optional[str] = None) -> str:
         """Create a new session and return its ID."""
-        session_id = str(uuid.uuid4())
+        session = SessionData(str(uuid.uuid4()), self.store)
+        session.name = name
         with self._lock:
-            self._sessions[session_id] = SessionData()
-        return session_id
+            self._sessions[session.id] = session
+        return session.id
 
     def get_session(self, session_id: str) -> Optional[SessionData]:
-        """Get a session by ID, or None if not found/expired."""
+        """Get a session by ID, or None if not found/expired. With a store it is read from the
+        disk when needed: WorkspaceError if it is there but cannot be read."""
+        session = self.in_memory(session_id)
+        if session is None and self.store is not None:
+            with self._loading:
+                session = self.in_memory(session_id) or self._load(session_id)
+        return session
+
+    def _load(self, session_id: str) -> Optional[SessionData]:
+        session = SessionData(session_id, self.store)
+        if not self.store.load(session):
+            return None
+        session.touch()                 # reading may have taken minutes
+        with self._lock:
+            self._sessions[session_id] = session
+        self.cleanup()                  # it may be one too many for the memory
+        return session
+
+    def in_memory(self, session_id: str) -> Optional[SessionData]:
+        """Get a session by ID if it is in memory. Never waits for the disk."""
         with self._lock:
             session = self._sessions.get(session_id)
             if session is None:
                 return None
-            if time.time() - session.last_accessed > self._timeout:
+            if self._timeout is not None and time.time() - session.last_accessed > self._timeout:
                 del self._sessions[session_id]
                 return None
             session.touch()
             return session
 
-    def get_or_create_session(self, session_id: Optional[str] = None) -> tuple:
+    def get_or_create_session(self, session_id: Optional[str] = None) -> Tuple[str, SessionData]:
         """Get existing session or create new one. Returns (session_id, session)."""
         if session_id:
-            session = self.get_session(session_id)
-            if session is not None:
-                return session_id, session
+            with suppress(WorkspaceError):          # the list of workspaces says why
+                session = self.get_session(session_id)
+                if session is not None:
+                    return session_id, session
 
         new_id = self.create_session()
         return new_id, self._sessions[new_id]
 
-    def delete_session(self, session_id: str):
-        """Delete a session."""
+    def with_dataset(self) -> List[SessionData]:
+        """The sessions in memory that have a dataset."""
         with self._lock:
-            self._sessions.pop(session_id, None)
+            return [session for session in self._sessions.values() if session.data is not None]
+
+    def delete_session(self, session_id: str) -> bool:
+        """Delete a session, on disk too. False if there is none."""
+        with self._loading:
+            with self._lock:
+                session = self._sessions.pop(session_id, None)
+            if session is not None:
+                session.deleted = True          # whatever still works on it is not saved any more
+                cancel_map(session)
+                session.invalidate_mva()        # a method without its features gives up at its next step
+            on_disk = self.store is not None and self.store.delete(session_id)
+        return session is not None or on_disk
+
+    def flush(self, timeout: float = 10.0) -> None:
+        """Before the program ends: save what is not saved yet, also what failed before. A map
+        analysis is stopped: its threads would keep the program running to the last pixel."""
+        for session in self.with_dataset():
+            cancel_map(session)
+            session.request_save()
+        if self.store is not None:
+            self.store.flush(timeout)
+
+    def cleanup(self) -> None:
+        """Drop what nobody is coming back to."""
+        with self._lock:
+            newest_first = sorted(self._sessions.items(), key=lambda item: -item[1].last_accessed)
+            if self.store is not None:
+                self._make_room(newest_first)
+            elif self._timeout is not None:
+                for session_id, session in newest_first:
+                    if time.time() - session.last_accessed > self._timeout:
+                        del self._sessions[session_id]
+
+    def _make_room(self, newest_first: List[Tuple[str, SessionData]]) -> None:
+        """With a store: only what is on disk may leave the memory, and empty sessions."""
+        total = sum(session.numbers for _id, session in newest_first)
+        # Kept however large it is: the user is looking at it, or comes back to it.
+        on_screen = next((session for _id, session in newest_first if session.data is not None), None)
+        for session_id, session in reversed(newest_first):
+            if session.is_blank:
+                if time.time() - session.last_accessed > 7200:
+                    del self._sessions[session_id]
+            elif total > self._max_numbers and session is not on_screen and session.can_leave_memory:
+                del self._sessions[session_id]
+                total -= session.numbers
 
     def _cleanup_loop(self):
-        """Periodically remove expired sessions."""
         while True:
-            time.sleep(300)  # Check every 5 minutes
-            now = time.time()
-            with self._lock:
-                expired = [
-                    sid for sid, s in self._sessions.items()
-                    if now - s.last_accessed > self._timeout
-                ]
-                for sid in expired:
-                    del self._sessions[sid]
+            time.sleep(60)
+            self.cleanup()
 
 
 # ---- Global singleton (bundle-safe) ----
@@ -398,7 +470,9 @@ def get_session_manager():
     existing = getattr(builtins, _SINGLETON_KEY, None)
     if existing is not None and hasattr(existing, "get_session") and hasattr(existing, "_sessions"):
         return existing
-    mgr = SessionManager()
+    folder = data_folder()
+    mgr = SessionManager(7200) if folder is None else \
+        SessionManager(None, store=WorkspaceStore(folder / "workspaces"))
     setattr(builtins, _SINGLETON_KEY, mgr)
     return mgr
 

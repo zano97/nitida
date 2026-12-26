@@ -1,57 +1,34 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+
 import { getDataInfo } from "@/api/data";
 import { cn } from "@/lib/utils";
+import { isOnPage, nextStep, STEPS, whyNot } from "./steps";
 
-type Step = { idx: string; label: string; to: string; key: "data" | "background" | "crop" | "fit" | "map" | null };
-
-const STEPS: Step[] = [
-  { idx: "01", label: "Data",         to: "/",             key: "data" },
-  { idx: "02", label: "Background",   to: "/background",   key: "background" },
-  { idx: "03", label: "Crop",         to: "/crop",         key: "crop" },
-  { idx: "04", label: "Peak Fit",     to: "/fit",          key: "fit" },
-  { idx: "05", label: "Map",          to: "/map",          key: "map" },
-  { idx: "06", label: "Multivariate", to: "/multivariate", key: null },
-];
-
+/** The steps of the analysis above the page, for as long as the sidebar shows no names. */
 export function StepProgress() {
   const nav = useNavigate();
-  const loc = useLocation();
-  const { data: info } = useQuery({
-    queryKey: ["data", "info"],
-    queryFn: getDataInfo,
-    staleTime: 5_000,
-  });
-
-  const completed: Record<string, boolean> = {
-    data: !!info?.loaded,
-    background: !!info?.background_subtracted,
-    crop: !!info?.has_crop,
-    fit: !!info?.has_fit,
-    map: !!info?.has_map_results,
-  };
-
-  const activePath = loc.pathname;
+  const { pathname } = useLocation();
+  const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo, staleTime: 5_000 });
+  const next = nextStep(info, pathname);
 
   return (
     <div className="step-rail">
-      {STEPS.map((s) => {
-        const done = s.key ? completed[s.key] : false;
-        const active = s.to === "/" ? activePath === "/" : activePath.startsWith(s.to);
-        return (
-          <button
-            key={s.idx}
-            className={cn("step", done && "done", active && "active")}
-            onClick={() => nav(s.to)}
-            type="button"
-          >
-            <span className="dot" />
-            <span>
-              {s.idx} · {s.label}
-            </span>
-          </button>
-        );
-      })}
+      <div className="steps">
+        {STEPS.map((step, i) => {
+          const problem = whyNot(step, info);
+          return (
+            <button key={step.to} type="button" disabled={!!problem} title={problem ?? undefined} onClick={() => nav(step.to)}
+              className={cn("step", info && step.done(info) && "done", isOnPage(step, pathname) && "active")}>
+              <span className="dot" />
+              <span>0{i + 1} · {step.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      {next && (
+        <button type="button" className="chip accent" onClick={() => nav(next.to)}>Next: {next.label} →</button>
+      )}
     </div>
   );
 }

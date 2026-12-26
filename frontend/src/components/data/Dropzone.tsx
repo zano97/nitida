@@ -1,9 +1,15 @@
-import { useCallback, useMemo } from "react";
+import { useCallback } from "react";
 import { useDropzone, type FileRejection } from "react-dropzone";
 import { UploadCloud } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export type DropzoneState = "idle" | "uploading" | "disabled";
+
+/** Why a file cannot be loaded, seen from its name; null when it can. ".0" stands for Bruker's .0, .1, .2, … */
+export function problemOf(name: string, accept: string[]): string | null {
+  const ending = accept.map((e) => (e === ".0" ? "\\d+" : e.slice(1))).join("|");
+  return new RegExp(`\\.(${ending})$`, "i").test(name) ? null : `Only ${accept.join(", ")} files are supported`;
+}
 
 export interface DropzoneProps {
   onFileAccepted: (file: File) => void;
@@ -37,25 +43,12 @@ export function Dropzone({
 }: DropzoneProps) {
   const disabled = state === "uploading" || state === "disabled";
 
-  const extPattern = useMemo(() => {
-    // ".0" is a wildcard for Bruker OPUS numbered extensions (.0, .1, .2, …)
-    const stripped = accept
-      .map((e) => (e === ".0" ? "\\d+" : e.replace(/^\./, "").toLowerCase()))
-      .join("|");
-    return new RegExp(`\\.(${stripped})$`, "i");
-  }, [accept]);
-
   const validator = useCallback(
     (file: File) => {
-      if (!extPattern.test(file.name)) {
-        return {
-          code: "file-invalid-extension",
-          message: `Only ${accept.join(", ")} files are supported`,
-        };
-      }
-      return null;
+      const message = problemOf(file.name, accept);
+      return message ? { code: "file-invalid-extension", message } : null;
     },
-    [extPattern, accept],
+    [accept],
   );
 
   const onDrop = useCallback(
@@ -154,7 +147,7 @@ export function Dropzone({
         <p className="mono mt-2" style={{ fontSize: 11, color: "var(--ink-muted)", letterSpacing: "0.08em", textTransform: "uppercase", margin: "6px 0 0" }}>
           or click to browse · max 2 GB
         </p>
-        <p className="mono mt-2" style={{ fontSize: 10, color: "var(--ink-dim)", letterSpacing: "0.08em", textTransform: "uppercase", margin: "6px 0 0" }}>
+        <p className="mono mt-2" style={{ fontSize: 10, color: "var(--ink-muted)", letterSpacing: "0.08em", textTransform: "uppercase", margin: "6px 0 0" }}>
           {accept.join(" · ")}
         </p>
       </div>

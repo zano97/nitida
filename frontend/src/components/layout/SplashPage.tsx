@@ -84,15 +84,15 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
       <div className="aurora" />
       <div className="grid-bg-fine" style={{ position: "absolute", inset: 0, opacity: 0.7 }} />
 
-      {/* big spectrum ghost */}
+      {/* big spectrum ghost, below the text */}
       <svg
-        viewBox="0 0 1200 400"
+        viewBox="0 0 1200 200"
         style={{
           position: "absolute",
-          left: "50%",
-          top: "50%",
-          transform: "translate(-50%, -30%)",
+          left: "-10%",
+          bottom: 48,
           width: "120%",
+          overflow: "visible",
           opacity: 0.35,
           pointerEvents: "none",
         }}
@@ -119,7 +119,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
         }}
       >
         <Logo variant="d" size={24} withWordmark showTag />
-        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION ?? "2.1.6"}</div>
+        <div className="chip muted">v{import.meta.env.VITE_APP_VERSION}</div>
       </div>
 
       <div
@@ -159,7 +159,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
             lineHeight: 1.6,
           }}
         >
-          Multi-peak deconvolution, spatial mapping and a local AI research assistant — for scientists who need reproducible answers, not guesses.
+          Peak fitting, Raman maps and multivariate analysis, with an assistant that explains the results and cites its sources.
         </p>
         <div style={{ width: 360, position: "relative" }}>
           <div
@@ -192,11 +192,12 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
               letterSpacing: "0.1em",
             }}
           >
-            <span>{ready ? "BACKEND READY" : "STARTING BACKEND…"}</span>
+            <span>{ready ? "READY" : "STARTING THE ENGINE…"}</span>
             <span>{String(Math.round(progress)).padStart(3, "0")}%</span>
           </div>
         </div>
         <button
+          ref={(button) => { if (ready) button?.focus(); }}     // Enter goes on, too
           className="btn accent"
           style={{ marginTop: 48, opacity: ready ? 1 : 0.55, cursor: ready ? "pointer" : "default" }}
           onClick={() => ready && onEnter()}
@@ -204,9 +205,9 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
           type="button"
         >
           {ready ? (
-            <>Enter workspace <ChevronRight size={14} /></>
+            <>Start <ChevronRight size={14} /></>
           ) : (
-            <><Loader2 size={14} className="animate-spin" style={{ marginRight: 6 }} /> Starting backend…</>
+            <><Loader2 size={14} className="animate-spin" style={{ marginRight: 6 }} /> Starting…</>
           )}
         </button>
       </div>

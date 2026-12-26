@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, X, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { Loader2, X, AlertTriangle } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { formatBytes, formatDuration, formatSpeed } from "@/utils/format";
 
-export type UploadPhase = "uploading" | "parsing" | "done" | "error";
+type UploadPhase = "uploading" | "parsing" | "error";
 
 export interface UploadProgressProps {
   bytesSent: number;
@@ -24,7 +24,7 @@ export interface UploadProgressProps {
  * Speed is computed from a rolling window of recent (timestamp, bytes)
  * samples so it stays stable against axios's bursty progress events.
  * Once all bytes are in flight, the bar switches to an indeterminate
- * shimmer and labels the phase as "Parsing on the server".
+ * shimmer: the file is being read.
  */
 export function UploadProgress({
   bytesSent,
@@ -68,7 +68,6 @@ export function UploadProgress({
       className={cn(
         "space-y-3 rounded-xl border bg-card p-4 shadow-sm motion-safe:animate-in motion-safe:fade-in",
         phase === "error" && "border-destructive/40",
-        phase === "done" && "border-emerald-500/40",
         className,
       )}
     >
@@ -78,25 +77,19 @@ export function UploadProgress({
           {phase === "uploading" && (
             <>
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span>Uploading… {percent.toFixed(0)}%</span>
+              <span>Sending… {percent.toFixed(0)}%</span>
             </>
           )}
           {phase === "parsing" && (
             <>
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
-              <span>Processing…</span>
-            </>
-          )}
-          {phase === "done" && (
-            <>
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              <span className="text-emerald-700 dark:text-emerald-300">Upload complete</span>
+              <span>Reading the file…</span>
             </>
           )}
           {phase === "error" && (
             <>
               <AlertTriangle className="h-4 w-4 text-destructive" />
-              <span className="text-destructive">Upload failed</span>
+              <span className="text-destructive">This file could not be loaded</span>
             </>
           )}
         </div>
@@ -108,11 +101,8 @@ export function UploadProgress({
       </div>
 
       {/* Progress bar */}
-      <div className={cn("relative", phase === "parsing" && "overflow-hidden rounded-full")}>
-        <Progress
-          value={phase === "parsing" || phase === "done" ? 100 : percent}
-          className={cn(phase === "error" && "bg-destructive/15")}
-        />
+      {phase !== "error" && <div className={cn("relative", phase === "parsing" && "overflow-hidden rounded-full")}>
+        <Progress value={phase === "parsing" ? 100 : percent} />
         {phase === "parsing" && (
           <div
             aria-hidden
@@ -123,7 +113,7 @@ export function UploadProgress({
             }}
           />
         )}
-      </div>
+      </div>}
 
       {/* Detail row — bytes / speed / eta */}
       {phase === "uploading" && totalBytes > 0 && (
@@ -148,12 +138,12 @@ export function UploadProgress({
 
       {phase === "parsing" && (
         <p className="text-xs text-muted-foreground">
-          This may take a while for very large maps — keep this tab open.
+          This may take a while for very large maps.
         </p>
       )}
 
       {phase === "error" && errorMessage && (
-        <p className="text-xs text-destructive" role="alert">
+        <p className="text-xs" role="alert">
           {errorMessage}
         </p>
       )}

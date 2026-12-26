@@ -8,10 +8,13 @@ Renishaw "frame series" text exports into pandas DataFrames.
 import math
 import re
 from collections import Counter
-from typing import Tuple
+from itertools import chain, islice
+from typing import Callable, Iterator, List, Tuple
 
 import numpy as np
 import pandas as pd
+
+from core.spectra import snap_map_axes
 
 # Label returned by ``detect_format`` for coordinate-less "Frame N" exports.
 FRAME_SERIES_FORMAT = "FrameSeries"
@@ -89,6 +92,9 @@ FRAME_LAYOUTS = ("auto", "collection", "map")
 AUTO_MAP_MIN_SIDE = 4
 # Numeric rows inspected to tell the row dialect (delimiter, decimal mark).
 _DIALECT_SAMPLE_ROWS = 50
+_EXPECTED_COLUMNS = ("Expected 2 columns (Raman shift, intensity), 3 (index, shift, intensity), "
+                     "4 (x, y, shift, intensity) or a table with the Raman shift in its first column "
+                     "and one spectrum in each of the others.")
 
 
 def normalize_frame_options(layout="auto", map_width=None):
@@ -127,10 +133,66 @@ def normalize_frame_options(layout="auto", map_width=None):
     return key, width
 
 
+# Characters that are taken apart at once: a list of all the lines of a map needs ten times the memory of its file.
+_AT_ONCE = 1 << 22
+
+
+def _line_blocks(text: str, max_lines=None) -> Iterator[List[str]]:
+    """The lines of a text (the first ``max_lines``), some thousands at a time."""
+    start, left = 0, max_lines or len(text) + 1
+    while start <= len(text) and left > 0:
+        end = text.find('\n', start + _AT_ONCE)
+        end = len(text) if end < 0 else end
+        lines = text[start:end].split('\n')[:left]
+        yield lines
+        start, left = end + 1, left - len(lines)
+
+
+def _lines(text: str, max_lines=None) -> Iterator[str]:
+    return chain.from_iterable(_line_blocks(text, max_lines))
+
+
+def _lines_with(text: str, mark: str) -> Iterator[str]:
+    at = text.find(mark)
+    while at >= 0:
+        end = text.find('\n', at)
+        end = len(text) if end < 0 else end
+        yield text[text.rfind('\n', 0, at) + 1:end]
+        at = text.find(mark, end)
+
+
+def _rows_of_four(text: str, max_lines, sep, parse: Callable[[str], list]) -> np.ndarray:
+    """The lines of exactly four numbers, as an array; the others are left out.
+
+    ``parse`` reads one line. Where there are no other lines numpy gives the same numbers, four times as fast.
+    """
+    tables = [np.empty((0, 4))]
+    for lines in _line_blocks(text, max_lines):
+        try:
+            table = np.loadtxt(lines, delimiter=sep, comments=None, ndmin=2)
+        except ValueError:
+            table = tables[0]
+        if table.shape[1] != 4 or not len(table):
+            table = np.array([row for row in map(parse, lines) if len(row) == 4], dtype=float).reshape(-1, 4)
+        tables.append(table)
+    return np.concatenate(tables)
+
+
+def _spectra_table(x, y, shift, intensity) -> pd.DataFrame:
+    """The table of all the spectra. A row with "NaN" or "inf" in it is no measurement: it is left out, like
+    one with an empty cell."""
+    columns = [np.ascontiguousarray(column, dtype=float) for column in (x, y, shift, intensity)]
+    measured = np.logical_and.reduce([np.isfinite(column) for column in columns])
+    if not measured.all():
+        columns = [column[measured] for column in columns]
+    return pd.DataFrame(dict(zip(('x', 'y', 'Raman_shift', 'Intensity'), columns)), copy=False)
+
+
 def process_standard_format(file_content: str, max_lines=None) -> pd.DataFrame:
     """Process standard format data from string content.
 
-    Parses tab-separated data with four columns: x, y, Raman_shift, Intensity.
+    Parses tab-separated data with four columns: x, y, Raman_shift, Intensity,
+    written with decimal points or commas.
     Lines that do not contain exactly four tab-separated float values are
     silently skipped.
 
@@ -144,24 +206,12 @@ def process_standard_format(file_content: str, max_lines=None) -> pd.DataFrame:
     Raises:
         ValueError: If no valid data could be parsed from the file.
     """
-    data = []
-    lines = file_content.split('\n')
-
-    # Apply max_lines limit if provided
-    if max_lines and len(lines) > max_lines:
-        lines = lines[:max_lines]
-
-    for line in lines:
-        if line.strip():
-            try:
-                values = line.strip().split('\t')
-                if len(values) == 4:
-                    data.append([float(val) for val in values])
-            except ValueError:
-                continue
-
-    if not data:
-        row = _first_data_row(lines)
+    if _text_dialect(file_content) == (None, True):
+        file_content = file_content.replace(',', '.')
+    rows = _rows_of_four(file_content, max_lines, '\t',
+                         lambda line: _try_parse_floats(line.strip().split('\t')))
+    if not len(rows):
+        row = _first_data_row(_lines(file_content, max_lines))
         if not row:
             raise ValueError(
                 "The file has no data rows: every line is empty or a comment."
@@ -175,7 +225,7 @@ def process_standard_format(file_content: str, max_lines=None) -> pd.DataFrame:
             f"series."
         )
 
-    return pd.DataFrame(data, columns=['x', 'y', 'Raman_shift', 'Intensity'])
+    return snap_map_axes(_spectra_table(*rows.T))
 
 
 def _detect_separator(line: str) -> str:
@@ -279,17 +329,60 @@ def data_mode_from_coordinates(df: pd.DataFrame) -> str:
     return "map"
 
 
+def at_their_places(df: pd.DataFrame) -> Tuple[pd.DataFrame, str]:
+    """The spectra and their ``data_mode``. Those that were measured at one place, one after the other or one below the
+    other, are a collection: read as one spectrum they would be averaged."""
+    mode = data_mode_from_coordinates(df)
+    starts = _beginnings(df['Raman_shift'].to_numpy()) if mode == "single" and len(df) else [0]
+    if len(starts) == 1:
+        return df, mode
+    number = np.repeat(np.arange(float(len(starts))), np.diff([*starts, len(df)]))
+    return df.assign(x=number, y=0.0), "collection"
+
+
+def _check_points(df: pd.DataFrame) -> None:
+    """Columns that mean something else, as those of a table without its Raman shift, give a spectrum for nearly every row."""
+    x, y = df['x'].to_numpy(), df['y'].to_numpy()
+    if np.count_nonzero((np.diff(x) != 0) | (np.diff(y) != 0)) <= len(df) / 2:
+        return
+    spectra = len(df) - np.count_nonzero(df.duplicated(['x', 'y']))
+    if spectra > len(df) / 2:
+        raise ValueError(f"Read as they are, the {len(df)} rows of this file would be {spectra} spectra of one or two points. "
+                         f"{_EXPECTED_COLUMNS}")
+
+
+def _beginnings(shift: np.ndarray) -> np.ndarray:
+    """Where the spectra in a column of Raman shifts begin: each of them goes over the same numbers again. A spectrum that
+    was measured in windows goes back too, but over numbers that it has not had yet for the most part."""
+    steps = np.diff(shift)
+    usual = np.median(steps[steps != 0]) if steps.any() else 1
+    if np.mean(steps * usual < 0) > 0.1:
+        return np.array([0])
+    parts = np.flatnonzero((steps * usual < 0) | (np.abs(steps) > 20 * abs(usual))) + 1
+    starts, windows = [], []
+    for begin, end in zip([0, *parts], [*parts, len(shift)]):
+        low, high = sorted((shift[begin], shift[end - 1]))
+        if not starts or any(min(high, b) - max(low, a) > 0.5 * min(high - low, b - a) for a, b in windows):
+            starts.append(begin)
+            windows = []
+        windows.append((low, high))
+    enough = len(starts) == 1 or np.diff(starts).min() >= 10
+    return np.array(starts if enough else [0])
+
+
 def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFrame, str]:
     """Auto-detect and parse spectra from various column formats.
 
     Supports:
       - 2-column files (Raman_shift, Intensity): single spectrum or
-        multi-block (blank-line separated) collection.
+        collection, one spectrum after the other, with or without an
+        empty line between them.
       - 3-column files (spectrum_index, Raman_shift, Intensity): indexed
         spectrum collection.
-      - 4-column files: delegates to ``process_standard_format``.
+      - 4-column files (x, y, Raman_shift, Intensity): a map.
 
-    Separator auto-detection: tab > comma > whitespace.
+    Separator auto-detection: tab > semicolon > comma > whitespace. Numbers may
+    be written with a decimal comma, whatever separates the columns.
 
     Args:
         file_content: String content of the file.
@@ -302,14 +395,15 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
     Raises:
         ValueError: If no valid data could be parsed.
     """
-    raw_lines = file_content.split('\n')
-    if max_lines and len(raw_lines) > max_lines:
-        raw_lines = raw_lines[:max_lines]
+    # "300,50<tab>812,4": columns separated by tabs or spaces, decimal commas.
+    # (With semicolons ``_split_line`` takes care of them.)
+    if _text_dialect(file_content) == (None, True):
+        file_content = file_content.replace(',', '.')
 
     # ---- First pass: find first valid data line to detect format ----
     sep = None
     num_cols = 0
-    for line in raw_lines:
+    for line in _lines(file_content, max_lines):
         stripped = line.strip()
         if not stripped or stripped.startswith('#'):
             continue
@@ -321,7 +415,7 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
             break
 
     if num_cols == 0:
-        row = _first_data_row(raw_lines)
+        row = _first_data_row(_lines(file_content, max_lines))
         if not row:
             raise ValueError(
                 "The file has no data rows: every line is empty or a comment."
@@ -329,22 +423,23 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
         raise ValueError(
             f"No numeric data columns found. Tried tab, semicolon, comma and "
             f"whitespace separators; the first non-comment line is "
-            f"{_quote_row(row)}. "
-            f"Expected 2 columns (Raman shift, intensity), 3 (index, shift, "
-            f"intensity) or 4 (x, y, shift, intensity). If the numbers use a "
-            f"decimal comma, re-export with a decimal point, or load the file "
-            f"with format 'Auto'."
+            f"{_quote_row(row)}. {_EXPECTED_COLUMNS}"
         )
 
-    # ---- 4 columns: delegate to standard parser ----
+    # ---- 4 columns: x, y, Raman_shift, Intensity, whatever separates them ----
     if num_cols >= 4:
-        df = process_standard_format(file_content, max_lines)
-        return df, data_mode_from_coordinates(df)
+        rows = _rows_of_four(file_content, max_lines, sep,
+                             lambda line: _try_parse_floats(_split_line(line, sep)))
+        if not len(rows):
+            raise ValueError(f"The rows of this file have {num_cols} numbers. {_EXPECTED_COLUMNS}")
+        df = snap_map_axes(_spectra_table(*rows.T))
+        _check_points(df)
+        return at_their_places(df)
 
     # ---- 3 columns: indexed spectra (index, Raman_shift, Intensity) ----
     if num_cols == 3:
         rows = []
-        for line in raw_lines:
+        for line in _lines(file_content, max_lines):
             stripped = line.strip()
             if not stripped or stripped.startswith('#'):
                 continue
@@ -353,25 +448,19 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
             if len(vals) >= 3:
                 rows.append(vals[:3])
 
-        if not rows:
-            raise ValueError("No valid 3-column data found.")
-
         # Group by first column (spectrum index) and assign ordinal x
-        temp = pd.DataFrame(rows, columns=['_idx', 'Raman_shift', 'Intensity'])
-        unique_indices = temp['_idx'].unique()
-        idx_to_ordinal = {v: i for i, v in enumerate(sorted(unique_indices))}
-        temp['x'] = temp['_idx'].map(idx_to_ordinal).astype(float)
-        temp['y'] = 0.0
-        df = temp[['x', 'y', 'Raman_shift', 'Intensity']].copy()
-        data_mode = "single" if len(unique_indices) == 1 else "collection"
-        return df, data_mode
+        index, shift, intensity = np.array(rows).T
+        df = _spectra_table(index, np.zeros(len(index)), shift, intensity)
+        indices, ordinal = np.unique(df['x'], return_inverse=True)
+        df['x'] = ordinal.astype(float)
+        _check_points(df)
+        return df, "single" if len(indices) == 1 else "collection"
 
-    # ---- 2 columns: single spectrum or multi-block collection ----
-    # Parse into blocks separated by blank lines
+    # ---- 2 columns: one spectrum, or one after the other ----
     blocks = []  # list of list-of-rows
     current_block = []
 
-    for line in raw_lines:
+    for line in _lines(file_content, max_lines):
         stripped = line.strip()
         if stripped.startswith('#'):
             continue  # Skip comment lines without breaking blocks
@@ -399,23 +488,19 @@ def process_custom_format(file_content: str, max_lines=None) -> Tuple[pd.DataFra
         blocks.append(current_block)
 
     if not blocks:
-        row = _first_data_row(raw_lines)
+        row = _first_data_row(_lines(file_content, max_lines))
         raise ValueError(
             f"No 2-column (Raman shift, intensity) data found: every line was "
             f"a header or a comment. The first line is {_quote_row(row)}, "
-            f"split on {_separator_name(row)}. Load the file with format "
-            f"'Auto' if it is a Renishaw 'Frame N' export."
+            f"split on {_separator_name(row)}."
         )
 
-    data = []
-    for block_idx, block in enumerate(blocks):
-        x = float(block_idx)
-        for raman_shift, intensity in block:
-            data.append([x, 0.0, raman_shift, intensity])
-
-    df = pd.DataFrame(data, columns=['x', 'y', 'Raman_shift', 'Intensity'])
-    data_mode = "single" if len(blocks) == 1 else "collection"
-    return df, data_mode
+    if max(map(len, blocks)) == 1:                              # an empty line after every row
+        blocks = [[row for block in blocks for row in block]]
+    blocks = [spectrum for block in map(np.array, blocks) for spectrum in np.split(block, _beginnings(block[:, 0])[1:])]
+    number = np.repeat(np.arange(len(blocks)), [len(block) for block in blocks])
+    df = _spectra_table(number, np.zeros(len(number)), *np.concatenate(blocks).T)
+    return df, "single" if len(blocks) == 1 else "collection"
 
 def detect_format(file_content: str, sample_lines: int = 200) -> str:
     """Heuristically detect the Raman data file format.
@@ -446,7 +531,7 @@ def detect_format(file_content: str, sample_lines: int = 200) -> str:
     # numeric data came before any header (not a frame series).
     frame_state = None
     frame_rows = []  # numeric rows under the header(s): they give the dialect
-    for raw in file_content.split('\n'):
+    for raw in _lines(file_content):
         if scanned >= sample_lines:
             break
         stripped = raw.strip()
@@ -561,6 +646,21 @@ def _frame_row_dialect(row: str):
     return _frame_rows_dialect((row,))
 
 
+def _text_dialect(text: str):
+    """``_frame_rows_dialect`` of a file, from its first rows of numbers. If they are all whole numbers, as those of a
+    pixel at "0" with whole Raman shifts and whole counts, also from the first ones with a comma, however late they come:
+    taken for a file without decimal commas it would lose them, and with them most of a map."""
+    def first(lines) -> List[str]:
+        rows = (line.strip() for line in lines if _parse_frame_row(line, *_frame_row_dialect(line)))
+        return list(islice(rows, _DIALECT_SAMPLE_ROWS))
+
+    rows = first(_lines(text))
+    if not any(',' in row or '.' in row for row in rows):
+        # Beside a decimal point a comma is something else.
+        rows += first(line for line in islice(_lines_with(text, ','), 1000) if '.' not in line)
+    return _frame_rows_dialect(rows)
+
+
 def _parse_frame_row(row: str, delim, decimal_comma: bool) -> list:
     """Parse one data row to floats ([] when it is not purely numeric)."""
     s = row.strip()
@@ -615,18 +715,18 @@ def _divisors(m: int) -> list:
     return sorted(set(small + [m // d for d in small]))
 
 
-def _fitting_widths_hint(m: int) -> str:
+def _fitting_widths_hint(m: int, what: str = "frames") -> str:
     """Sentence listing the map widths a series of ``m`` frames allows."""
     widths = [d for d in _divisors(m) if 1 < d < m]
     if not widths:
         return (
-            f"{m} frames cannot form a rectangular map at all (only a single "
+            f"{m} {what} cannot form a rectangular map at all (only a single "
             f"line of {m} pixels, width 1 or {m})"
         )
     shown = ", ".join(str(d) for d in widths[:24])
     if len(widths) > 24:
         shown += ", …"
-    return f"Map widths that divide {m} frames evenly: {shown}"
+    return f"Map widths that divide {m} {what} evenly: {shown}"
 
 
 # Why a positioned series still came back as a collection. Shown in the
@@ -783,26 +883,8 @@ def process_frame_series(
                 "not a frame-series text export."
             )
 
-    # ---- row dialect from a SAMPLE of numeric rows ---------------------
-    # (one row cannot tell "590,202 820" from a comma-delimited row)
-    header_lines = set(hdr_idx)
-    sample = []
-    for i in range(hdr_idx[0] + 1, len(lines)):
-        s = lines[i].strip()
-        if not s or s.startswith('#') or i in header_lines:
-            continue
-        if _parse_frame_row(s, *_frame_row_dialect(s)):
-            sample.append(s)
-            if len(sample) >= _DIALECT_SAMPLE_ROWS:
-                break
-    if not sample:
-        raise ValueError(
-            "No numeric data found under the 'Frame N' headers. Expected rows "
-            "of two numbers (Raman shift, intensity)."
-        )
-    delim, decimal_comma = _frame_rows_dialect(sample)
-
     # ---- parse every frame ---------------------------------------------
+    delim, decimal_comma = _text_dialect(file_content)
     bounds = hdr_idx + [len(lines)]
     blocks = []
     for k in range(len(hdr_idx)):
@@ -989,12 +1071,29 @@ def process_frame_series(
     return df, mode, label, meta
 
 
+def _frames(text: str) -> Iterator[Tuple[str, list, List[str]]]:
+    """``(header, its coordinates, the lines under it)`` of every frame of a text."""
+    header, coords, below = None, [], []
+    for line in _lines(text):
+        # No number has an "m" in it: most lines need no closer look.
+        found = _frame_header(line) if 'm' in line or 'M' in line else None
+        if found is None:
+            below.append(line)
+            continue
+        if header is not None:
+            yield header, coords, below
+        header, coords, below = line.strip(), found[1], []
+    if header is not None:
+        yield header, coords, below
+
+
 def process_leuven_format(file_content: str, max_lines=None) -> pd.DataFrame:
     """Process Leuven format data from string content.
 
     Parses data where positional information is encoded in
     "Frame N (Position: x; y)" header lines, followed by (Raman shift,
-    intensity) rows. The two coordinates become the pixel indices.
+    intensity) rows. The coordinates are the stage positions of the file, in
+    micrometres, with float noise removed (see ``core.spectra.snap_map_axes``).
 
     Args:
         file_content: String content of the file.
@@ -1019,61 +1118,28 @@ def process_leuven_format(file_content: str, max_lines=None) -> pd.DataFrame:
             400 with nothing to act on -- and a header without "Position"
             raised IndexError("list index out of range").
     """
-    lines = file_content.split('\n')
+    # Rows used to be split on whitespace only, so a Leuven file re-saved as a ';' CSV yielded zero.
+    delim, decimal_comma = _text_dialect(file_content)
 
-    # Row dialect from a SAMPLE of the numeric rows: rows used to be split on
-    # whitespace only, so a Leuven file re-saved as a ';' CSV yielded zero.
-    sample = []
-    for line in lines:
-        stripped = line.strip()
-        if (not stripped or stripped.startswith('#')
-                or _frame_header(stripped) is not None):
-            continue
-        if _parse_frame_row(stripped, *_frame_row_dialect(stripped)):
-            sample.append(stripped)
-            if len(sample) >= _DIALECT_SAMPLE_ROWS:
-                break
-    delim, decimal_comma = _frame_rows_dialect(sample) if sample else (None, False)
+    places, spectra = [], []
+    first_with = {}            # number of coordinates (2 = both) -> the first header with so many
+    for header, coords, below in _frames(file_content):
+        first_with.setdefault(min(len(coords), 2), (header, coords))
+        spectrum = _parse_frame_block(below, delim, decimal_comma) if len(coords) >= 2 else []
+        if len(spectrum):
+            places.append(coords[:2])
+            spectra.append(spectrum)
 
-    data = []
-    current_position = None
-    positioned_header = None   # first header with the two coordinates
-    one_coord_header = None    # first header with a single coordinate
-    bare_header = None         # first header with no coordinates at all
-
-    for line in lines:
-        header = _frame_header(line)
-        if header is not None:
-            coords = header[1]
-            if len(coords) >= 2:
-                positioned_header = positioned_header or line.strip()
-                current_position = (
-                    int(round(coords[0])), int(round(coords[1])),
-                )
-            else:
-                if coords and one_coord_header is None:
-                    one_coord_header = (line.strip(), coords[0])
-                elif not coords and bare_header is None:
-                    bare_header = line.strip()
-                current_position = None
-        elif line.strip() and current_position:
-            values = _parse_frame_row(line, delim, decimal_comma)
-            if len(values) >= 2:
-                data.append([
-                    current_position[0], current_position[1],
-                    values[0], values[1],
-                ])
-
-    if not data:
-        if positioned_header is not None:
-            row = _first_data_row(lines)
+    if not spectra:
+        if 2 in first_with:
+            row = _first_data_row(_lines(file_content))
             raise ValueError(
                 f"Leuven frame headers were found, but no rows of two numbers "
                 f"under them. The first line is {_quote_row(row)}. Check the "
                 f"column separator and the decimal mark."
             )
-        if one_coord_header is not None:
-            header, value = one_coord_header
+        if 1 in first_with:
+            header, (value,) = first_with[1]
             raise ValueError(
                 f"Leuven format needs TWO map coordinates in every frame "
                 f"header, e.g. 'Frame 1 (Position: 3; 7)'. Header {header!r} "
@@ -1082,10 +1148,10 @@ def process_leuven_format(file_content: str, max_lines=None) -> pd.DataFrame:
                 f"with format 'Auto' -- the repeating positions become the map "
                 f"grid."
             )
-        if bare_header is not None:
+        if 0 in first_with:
             raise ValueError(
                 f"Leuven format needs 'Frame N (Position: x; y)' headers; "
-                f"{bare_header!r} has no position. Load the file with format "
+                f"{first_with[0][0]!r} has no position. Load the file with format "
                 f"'Auto'."
             )
         raise ValueError(
@@ -1093,4 +1159,7 @@ def process_leuven_format(file_content: str, max_lines=None) -> pd.DataFrame:
             "Leuven export. Load the file with format 'Auto'."
         )
 
-    return pd.DataFrame(data, columns=['x', 'y', 'Raman_shift', 'Intensity'])
+    points = [len(spectrum) for spectrum in spectra]
+    x, y = (np.repeat(place, points) for place in np.array(places).T)
+    shift, intensity = (np.concatenate([spectrum[:, column] for spectrum in spectra]) for column in (0, 1))
+    return snap_map_axes(_spectra_table(x, y, shift, intensity))

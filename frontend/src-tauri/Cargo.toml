@@ -1,6 +1,6 @@
 [package]
 name = "nitida"
-version = "2.1.6"
+version = "2.2.0"
 description = "Nitida — Raman Analysis Suite"
 authors = ["Zanotti Lab · KU Leuven"]
 edition = "2021"
@@ -16,12 +16,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # VERSION PINS: the Tauri CLI refuses to build when a crate and its npm package
-# (@tauri-apps/api, @tauri-apps/plugin-*) differ in major.minor. npm is frozen by
-# package-lock.json, but Cargo.lock isn't committed, so a bare "2" let CI drift to
-# a newer crate minor (tauri-plugin-updater 2.11.0 vs npm 2.10.1) and break the
-# build. Each `~` pin below matches the minor in frontend/package-lock.json —
-# bump BOTH sides together.
+# (@tauri-apps/api, @tauri-apps/plugin-*) differ in major.minor. Each `~` pin below
+# matches the minor in frontend/package-lock.json — bump BOTH sides together.
+# Cargo.lock holds everything else where it is: commit it after every change here.
 tauri = { version = "~2.11", features = [] }
+# Parts of tauri, not used by our code. tauri 2.11 asks for "^2.11" of the first two and does not
+# compile with their 2.12, which a new Cargo.lock would take. The three move together with tauri.
+tauri-runtime = "~2.11"
+tauri-runtime-wry = { version = "~2.11", default-features = false }
+tauri-utils = "~2.9"
 # Spawn + supervise the bundled Python backend as a sidecar process.
 tauri-plugin-shell = "~2.3"
 # Persist the (non-secret) license cache: key + last server timestamp + last
@@ -42,15 +45,13 @@ tauri-plugin-fs = "~2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Pin (transitive via tauri → cookie): time 0.3.52 broke cookie 0.18.1's parser
-# (error[E0061]). Cargo.lock isn't committed, so CI kept resolving `time` to the
-# latest and the build broke. Force the last-good version until Cargo.lock is pinned.
+# (error[E0061]).
 time = "=0.3.51"
 
-# Job object: the only way to guarantee the backend's multiprocessing workers die
+# Job object: the only way to guarantee that whatever the backend has started dies
 # with the app (see the win_job module in src/lib.rs). The `~` pin is NOT the npm
-# cross-check rule above — windows-sys has no npm counterpart — it is only
-# because Cargo.lock isn't committed: 0.60 moves/renames items and would break CI
-# silently, and <= 0.52 types HANDLE as isize instead of a pointer.
+# cross-check rule above — windows-sys has no npm counterpart: 0.60 moves/renames
+# items, and <= 0.52 types HANDLE as isize instead of a pointer.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "~0.59", features = [
     "Win32_Foundation",

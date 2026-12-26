@@ -1,12 +1,8 @@
 /* Client-side figure export: render the figure JSON the page already shows to a
- * PNG or SVG with the Plotly the app bundles — no server round-trip.
- *
- * Why: the old path (POST /viz/export-figure → fig.to_image) needs kaleido's
- * vendored headless Chromium inside the frozen backend. That subprocess fails to
- * start on customer machines (tester: "request failed with status code 500"), and
- * it is fragile on every OS. The webview can already rasterise a Plotly figure by
- * itself, and the result matches the screen (peak colours, legend names, residual
- * panel) instead of a server-side rebuild that ignored those edits.
+ * PNG or SVG with the Plotly the app bundles — no server round-trip, and the result
+ * matches the screen (peak colours, legend names, residual panel). On the server it
+ * would take a second browser inside the program (kaleido), which did not even start
+ * on the machines of customers.
  *
  * Pass the RAW figure (backend JSON + the page's cosmetic edits), NOT the themed
  * layout PlotlyChart renders with, so exports keep the publication styling.
@@ -103,10 +99,12 @@ export function stripDisplayOnlyLayout(layout: Record<string, unknown> | undefin
 
 /** What we read from a live Plotly graph div (react-plotly hands it to onInitialized/onUpdate). */
 export interface PlotlyGraphDivLike {
-  /** The layout Plotly was given — Plotly writes the user's zoom / camera back into it. */
+  /** The layout Plotly was given — Plotly writes the user's zoom back into it. For a camera see `liveLayout`. */
   layout?: Record<string, unknown>;
   /** The traces Plotly was given — a legend click writes `visible` back into them. */
   data?: unknown[];
+  /** Plotly's own layout, with the 3D scenes it draws. */
+  _fullLayout?: { width?: number; height?: number; [scene: string]: any };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,6 +131,32 @@ function sameJson(a: unknown, b: unknown): boolean {
 function pinsView(axis: Record<string, unknown>): boolean {
   if (axis.autorange === false) return true;
   return isRangePair(axis.range) && !axis.autorange;
+}
+
+/**
+ * The layout of a live chart with every 3D camera as it is on screen. The layout alone does not tell:
+ * Plotly writes a camera moved with the mouse into the layout the scene was first drawn with (another
+ * one as soon as the page has a new figure), and one step of the wheel late.
+ */
+export function liveLayout(graphDiv: PlotlyGraphDivLike): Record<string, unknown> {
+  const layout = { ...graphDiv.layout };
+  for (const [key, scene] of Object.entries(graphDiv._fullLayout ?? {})) {
+    const camera = SCENE_KEY.test(key) && scene?._scene?.getCamera();
+    if (camera) layout[key] = { ...(layout[key] as object), camera };
+  }
+  return layout;
+}
+
+/** Said under every 3D figure (the wheel alone scrolls the page, see `PlotlyChart`). */
+export const TURN_AND_ZOOM = "Drag to turn it. To zoom, use the wheel with Ctrl/Cmd held down, or in full screen.";
+
+/** Plotly draws a chart from its layout again when it gets another size or another tool: with the cameras on screen. */
+export function keepLiveCameras(graphDiv: PlotlyGraphDivLike): void {
+  const keep = () => {
+    if (graphDiv.layout) Object.assign(graphDiv.layout, liveLayout(graphDiv));
+  };
+  keep();
+  setTimeout(keep, 100); // a step of the wheel is told before it is made, and a turn before it has come to rest
 }
 
 /**
@@ -181,6 +205,30 @@ export function copyViewState(target: Record<string, unknown>, live: unknown): b
   return changed;
 }
 
+/** One for every figure, see below. */
+let sceneRevision = 0;
+
+/**
+ * A 3D scene that was turned with the mouse stays so on the next figure (`target`, mutated), unless
+ * the page has another camera for that one. Plotly is kept out of it by a new `uirevision` each time:
+ * by itself it would mix a camera of its own, that can be an old one, into the one it is given.
+ */
+export function keepCameras(
+  target: Record<string, unknown>, live: Record<string, unknown>,
+  page: { before?: Record<string, unknown>; now?: Record<string, unknown> },
+): void {
+  const camera = (layout: Record<string, unknown> | undefined, key: string) =>
+    (layout?.[key] as Record<string, unknown> | undefined)?.camera;
+  for (const key of Object.keys(target).filter((name) => SCENE_KEY.test(name))) {
+    const kept = sameJson(camera(page.before, key), camera(page.now, key)) && camera(live, key);
+    target[key] = {
+      ...(target[key] as Record<string, unknown>),
+      uirevision: ++sceneRevision,
+      ...(kept ? { camera: cloneJson(kept) } : {}),
+    };
+  }
+}
+
 /**
  * Traces with the legend state of the live chart (`visible: "legendonly"` after a
  * legend click). Only when the live traces are recognisably the same ones (same
@@ -217,7 +265,7 @@ export function withViewState<T extends Pick<PlotlyJSON, "data" | "layout" | "co
 ): T {
   if (!graphDiv) return figure;
   const layout: Record<string, unknown> = { ...(figure.layout ?? {}) };
-  const layoutChanged = copyViewState(layout, graphDiv.layout);
+  const layoutChanged = copyViewState(layout, liveLayout(graphDiv));
   const data = withTraceVisibility(figure.data as unknown[] | undefined, graphDiv.data);
   const dataChanged = data !== figure.data;
   if (!layoutChanged && !dataChanged) return figure;
@@ -228,7 +276,9 @@ export function withViewState<T extends Pick<PlotlyJSON, "data" | "layout" | "co
   };
 }
 
-interface PlotlyToImage {
+interface PlotlyModule {
+  Plots: { resize(graphDiv: unknown): Promise<unknown> };
+  Fx: { unhover(graphDiv: unknown): void };
   toImage(
     figure: { data: unknown[]; layout: Record<string, unknown>; config: Record<string, unknown> },
     opts: {
@@ -242,9 +292,19 @@ interface PlotlyToImage {
   ): Promise<string>;
 }
 
-async function loadPlotly(): Promise<PlotlyToImage> {
-  const mod = (await import("plotly.js/dist/plotly")) as unknown as { default?: PlotlyToImage } & PlotlyToImage;
+async function loadPlotly(): Promise<PlotlyModule> {
+  const mod = (await import("plotly.js/dist/plotly")) as unknown as { default?: PlotlyModule } & PlotlyModule;
   return mod.default ?? mod;
+}
+
+/** Draw a live chart again in the size its container has now. Plotly refuses for a hidden one: nothing to do. */
+export async function fitToContainer(graphDiv: PlotlyGraphDivLike): Promise<void> {
+  await (await loadPlotly()).Plots.resize(graphDiv).catch(() => {});
+}
+
+/** Take the label of the point under the mouse away; the next move of the mouse brings it back. */
+export async function hideHoverLabel(graphDiv: unknown): Promise<void> {
+  (await loadPlotly()).Fx.unhover(graphDiv);
 }
 
 function positive(value: unknown): number | undefined {

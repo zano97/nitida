@@ -47,6 +47,7 @@
 
 !define NITIDA_PRODUCTNAME "Nitida"
 !define NITIDA_BACKENDEXE  "nitida-backend.exe"
+!define NITIDA_BACKENDDIR  "nitida-backend"
 !define NITIDA_UNINSTKEY   "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NITIDA_PRODUCTNAME}"
 
 ; The GUI executable is deliberately NOT spelled out above. ${MAINBINARYNAME} is
@@ -159,6 +160,15 @@
 
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro NitidaStopProcesses "inst"
+
+  ; -- 3. the engine of the version before --------------------------------
+  ; An update only writes its own files: whatever the new engine does not have
+  ; any more would stay for good (about 390 MB from 2.1.6 to 2.2.0), and the
+  ; uninstaller does not know it either. The folder holds nothing of the user;
+  ; the saved analyses are in $LOCALAPPDATA\one.nitida. A file that cannot be
+  ; deleted now is overwritten later, so the error flag must not be seen.
+  RMDir /r "$INSTDIR\${NITIDA_BACKENDDIR}"
+  ClearErrors
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

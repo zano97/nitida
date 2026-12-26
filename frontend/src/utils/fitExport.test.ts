@@ -19,8 +19,10 @@ const fit = (): FitResultResponse => ({
   r_squared: 0.98765,
   redchi: 1.2345,
   peaks: [
-    { index: 1, amplitude: 900.5, position: 1350.25, sigma: 15.125, fwhm: 30.25, baseline: 0, eta: 1 },
-    { index: 2, amplitude: 1300, position: 1581.75, sigma: 9.5, fwhm: 19, baseline: 0, eta: 1 },
+    { index: 1, amplitude: 900.5, position: 1350.25, sigma: 15.125, fwhm: 30.25, eta: 1,
+      stderr: { amplitude: 4.5, position: 0.125, fwhm: 0.25 }, at_limit: [] },
+    { index: 2, amplitude: 1300, position: 1581.75, sigma: 9.5, fwhm: 19, eta: 1,
+      stderr: { amplitude: 6.5, position: null, fwhm: null }, at_limit: ["position", "fwhm"] },
   ],
   stats: { success: true, redchi: 1.2345, chisqr: 456.5, aic: -12.5, bic: -3.25, nfev: 88, r_squared: 0.98765 } as unknown as Record<string, number>,
   raman_shift: [],
@@ -28,6 +30,17 @@ const fit = (): FitResultResponse => ({
   fitted: [],
   components: [],
   residuals: [],
+  fit_context: {
+    method: "lmfit", peak_shape: "lorentzian", sample_coords: [0, 0], sample_is_default: true,
+    data_mode: "map", fitted_at: "2026-09-17T08:00:00+00:00",
+  },
+  spec: {
+    num_peaks: 2, method: "lmfit", peak_shape: "lorentzian", labels: [null, null], max_shift: null,
+    peaks: [{ position: 1350, width: 30 }, { position: 1580, width: 20 }],
+    use_rigid_constraints: true, rigid_constraints: { "1": { position: [1570, 1590] } },
+  },
+  warnings: [],
+  stale: false,
 });
 
 /** Rows, with the leading BOM stripped — its presence is asserted on its own. */
@@ -43,13 +56,17 @@ describe("buildFitResultsCsv", () => {
     expect(header).toEqual([
       "peak", "assignment", "position_cm-1", "amplitude", "fwhm_cm-1", "hwhm_cm-1", "baseline",
       "r_squared", "reduced_chi2", "chi2", "aic", "bic", "method", "peak_shape", "sample_x", "sample_y",
+      "position_se_cm-1", "amplitude_se", "fwhm_se_cm-1", "at_limit", "notes",
     ]);
     expect(r1).toEqual([
       "1", "", "1350.25", "900.5", "30.25", "15.125", "12.5",
       "0.98765", "1.2345", "456.5", "-12.5", "-3.25", "lmfit", "lorentzian", "2", "3.5",
+      "0.125", "4.5", "0.25", "", "",
     ]);
     expect(r2.slice(0, 6)).toEqual(["2", "", "1581.75", "1300", "19", "9.5"]);
-    expect(r2.slice(6)).toEqual(r1.slice(6));
+    expect(r2.slice(6, 16)).toEqual(r1.slice(6, 16));
+    // A value that stopped at a limit has no error.
+    expect(r2.slice(16)).toEqual(["", "6.5", "", "position fwhm", ""]);
     expect(csv).not.toContain("true"); // stats.success must not leak into numeric cells
   });
 
@@ -60,12 +77,15 @@ describe("buildFitResultsCsv", () => {
 
     const f = fit();
     f.peaks[0].eta = 0.4;
+    f.peaks[0].stderr!.eta = 0.03;
     f.peaks[1].eta = 0.75;
     const [header, r1, r2] = parse(buildFitResultsCsv(f, { method: "lmfit", peakShape: "voigt" }));
     expect(header.slice(0, 7)).toEqual(["peak", "assignment", "position_cm-1", "amplitude", "fwhm_cm-1", "eta", "baseline"]);
     expect(header).not.toContain("hwhm_cm-1");
     expect(r1[5]).toBe("0.4");
     expect(r2[5]).toBe("0.75");
+    expect(header.slice(-6)).toEqual(["position_se_cm-1", "amplitude_se", "fwhm_se_cm-1", "eta_se", "at_limit", "notes"]);
+    expect([r1.at(-3), r2.at(-3)]).toEqual(["0.03", ""]);
   });
 
   it("leaves missing / non-finite values and unknown coordinates empty", () => {
@@ -83,6 +103,30 @@ describe("buildFitResultsCsv", () => {
     expect(at("reduced_chi2")).toBe("1.2345"); // still taken from fit.redchi
     expect(at("sample_x")).toBe("");
     expect(r1.length).toBe(header.length);
+  });
+
+  it("tells in every row what is wrong with the fit", () => {
+    const f = fit();
+    f.warnings = ["Peak 2 stopped at its position limit (1590.0 cm⁻¹).", "The baseline went down to its limit, far below the spectrum."];
+    const told = "Peak 2 stopped at its position limit (1590.0 cm-1). The baseline went down to its limit, far below the spectrum.";
+    const lines = (csv: string) => body(csv).trimEnd().split("\r\n");
+    const meta = { method: "lmfit", peakShape: "lorentzian" } as const;
+    const [header, ...rows] = lines(buildFitResultsCsv(f, meta));
+    expect(header.endsWith(",at_limit,notes")).toBe(true);
+    expect(rows.map((row) => row.endsWith(`,"${told}"`))).toEqual([true, true]);
+    // Without a byte-order mark only plain letters are safe.
+    expect(/^[\x20-\x7e]*$/.test(rows.join(""))).toBe(true);
+    for (const row of lines(buildFitResultsCsv(f, meta, SEMICOLON_DIALECT)).slice(1)) expect(row.endsWith(`;${told}`)).toBe(true);
+  });
+
+  it("does not tell who made the fit", () => {
+    const f = fit();
+    f.fit_context = { ...f.fit_context, rows: ["row-7", "row-8"], of_map: true };
+    const meta = fitExportMeta(f);
+    expect(meta).toEqual(fitExportMeta(fit()));
+    const now = expect.any(String);
+    expect(JSON.parse(buildFitResultsJson(f, meta))).toEqual({ ...JSON.parse(buildFitResultsJson(fit(), meta)), exported_at: now });
+    expect(buildFitResultsCsv(f, meta)).toBe(buildFitResultsCsv(fit(), meta));
   });
 
   it("quotes user assignments that contain separators", () => {
@@ -111,7 +155,8 @@ describe("buildFitResultsCsv in the semicolon dialect", () => {
     expect(today.startsWith("\ufeff")).toBe(false);
     expect(today.split("\r\n")[0]).toBe(
       "peak,assignment,position_cm-1,amplitude,fwhm_cm-1,hwhm_cm-1,baseline,"
-      + "r_squared,reduced_chi2,chi2,aic,bic,method,peak_shape,sample_x,sample_y",
+      + "r_squared,reduced_chi2,chi2,aic,bic,method,peak_shape,sample_x,sample_y,"
+      + "position_se_cm-1,amplitude_se,fwhm_se_cm-1,at_limit,notes",
     );
     expect(today).toContain(",1350.25,");
   });
@@ -125,10 +170,12 @@ describe("buildFitResultsCsv in the semicolon dialect", () => {
     expect(header).toEqual([
       "peak", "assignment", "position_cm-1", "amplitude", "fwhm_cm-1", "hwhm_cm-1", "baseline",
       "r_squared", "reduced_chi2", "chi2", "aic", "bic", "method", "peak_shape", "sample_x", "sample_y",
+      "position_se_cm-1", "amplitude_se", "fwhm_se_cm-1", "at_limit", "notes",
     ]);
     expect(r1).toEqual([
       "1", "", "1350,25", "900,5", "30,25", "15,125", "12,5",
       "0,98765", "1,2345", "456,5", "-12,5", "-3,25", "lmfit", "lorentzian", "2", "3,5",
+      "0,125", "4,5", "0,25", "", "",
     ]);
     // ";" with "." numbers would split into columns but land as TEXT in that Excel
     expect(csv).not.toContain("1350.25");
@@ -171,13 +218,18 @@ describe("buildFitResultsJson", () => {
     expect(out.num_peaks).toBe(2);
     expect(out.baseline).toBe(12.5);
     expect(out.peaks).toHaveLength(2);
-    expect(out.peaks[0]).toEqual({ peak: 1, assignment: "D", position: 1350.25, amplitude: 900.5, fwhm: 30.25, eta: 1 });
+    expect(out.peaks[0]).toEqual({
+      peak: 1, assignment: "D", position: 1350.25, amplitude: 900.5, fwhm: 30.25, eta: 1,
+      standard_errors: { position: 0.125, amplitude: 4.5, fwhm: 0.25, eta: null }, at_limit: [],
+    });
+    expect(out.peaks[1]).toMatchObject({ standard_errors: { position: null, amplitude: 6.5, fwhm: null }, at_limit: ["position", "fwhm"] });
     expect(out.peaks[1].amplitude).toBeNull();
     expect(out.peaks[1].assignment).toBeNull();
     expect(out.stats.success).toBe(true);
     expect(out.stats.nfev).toBe(88);
     expect(out.popt).toHaveLength(9);
     expect(typeof out.exported_at).toBe("string");
+    expect(out.conditions.rigid_constraints).toEqual({ "1": { position: [1570, 1590] } });
   });
 });
 
@@ -194,13 +246,10 @@ describe("fitExportFilename", () => {
   });
 });
 
-// Review finding: results were labelled with the CURRENTLY selected sample point and
-// the live method / shape selectors, all of which can change after a fit.
+// Results were once labelled with the CURRENTLY selected sample point and the live
+// method / shape selectors, all of which can change after a fit.
 describe("fitExportMeta — label results with what was actually fitted", () => {
-  // What the page shows NOW: the user moved on to another pixel and flipped both selectors.
-  const live = { method: "curve_fit", peakShape: "gaussian", sampleCoords: [9, 9], dataMode: "map" } as const;
-
-  it("takes method, shape and sample point from the fit-time context, not the live UI", () => {
+  it("takes method, shape and sample point from the server's record of the fit", () => {
     const f = {
       ...fit(),
       fit_context: {
@@ -208,7 +257,7 @@ describe("fitExportMeta — label results with what was actually fitted", () => 
         data_mode: "collection", fitted_at: "2026-09-17T08:00:00+00:00",
       },
     } as FitResultResponse;
-    const meta = fitExportMeta(f, { ...live, sampleCoords: [9, 9] }, ["D", "G"]);
+    const meta = fitExportMeta(f, ["D", "G"]);
     expect(meta).toEqual({
       method: "lmfit", peakShape: "voigt", sampleCoords: [2, 3.5], dataMode: "collection", assignments: ["D", "G"],
     });
@@ -216,30 +265,21 @@ describe("fitExportMeta — label results with what was actually fitted", () => 
     const [header, r1] = parse(buildFitResultsCsv(f, meta));
     const at = (name: string) => r1[header.indexOf(name)];
     expect([at("method"), at("peak_shape"), at("sample_x"), at("sample_y")]).toEqual(["lmfit", "voigt", "2", "3.5"]);
-    expect(header).toContain("eta"); // the voigt layout, although the selector says gaussian
+    expect(header).toContain("eta"); // the voigt layout
     expect(fitExportFilename(meta, "csv")).toBe("nitida_fit_results_x2_y3p5.csv");
     expect(JSON.parse(buildFitResultsJson(f, meta)).sample_coords).toEqual([2, 3.5]);
   });
 
-  it("never substitutes the live selection for an unknown fitted point", () => {
+  it("leaves an unknown fitted point unknown", () => {
     const f = { ...fit(), fit_context: { method: "lmfit", peak_shape: "lorentzian", sample_coords: null } } as FitResultResponse;
-    expect(fitExportMeta(f, { ...live, sampleCoords: [9, 9] }).sampleCoords).toBeNull();
+    expect(fitExportMeta(f).sampleCoords).toBeNull();
     const bad = { ...fit(), fit_context: { method: "lmfit", peak_shape: "lorentzian", sample_coords: [1, Number.NaN] } } as unknown as FitResultResponse;
-    expect(fitExportMeta(bad, { ...live, sampleCoords: [9, 9] }).sampleCoords).toBeNull();
-  });
-
-  it("falls back to the page state only for a result without context", () => {
-    expect(fitExportMeta(fit(), { ...live, sampleCoords: [9, 9] })).toEqual({
-      method: "curve_fit", peakShape: "gaussian", sampleCoords: [9, 9], dataMode: "map", assignments: undefined,
-    });
-    expect(fitExportMeta({ fit_context: null }, { method: "lmfit", peakShape: "voigt" })).toEqual({
-      method: "lmfit", peakShape: "voigt", sampleCoords: null, dataMode: null, assignments: undefined,
-    });
+    expect(fitExportMeta(bad).sampleCoords).toBeNull();
   });
 });
 
 describe("buildFitResultsXlsxRequest", () => {
-  it("sends the same labels and metadata the CSV uses", () => {
+  it("sends the same peak names the CSV uses", () => {
     const f = fit();
     f.peaks[1].assignment = "G (literature)";
     const body = buildFitResultsXlsxRequest(
@@ -249,15 +289,12 @@ describe("buildFitResultsXlsxRequest", () => {
     );
     expect(body).toEqual({
       labels: ["D band", "G (literature)"],
-      method: "lmfit",
-      peak_shape: "lorentzian",
-      sample_coords: [2, 3.5],
       data_label: "BEC_Gr_2.txt",
     });
   });
 
   it("uses nulls for unknowns and omits an empty data label", () => {
     const body = buildFitResultsXlsxRequest(fit(), { method: "curve_fit", peakShape: "voigt", sampleCoords: null }, "  ");
-    expect(body).toEqual({ labels: [null, null], method: "curve_fit", peak_shape: "voigt", sample_coords: null });
+    expect(body).toEqual({ labels: [null, null] });
   });
 });

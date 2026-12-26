@@ -32,6 +32,14 @@ permissions:
   contents: write   # create releases + upload assets
 
 jobs:
+  # A key that has expired shows here, not after everything has been built.
+  may-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: gh api repos/zano97/nitida-releases --silent
+
   build:
     strategy:
       fail-fast: false
@@ -40,7 +48,8 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
-          - os: ubuntu-latest
+          # Not "latest": the program may not start on a Linux older than the one that built it.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             args: ""
           - os: windows-latest
@@ -80,7 +89,7 @@ jobs:
 
       # ---- Linux system deps for Tauri v2 (webkit2gtk 4.1) --------------
       - name: Install Linux dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -98,6 +107,16 @@ jobs:
           pip install -r backend/requirements.txt
           pip install "pyinstaller>=6.10" "pyinstaller-hooks-contrib>=2024.9"
           ( cd backend && python -m PyInstaller --clean --noconfirm nitida-backend.spec )
+
+      # The tests run on the source: a library that is missing in the package shows only here.
+      - name: Try the packaged engine
+        shell: bash
+        timeout-minutes: 15
+        run: python scripts/try_engine.py backend/dist/nitida-backend
+
+      - name: Put the engine into the app
+        shell: bash
+        run: |
           rm -rf frontend/src-tauri/nitida-backend
           cp -R backend/dist/nitida-backend frontend/src-tauri/nitida-backend
           echo "backend one-dir -> frontend/src-tauri/nitida-backend/"
@@ -157,12 +176,59 @@ jobs:
           # instead of losing a 25-minute build to a transient upload error.
           retryAttempts: 3
 
+  # What happens to a customer: this version is installed over the published one while that is open.
+  # Nothing is published when it fails. Pictures of what was on the screen are with the run.
+  try-app:
+    name: try-app (${{ matrix.kind }}, ${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            kind: setup.exe
+          - os: windows-latest
+            kind: msi
+          - os: ubuntu-24.04
+            kind: deb
+          - os: ubuntu-26.04
+            kind: deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy scipy h5py pillow
+      - name: Install a screen
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb openbox wmctrl
+      - name: Download the published installer and the new one
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download --repo zano97/nitida-releases --pattern '*${{ matrix.kind }}' --dir published
+          gh release download "${{ github.event.inputs.tag || github.ref_name }}" --repo "${{ github.repository }}" --pattern '*${{ matrix.kind }}' --dir new
+          ls -l published new
+      - name: Update, use, close, remove
+        run: ${{ runner.os == 'Linux' && 'dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24"' || '' }} python scripts/try_app.py published new pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures-${{ matrix.kind }}-${{ matrix.os }}
+          path: pictures
+          retention-days: 14
+
   # Mirror the freshly-built installers to the PUBLIC releases repo so the site
   # and customers can download them (the source repo is private, so its release
   # assets aren't publicly downloadable). Requires a PAT with contents:write on
   # zano97/nitida-releases, stored as the RELEASES_TOKEN secret.
   mirror-release:
-    needs: build
+    needs: [may-publish, build, try-app]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && !endsWith(github.ref_name, '-test')
     steps:

@@ -1,0 +1,494 @@
+[
+ {
+  "material": "GaS",
+  "peaks": [
+   {
+    "position": 188,
+    "expected": "A1g(1) (also written A1g or A1g^1; A1' in the monolayer, point group D3h): intralayer out-of-plane vibration, compression/stretching of the S-Ga-Ga-S layer along the c axis. First-order Raman mode of hexagonal beta-GaS (D6h).",
+    "source": "Chemical Vapor Deposition Growth of Two-Dimensional Monolayer Gallium Sulfide Crystals Using Hydrogen Reduction of Ga2S3, https://pmc.ncbi.nlm.nih.gov/articles/PMC6068597/ (188 cm-1, out-of-plane A1g(1)); Growth and Liquid-Phase Exfoliation of GaSe1-xSx Crystals, https://www.mdpi.com/1996-1944/15/20/7080 (188 cm-1, compression/stretching out-of-plane); Exploring the Thickness-Dependence of the Properties of Layered Gallium Sulfide, https://www.frontiersin.org/articles/10.3389/fchem.2021.781467/full (189 cm-1, A1g(1))"
+   },
+   {
+    "position": 295,
+    "expected": "E2g(1) (also written E2g or E2g^1; E' in the monolayer, D3h): intralayer in-plane (shear) vibration of the Ga and S atoms. The nearly degenerate E1g(2) at about 292 cm-1 (E'' in the monolayer) is usually contained in the same band, so E2g(1) with E1g(2) is also correct.",
+    "source": "Scalable van der Waals Photonics: High-Refractive-Index Gallium Sulfide Films with Single-Crystal Optical Properties, https://arxiv.org/pdf/2512.09255 (295 cm-1, E2g(1)); Exploring the Thickness-Dependence of the Properties of Layered Gallium Sulfide, https://www.frontiersin.org/articles/10.3389/fchem.2021.781467/full (E2g(1) 295.8, E1g(2) 291.8 cm-1); Chemical Vapor Deposition Growth of Two-Dimensional Monolayer Gallium Sulfide Crystals Using Hydrogen Reduction of Ga2S3, https://pmc.ncbi.nlm.nih.gov/articles/PMC6068597/ (in-plane E2g(1))"
+   },
+   {
+    "position": 360,
+    "expected": "A1g(2) (also written A1g or A1g^2; A1' in the monolayer, point group D3h): intralayer out-of-plane vibration along the c axis, compression/stretching of the atoms of the S-Ga-Ga-S layer; the high-frequency A1g mode.",
+    "source": "Chemical Vapor Deposition Growth of Two-Dimensional Monolayer Gallium Sulfide Crystals Using Hydrogen Reduction of Ga2S3, https://pmc.ncbi.nlm.nih.gov/articles/PMC6068597/ (360 cm-1, out-of-plane A1g(2)); Scalable van der Waals Photonics: High-Refractive-Index Gallium Sulfide Films with Single-Crystal Optical Properties, https://arxiv.org/pdf/2512.09255 (360 cm-1, A1g(2)); Growth and Liquid-Phase Exfoliation of GaSe1-xSx Crystals, https://www.mdpi.com/1996-1944/15/20/7080 (359 cm-1)"
+   }
+  ],
+  "traps": [
+   {
+    "position": 234,
+    "belongs_to": "Ga2S3 (monoclinic gallium sesquisulfide, the precursor of GaS growth and a possible second phase of gallium sulfide films): its main Raman band, A1 mode, vibration of the GaS4 tetrahedra. GaS itself has bands only at about 23, 75, 189, 292, 296 and 361 cm-1.",
+    "source": "Optically decomposed near-band-edge structure and excitonic transitions in Ga2S3, https://pmc.ncbi.nlm.nih.gov/articles/PMC4139941/ (main band 234 cm-1, A1); Ga2S3 as the precursor of GaS: Chemical Vapor Deposition Growth of Two-Dimensional Monolayer Gallium Sulfide Crystals Using Hydrogen Reduction of Ga2S3, https://pmc.ncbi.nlm.nih.gov/articles/PMC6068597/; full band list of GaS: https://www.frontiersin.org/articles/10.3389/fchem.2021.781467/full"
+   }
+  ]
+ },
+ {
+  "material": "NiPS3",
+  "peaks": [
+   {
+    "position": 176,
+    "expected": "Eg(2) (Eg in the D3d notation; a nearly degenerate Ag + Bg pair in the monoclinic C2/m, C2h, notation): in-plane vibration that involves the heavy Ni atoms (in-plane motion of the metal ions with deformation of the P2S6 units).",
+    "source": "Exfoliation and Raman Spectroscopic Fingerprint of Few-Layer NiPS3 Van der Waals Crystals, https://www.nature.com/articles/srep20904 (176 cm-1, in-plane main peak); Field Effect Transistor Based on Layered NiPS3, https://pmc.ncbi.nlm.nih.gov/articles/PMC5988702/ (176 cm-1, Eg(2)); Suppression of magnetic ordering in XXZ-type antiferromagnetic monolayer NiPS3, https://arxiv.org/pdf/1901.10890 (Ag/Bg pair, heavy Ni atoms)"
+   },
+   {
+    "position": 254,
+    "expected": "A1g(1) (A1g in the D3d notation; Ag in the monoclinic C2/m, C2h, notation): out-of-plane vibration of the S atoms of the P2S6 units (relatively rigid motion of the sulfur planes, which modulates the van der Waals gap); an internal mode of (P2S6)4-. It can have an asymmetric Fano line shape because it couples to the two-magnon continuum.",
+    "source": "Field Effect Transistor Based on Layered NiPS3, https://pmc.ncbi.nlm.nih.gov/articles/PMC5988702/ (253 cm-1, A1g(1)); Raman Spectroscopy of Layered Metal Chalcophosphates: From Structural Signatures to Quantum Phenomena, https://arxiv.org/pdf/2612.00812 (253 cm-1, out-of-plane vibration of the S atoms); Interlayer interaction and Davydov splitting in antiferromagnetic few-layer NiPS3, https://doi.org/10.1038/s41535-025-00788-x (A1g near 255 cm-1)"
+   },
+   {
+    "position": 384,
+    "expected": "A1g(2) (A1g in the D3d notation; Ag in the monoclinic C2/m, C2h, notation): symmetric stretching of the P-S bonds of the P2S6 units, out-of-plane, nu(PS3); also called the breathing mode of the P2S6 cluster or an internal vibration of (P2S6)4-.",
+    "source": "Field Effect Transistor Based on Layered NiPS3, https://pmc.ncbi.nlm.nih.gov/articles/PMC5988702/ (384 cm-1, symmetric stretching of the P-S bond in P2S6, A1g(2)); Raman Spectroscopy of Layered Metal Chalcophosphates: From Structural Signatures to Quantum Phenomena, https://arxiv.org/pdf/2612.00812 (symmetric out-of-plane stretching of the PS3 units; A1g breathing mode of the P2X6 cluster)"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "RuCl3",
+  "peaks": [
+   {
+    "position": 164,
+    "expected": "Eg (the second of the four Eg modes, also written Eg(2); D3d or R-3 notation). In the monoclinic C2/m notation it is a nearly degenerate Ag + Bg pair (the second Ag and the second Bg mode). In-plane relative motion of the Ru atoms. The mode couples to the magnetic excitations.",
+    "source": "Raman evidence for dimerization and Mott collapse in alpha-RuCl3 under pressures, https://arxiv.org/abs/1807.08211 (161 cm-1, Eg, Ru in-plane relative movement); Polarization-resolved Raman spectroscopy of alpha-RuCl3 and evidence of room temperature two-dimensional magnetic scattering, https://arxiv.org/abs/1908.01021 (Ag 164.2, Bg 165.8 cm-1); Possible Structural Transformation and Enhanced Magnetic Fluctuations in Exfoliated alpha-RuCl3, https://arxiv.org/abs/1709.00431 (164 cm-1, couples to magnetic excitations); Magnetic and spin-orbit exciton excitations in the honeycomb lattice compound RuBr3, Phys. Rev. B 106, 174430 (2022), https://link.aps.org/accepted/10.1103/PhysRevB.106.174430 (163.2 cm-1, Eg(2))"
+   },
+   {
+    "position": 296,
+    "expected": "Eg (the fourth and highest of the four Eg modes, also written Eg(4); D3d or R-3 notation). In the monoclinic C2/m notation it is a nearly degenerate Ag + Bg pair (the fifth Ag and the fifth Bg mode). Breathing of the Ru-Cl-Ru-Cl rings, a Ru-Cl vibration.",
+    "source": "Raman evidence for dimerization and Mott collapse in alpha-RuCl3 under pressures, https://arxiv.org/abs/1807.08211 (294 cm-1, Eg, Ru-Cl-Ru-Cl ring breathing); Polarization-resolved Raman spectroscopy of alpha-RuCl3 and evidence of room temperature two-dimensional magnetic scattering, https://arxiv.org/abs/1908.01021 (Ag 295.8, Bg 297.6 cm-1); Magnetic and spin-orbit exciton excitations in the honeycomb lattice compound RuBr3, Phys. Rev. B 106, 174430 (2022), https://link.aps.org/accepted/10.1103/PhysRevB.106.174430 (295.8 cm-1, Eg(4))"
+   },
+   {
+    "position": 311,
+    "expected": "A1g in the D3d notation; Ag in the R-3 notation (written Ag(2)) and in the monoclinic C2/m notation (written Ag(5) or counted as the sixth Ag mode). Symmetric breathing of the Cl-Ru-Cl layer (out-of-plane, Ru-Cl vibration).",
+    "source": "Raman evidence for dimerization and Mott collapse in alpha-RuCl3 under pressures, https://arxiv.org/abs/1807.08211 (310 cm-1, A1g, symmetrical layer breathing); Polarization-resolved Raman spectroscopy of alpha-RuCl3 and evidence of room temperature two-dimensional magnetic scattering, https://arxiv.org/abs/1908.01021 (Ag 313.1 cm-1); Magnetic and spin-orbit exciton excitations in the honeycomb lattice compound RuBr3, Phys. Rev. B 106, 174430 (2022), https://link.aps.org/accepted/10.1103/PhysRevB.106.174430 (311 cm-1, Ag(2))"
+   }
+  ],
+  "traps": [
+   {
+    "position": 520,
+    "belongs_to": "silicon, the substrate (first-order optical phonon of crystalline Si at 520-521 cm-1) of flakes exfoliated on SiO2/Si. RuCl3 has no first-order band above about 345 cm-1.",
+    "source": "Suppression of magnetic ordering in XXZ-type antiferromagnetic monolayer NiPS3, https://arxiv.org/pdf/1901.10890 (520 cm-1 silicon phonon peak of the SiO2/Si substrate); RuCl3 flakes on Si/SiO2: Possible Structural Transformation and Enhanced Magnetic Fluctuations in Exfoliated alpha-RuCl3, https://arxiv.org/abs/1709.00431; band list of RuCl3: https://arxiv.org/abs/1807.08211 and https://arxiv.org/abs/1908.01021"
+   }
+  ]
+ },
+ {
+  "material": "LiMn2O4",
+  "peaks": [
+   {
+    "position": 625,
+    "expected": "A1g: symmetric stretching of the Mn-O bonds in the MnO6 octahedra (Mn-O vibration, motion of the oxygen atoms); the strongest band of the spinel.",
+    "source": "Local Study of Lithiation and Degradation Paths in LiMn2O4 Battery Cathodes: Confocal Raman Microscopy Approach, https://www.mdpi.com/2313-0105/4/2/21 (A1g near 625 cm-1, Mn-O vibration in MnO6 octahedra); Raman spectroscopy study of in situ change in laser irradiated LiMn2O4, https://www.researching.cn/articles/OJfd49300eb3b234aa (626 cm-1, A1g, Mn-O stretching)"
+   },
+   {
+    "position": 583,
+    "expected": "F2g (= T2g): written F2g(3) when the three F2g modes are numbered from low to high wavenumber and F2g(1) when they are numbered from high to low. Mn-O vibration of the MnO6 octahedra (large motion of oxygen, small motion of manganese), linked to the Mn4+-O bonds; the shoulder of the A1g band.",
+    "source": "Local Study of Lithiation and Degradation Paths in LiMn2O4 Battery Cathodes: Confocal Raman Microscopy Approach, https://www.mdpi.com/2313-0105/4/2/21 (F2g(3), 580-596 cm-1); Raman spectroscopy study of in situ change in laser irradiated LiMn2O4, https://www.researching.cn/articles/OJfd49300eb3b234aa (584 cm-1, F2g(1)); Facile synthesis of 2D graphene oxide sheet enveloping ultrafine 1D LiMn2O4 as interconnected framework to enhance cathodic property for Li-ion battery, https://arxiv.org/pdf/1808.10150 (shoulder of Mn(IV)-O)"
+   },
+   {
+    "position": 483,
+    "expected": "F2g(2) (= T2g(2), F2g, T2g; the middle F2g mode in both numberings): Mn-O vibration of the MnO6 octahedra (large motion of oxygen, small motion of manganese).",
+    "source": "Local Study of Lithiation and Degradation Paths in LiMn2O4 Battery Cathodes: Confocal Raman Microscopy Approach, https://www.mdpi.com/2313-0105/4/2/21 (F2g(2), 480-486 cm-1)"
+   }
+  ],
+  "traps": [
+   {
+    "position": 1590,
+    "belongs_to": "carbon, the G band (E2g, in-plane C-C vibration of graphitic sp2 carbon) of the conductive carbon additive, carbon coating or graphene oxide of the electrode. LiMn2O4 has its bands between about 365 and 660 cm-1.",
+    "source": "Facile synthesis of 2D graphene oxide sheet enveloping ultrafine 1D LiMn2O4 as interconnected framework to enhance cathodic property for Li-ion battery, https://arxiv.org/pdf/1808.10150 (D and G bands of carbon at 1320 and 1593 cm-1 in the LiMn2O4 composite); band list of LiMn2O4: https://www.mdpi.com/2313-0105/4/2/21"
+   }
+  ]
+ },
+ {
+  "material": "NiO",
+  "peaks": [
+   {
+    "position": 570,
+    "expected": "One-phonon (1P, first-order) band, the LO phonon of NiO (1P LO, or TO + LO not resolved), Ni-O stretching/lattice vibration; a broad band, published at roughly 500-580 cm-1. First-order scattering is forbidden in perfect rock-salt NiO, so the band is disorder- or defect-activated (Ni vacancies, surface, small grains).",
+    "source": "Raman scattering in nanosized nickel oxide NiO, https://iopscience.iop.org/article/10.1088/1742-6596/93/1/012039 (one-phonon TO and LO modes near 570 cm-1, disorder-induced); Inelastic Light Scattering Spectroscopy of Magnons and Phonons in Nickel Oxide: Effects of Temperature, https://arxiv.org/abs/1702.04366 (LO phonon mode at about 520 cm-1 in a single crystal)"
+   },
+   {
+    "position": 1090,
+    "expected": "2LO: second-order, two-phonon (2P) scattering by the LO phonons, the overtone of the LO band.",
+    "source": "Raman scattering in nanosized nickel oxide NiO, https://iopscience.iop.org/article/10.1088/1742-6596/93/1/012039 (2LO, 1090 cm-1); Inelastic Light Scattering Spectroscopy of Magnons and Phonons in Nickel Oxide: Effects of Temperature, https://arxiv.org/abs/1702.04366 (2LO, 1100 cm-1)"
+   },
+   {
+    "position": 1490,
+    "expected": "Two-magnon (2M) scattering of antiferromagnetic NiO; a magnetic excitation, not a phonon.",
+    "source": "Raman scattering in nanosized nickel oxide NiO, https://iopscience.iop.org/article/10.1088/1742-6596/93/1/012039 (2M, 1490 cm-1); Inelastic Light Scattering Spectroscopy of Magnons and Phonons in Nickel Oxide: Effects of Temperature, https://arxiv.org/abs/1702.04366 (2M, 1500 cm-1)"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "MgAl2O4",
+  "peaks": [
+   {
+    "position": 408,
+    "expected": "Eg: bending vibration of the oxygen atoms of the tetrahedral MgO4 units (O-Mg-O bending); the strongest band of the normal spinel.",
+    "source": "Raman fingerprint of chromate, aluminate and ferrite spinels, https://air.unipr.it/bitstream/11381/2786455/6/Approved%20version%20-%20Spinels%20Raman%20fingerprint_JRS.pdf (408 cm-1, Eg, bending of oxygen in the T site); Optical Characteristics of MgAl2O4 Single Crystals Irradiated by 220 MeV Xe Ions, https://www.ncbi.nlm.nih.gov/pmc/articles/PMC10573163/ (408 cm-1, Eg)"
+   },
+   {
+    "position": 670,
+    "expected": "F2g(3) (= T2g(3), F2g, T2g; the highest F2g mode): asymmetric stretching/bending vibration of the oxygen atoms with respect to the tetrahedral cation (MgO4 units); its position depends on the octahedral cation (Al).",
+    "source": "Raman fingerprint of chromate, aluminate and ferrite spinels, https://air.unipr.it/bitstream/11381/2786455/6/Approved%20version%20-%20Spinels%20Raman%20fingerprint_JRS.pdf (670 cm-1, F2g(3)); Optical Characteristics of MgAl2O4 Single Crystals Irradiated by 220 MeV Xe Ions, https://www.ncbi.nlm.nih.gov/pmc/articles/PMC10573163/ (670 cm-1, F2g(3))"
+   },
+   {
+    "position": 768,
+    "expected": "A1g: symmetric stretching of the Mg-O bonds of the MgO4 tetrahedra (oxygen moves along the bond to the tetrahedral cation; internal vibration of the MgO4 units).",
+    "source": "Raman fingerprint of chromate, aluminate and ferrite spinels, https://air.unipr.it/bitstream/11381/2786455/6/Approved%20version%20-%20Spinels%20Raman%20fingerprint_JRS.pdf (768 cm-1, A1g, stretching of the MgO4 groups); Optical Characteristics of MgAl2O4 Single Crystals Irradiated by 220 MeV Xe Ions, https://www.ncbi.nlm.nih.gov/pmc/articles/PMC10573163/ (768 cm-1, A1g, internal vibration of the MgO4 units)"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "LiNbO3",
+  "peaks": [
+   {
+    "position": 152,
+    "expected": "E(TO1) (E symmetry, transverse optical, the lowest E mode): deformation of the NbO6 framework in the xy plane, Nb-O vibration with the Li and Nb ions out of phase.",
+    "source": "New Insights into Refractive Indices and Birefringence of Undoped and MgO-Doped Lithium Niobate Crystals at High Temperatures, https://arxiv.org/pdf/2504.08582 (152.3 cm-1, E(TO1)); Vibrational properties of LiNbO3 and LiTaO3 under uniaxial stress, https://arxiv.org/pdf/2210.14120 (150-151 cm-1, E(TO1)); Investigation of the Defect Structure of Congruent and Fe-Doped LiNbO3 Powders Synthesized by the Combustion Method, https://www.mdpi.com/1996-1944/10/4/380 (deformation of the NbO6 framework in the xy plane)"
+   },
+   {
+    "position": 633,
+    "expected": "A1(TO4) (A1 symmetry, transverse optical, the highest A1(TO) mode; also written A1(TO)): vibration of the NbO6 octahedra carried by the oxygen atoms, symmetric stretching of the Nb-O (Nb-O-Nb) bonds.",
+    "source": "Vibrational properties of LiNbO3 and LiTaO3 under uniaxial stress, https://arxiv.org/pdf/2210.14120 (633 cm-1, A1(TO4)); Investigation of the Defect Structure of Congruent and Fe-Doped LiNbO3 Powders Synthesized by the Combustion Method, https://www.mdpi.com/1996-1944/10/4/380 (633 cm-1, A1(TO4), NbO6 framework); The Fabrication of Lithium Niobate Nanostructures by Solvothermal Method for Photocatalysis Applications: A Comparative Study of the Effects of Solvents on Nanoparticle Properties, https://www.mdpi.com/2571-6131/7/4/100 (symmetric stretching of Nb-O-Nb bonds, A1-TO)"
+   },
+   {
+    "position": 872,
+    "expected": "A1(LO4) (A1 symmetry, longitudinal optical, the highest A1(LO) mode; also written A1(LO)): stretching of the Nb-O bonds of the NbO6 octahedra (antisymmetric Nb-O-Nb stretching). In powders it overlaps the close E(LO9) mode, so some papers write E(LO).",
+    "source": "New Insights into Refractive Indices and Birefringence of Undoped and MgO-Doped Lithium Niobate Crystals at High Temperatures, https://arxiv.org/pdf/2504.08582 (871.1 cm-1, A1(LO4)); Evolution of defect signatures at ferroelectric domain walls in Mg-doped LiNbO3, https://arxiv.org/pdf/1802.02767 (A1(LO4)); The Fabrication of Lithium Niobate Nanostructures by Solvothermal Method for Photocatalysis Applications: A Comparative Study of the Effects of Solvents on Nanoparticle Properties, https://www.mdpi.com/2571-6131/7/4/100 (875 cm-1, antisymmetric stretching of Nb-O-Nb, written E-LO)"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "CaWO4",
+  "peaks": [
+   {
+    "position": 911,
+    "expected": "nu1(Ag) (v1, Ag): symmetric stretching of the W-O bonds of the [WO4]2- tetrahedron; the strongest band of scheelite.",
+    "source": "Laser Induced Raman Spectra of Some Tungstates and Molybdates, https://nvlpubs.nist.gov/nistpubs/jres/72A/jresv72An1p81_A1b.pdf (911 cm-1, Ag, nu1); Study on Spectral Characteristics and Color Origin of Scheelite from Xuebaoding, Pingwu County, Sichuan Province, P.R. China, https://www.mdpi.com/2075-163X/12/11/1344 (911 cm-1, nu1 symmetric stretching of [WO4]2-)"
+   },
+   {
+    "position": 838,
+    "expected": "nu3(Bg) (v3, Bg): antisymmetric (asymmetric) stretching of the W-O bonds of the [WO4]2- tetrahedron.",
+    "source": "Laser Induced Raman Spectra of Some Tungstates and Molybdates, https://nvlpubs.nist.gov/nistpubs/jres/72A/jresv72An1p81_A1b.pdf (838 cm-1, Bg, nu3)"
+   },
+   {
+    "position": 333,
+    "expected": "nu2(Ag) (v2; the Ag and Bg components of nu2 are not resolved, so nu2(Ag + Bg) is also correct): (symmetric) bending of the O-W-O angles of the [WO4]2- tetrahedron.",
+    "source": "Laser Induced Raman Spectra of Some Tungstates and Molybdates, https://nvlpubs.nist.gov/nistpubs/jres/72A/jresv72An1p81_A1b.pdf (333 cm-1, Ag + Bg, nu2); Study on Spectral Characteristics and Color Origin of Scheelite from Xuebaoding, Pingwu County, Sichuan Province, P.R. China, https://www.mdpi.com/2075-163X/12/11/1344 (332 cm-1, nu2 bending of [WO4]2-)"
+   }
+  ],
+  "traps": [
+   {
+    "position": 878,
+    "belongs_to": "CaMoO4 (powellite), which forms a solid solution with scheelite: nu1(Ag), symmetric stretching of the Mo-O bonds of [MoO4]2-, its strongest band. CaWO4 has 838 and 911 cm-1 as the nearest bands.",
+    "source": "Laser Induced Raman Spectra of Some Tungstates and Molybdates, https://nvlpubs.nist.gov/nistpubs/jres/72A/jresv72An1p81_A1b.pdf (CaMoO4 878 cm-1; full band lists of both compounds); Syntheses, single crystal structure analyses and ultraviolet light emission of CaW1-xMoxO4 (x = 0.0-1.0) scheelite-powellite solid solutions, https://www.jstage.jst.go.jp/article/jmps/118/1/118_220901/_article/-char/en"
+   }
+  ]
+ },
+ {
+  "material": "pyrite",
+  "peaks": [
+   {
+    "position": 343,
+    "expected": "Eg: libration of the S2 dumbbells (S2 pairs, [S2]2-) of FeS2.",
+    "source": "Raman Spectroscopic Studies of Pyrite at High Pressure and High Temperature, https://www.mdpi.com/2075-163X/12/3/332 (342 cm-1, Eg, S2 libration); Electric toroidal octupolar symmetry in pyrite FeS2 probed by Raman optical activity, https://arxiv.org/pdf/2603.21756 (343 cm-1, Eg); Micro-Raman spectral characteristics and implication of FeS2 from Augen granites in west of Guangdong, https://pubmed.ncbi.nlm.nih.gov/25532341/ (344 cm-1, Eg, libration)"
+   },
+   {
+    "position": 379,
+    "expected": "Ag: in-phase (symmetric) S-S stretching of the S2 dumbbells ([S2]2-) of FeS2; some papers write Fe-[S2]2- stretching (Ag). The band covers the weak Tg(2) mode at 377 cm-1 (out-of-phase S-S stretching).",
+    "source": "Raman Spectroscopic Studies of Pyrite at High Pressure and High Temperature, https://www.mdpi.com/2075-163X/12/3/332 (378 cm-1, Ag, S-S in-phase stretching); Electric toroidal octupolar symmetry in pyrite FeS2 probed by Raman optical activity, https://arxiv.org/pdf/2603.21756 (379 cm-1, Ag); Micro-Raman spectral characteristics and implication of FeS2 from Augen granites in west of Guangdong, https://pubmed.ncbi.nlm.nih.gov/25532341/ (379 cm-1, Ag, Fe-[S2]2- stretching)"
+   },
+   {
+    "position": 430,
+    "expected": "Tg(3) (also written Tg or Fg): coupled libration and stretching of the S2 dumbbells ([S2]2-) of FeS2; some papers write only S-S stretching (Tg).",
+    "source": "Raman Spectroscopic Studies of Pyrite at High Pressure and High Temperature, https://www.mdpi.com/2075-163X/12/3/332 (429 cm-1, Tg(3), coupled libration and stretch); Electric toroidal octupolar symmetry in pyrite FeS2 probed by Raman optical activity, https://arxiv.org/pdf/2603.21756 (430 cm-1, Tg(3)); Micro-Raman spectral characteristics and implication of FeS2 from Augen granites in west of Guangdong, https://pubmed.ncbi.nlm.nih.gov/25532341/ (430 cm-1, Tg, S-S stretching)"
+   }
+  ],
+  "traps": [
+   {
+    "position": 323,
+    "belongs_to": "marcasite, the orthorhombic polymorph of FeS2 that grows together with pyrite; its two notable bands are at 322-323 and 384-386 cm-1. Pyrite has bands only at about 343, 350, 377, 379 and 430 cm-1.",
+    "source": "Synthetic control over polymorph formation in the d-band semiconductor system FeS2, https://arxiv.org/abs/2111.12440 (marcasite 322 and 384 cm-1, mixed samples of the two polymorphs); band list of pyrite: https://www.mdpi.com/2075-163X/12/3/332"
+   }
+  ]
+ },
+ {
+  "material": "jarosite",
+  "peaks": [
+   {
+    "position": 1007,
+    "expected": "nu1(SO4) (v1): symmetric stretching of the S-O bonds of the sulfate, SO4 2-; the strongest band.",
+    "source": "A Spectral Comparison of Jarosites Using Techniques Relevant to the Robotic Exploration of Biosignatures on Mars, https://pmc.ncbi.nlm.nih.gov/articles/PMC6316503/ (1007 cm-1, nu1); The weathering of a sulfide orebody: speciation and fate of some potential contaminants, https://escholarship.org/content/qt19s5w9fk/qt19s5w9fk.pdf (1008 cm-1)"
+   },
+   {
+    "position": 1102,
+    "expected": "nu3(SO4) (v3): antisymmetric (asymmetric) stretching of the S-O bonds of the sulfate, SO4 2-; the lower component of the split nu3.",
+    "source": "A Spectral Comparison of Jarosites Using Techniques Relevant to the Robotic Exploration of Biosignatures on Mars, https://pmc.ncbi.nlm.nih.gov/articles/PMC6316503/ (1095-1107 cm-1, nu3); The weathering of a sulfide orebody: speciation and fate of some potential contaminants, https://escholarship.org/content/qt19s5w9fk/qt19s5w9fk.pdf (1104-1105 cm-1, nu3)"
+   },
+   {
+    "position": 1153,
+    "expected": "nu3(SO4) (v3): antisymmetric (asymmetric) stretching of the S-O bonds of the sulfate, SO4 2-; the upper component of the split nu3.",
+    "source": "A Spectral Comparison of Jarosites Using Techniques Relevant to the Robotic Exploration of Biosignatures on Mars, https://pmc.ncbi.nlm.nih.gov/articles/PMC6316503/ (1154-1161 cm-1, nu3); The weathering of a sulfide orebody: speciation and fate of some potential contaminants, https://escholarship.org/content/qt19s5w9fk/qt19s5w9fk.pdf (1153 cm-1)"
+   }
+  ],
+  "traps": [
+   {
+    "position": 1320,
+    "belongs_to": "hematite (alpha-Fe2O3), found together with jarosite in weathered sulfide ores and ochres: its strong, broad second-order band at about 1306-1322 cm-1 (two-phonon 2Eu/2LO; older papers call it two-magnon scattering). Jarosite has no band of its own between about 1165 and 1580 cm-1.",
+    "source": "Dielectric and Raman Spectroscopy in Hematite crystallites across the Morin Transition, https://arxiv.org/pdf/1904.07299 (1320 cm-1, 2Eu); hematite band at 1306 cm-1 and jarosite in the same samples: The weathering of a sulfide orebody: speciation and fate of some potential contaminants, https://escholarship.org/content/qt19s5w9fk/qt19s5w9fk.pdf; band list of jarosite: https://pmc.ncbi.nlm.nih.gov/articles/PMC6316503/"
+   }
+  ]
+ },
+ {
+  "material": "PDMS",
+  "peaks": [
+   {
+    "position": 490,
+    "expected": "Si-O-Si symmetric stretching of the siloxane backbone, νs(Si-O-Si); also written simply Si-O-Si or Si-O stretching",
+    "source": "Inkjet Printable Polydimethylsiloxane for All-Inkjet-Printed Multilayered Soft Electrical Applications (ACS Appl. Mater. Interfaces 2020; 490 cm-1), https://doi.org/10.1021/acsami.9b19632 ; Barrier Diamond-like Carbon Coatings on Polydimethylsiloxane Substrate (Materials 2022; 488 cm-1), https://doi.org/10.3390/ma15113883"
+   },
+   {
+    "position": 708,
+    "expected": "Si-C symmetric stretching, νs(Si-C), of the Si(CH3)2 groups; also written symmetric C-Si-C stretching or simply Si-C stretching",
+    "source": "Barrier Diamond-like Carbon Coatings on Polydimethylsiloxane Substrate (Materials 2022; 708 cm-1), https://doi.org/10.3390/ma15113883 ; Inkjet Printable Polydimethylsiloxane for All-Inkjet-Printed Multilayered Soft Electrical Applications (ACS Appl. Mater. Interfaces 2020; 710 cm-1), https://doi.org/10.1021/acsami.9b19632"
+   },
+   {
+    "position": 2907,
+    "expected": "CH3 symmetric stretching, νs(CH3); also written symmetric C-H stretching of the methyl groups",
+    "source": "Barrier Diamond-like Carbon Coatings on Polydimethylsiloxane Substrate (Materials 2022; 2907 cm-1), https://doi.org/10.3390/ma15113883 ; Impact of Plasma Pre-Treatment on the Tribological Properties of DLC Coatings on PDMS Substrates (Materials 2021; 2907 cm-1), https://doi.org/10.3390/ma14020433 ; Inkjet Printable Polydimethylsiloxane for All-Inkjet-Printed Multilayered Soft Electrical Applications (ACS Appl. Mater. Interfaces 2020; 2904 cm-1), https://doi.org/10.1021/acsami.9b19632"
+   }
+  ],
+  "traps": [
+   {
+    "position": 520.5,
+    "belongs_to": "Crystalline silicon: first-order optical phonon (F2g, also written T2g) of the silicon wafer under a PDMS film, or of the silicon used to calibrate the spectrometer. PDMS has no band there (nearest 488-492 and 615-618 cm-1).",
+    "source": "Reliable estimation of Raman shift and its uncertainty for a non-doped Si substrate (NMIJ CRM 5606-a) (J. Raman Spectrosc. 2020; 520.45 +/- 0.28 cm-1), https://doi.org/10.1002/jrs.6003"
+   }
+  ]
+ },
+ {
+  "material": "PLA",
+  "peaks": [
+   {
+    "position": 873,
+    "expected": "C-COO stretching, ν(C-COO): stretching of the C-C bond between the CH group and the ester group; also written C-C stretching or skeletal (backbone) stretching",
+    "source": "Impact of the Graphite Fillers on the Thermal Processing of Graphite/Poly(lactic acid) Composites (Materials 2021), https://doi.org/10.3390/ma14185346 ; Time-Resolved Study of Nanomorphology and Nanomechanic Change of Early-Stage Mineralized Electrospun Poly(lactic acid) Fiber by Scanning Electron Microscopy, Raman Spectroscopy and Atomic Force Microscopy (Nanomaterials 2017), https://doi.org/10.3390/nano7080223"
+   },
+   {
+    "position": 1043,
+    "expected": "C-CH3 stretching, ν(C-CH3): stretching of the C-C bond to the methyl side group; also written C-C stretching",
+    "source": "Impact of the Graphite Fillers on the Thermal Processing of Graphite/Poly(lactic acid) Composites (Materials 2021), https://doi.org/10.3390/ma14185346 ; Thermal Behavior of Graphene Oxide Deposited on 3D-Printed Polylactic Acid for Photothermal Therapy: An Experimental-Numerical Analysis (J. Funct. Biomater. 2023), https://doi.org/10.3390/jfb14020080 ; Optical photothermal infrared spectroscopy with simultaneously acquired Raman spectroscopy for two-dimensional microplastic identification (Sci. Rep. 2022), https://doi.org/10.1038/s41598-022-23318-2"
+   },
+   {
+    "position": 1769,
+    "expected": "C=O stretching of the ester (carbonyl) group, ν(C=O)",
+    "source": "Impact of the Graphite Fillers on the Thermal Processing of Graphite/Poly(lactic acid) Composites (Materials 2021), https://doi.org/10.3390/ma14185346 ; Time-Resolved Study of Nanomorphology and Nanomechanic Change of Early-Stage Mineralized Electrospun Poly(lactic acid) Fiber by Scanning Electron Microscopy, Raman Spectroscopy and Atomic Force Microscopy (Nanomaterials 2017), https://doi.org/10.3390/nano7080223 ; Thermal Behavior of Graphene Oxide Deposited on 3D-Printed Polylactic Acid for Photothermal Therapy: An Experimental-Numerical Analysis (J. Funct. Biomater. 2023), https://doi.org/10.3390/jfb14020080"
+   }
+  ],
+  "traps": [
+   {
+    "position": 1580,
+    "belongs_to": "Graphite (or another sp2 carbon) used as a filler in PLA composites: G band, E2g in-plane stretching of the sp2 C-C bonds. PLA has no band there (nearest 1453-1455 and 1769 cm-1).",
+    "source": "Impact of the Graphite Fillers on the Thermal Processing of Graphite/Poly(lactic acid) Composites (Materials 2021), https://doi.org/10.3390/ma14185346"
+   }
+  ]
+ },
+ {
+  "material": "polycarbonate",
+  "peaks": [
+   {
+    "position": 888,
+    "expected": "O-C(O)-O stretching of the carbonate group, ν(O-C(O)-O); also written carbonate (C-O) stretching, and O-C(O)-C stretching in one of the sources",
+    "source": "Applications of Raman spectroscopy for microplastic detection and characterization: a comprehensive spectral reference (Environ. Sci. Pollut. Res. 2025; 887 cm-1), https://doi.org/10.1007/s11356-025-37224-3 ; Optical photothermal infrared spectroscopy with simultaneously acquired Raman spectroscopy for two-dimensional microplastic identification (Sci. Rep. 2022; 889 cm-1), https://doi.org/10.1038/s41598-022-23318-2"
+   },
+   {
+    "position": 1236,
+    "expected": "C-O-C stretching, ν(C-O-C), of the aryl carbonate linkage; also written C-O stretching",
+    "source": "Applications of Raman spectroscopy for microplastic detection and characterization: a comprehensive spectral reference (Environ. Sci. Pollut. Res. 2025; 1236 cm-1), https://doi.org/10.1007/s11356-025-37224-3 ; Optical photothermal infrared spectroscopy with simultaneously acquired Raman spectroscopy for two-dimensional microplastic identification (Sci. Rep. 2022; 1236 cm-1), https://doi.org/10.1038/s41598-022-23318-2"
+   },
+   {
+    "position": 1604,
+    "expected": "Phenyl (benzene) ring stretching: aromatic C=C / C-C stretching of the bisphenol-A rings",
+    "source": "Applications of Raman spectroscopy for microplastic detection and characterization: a comprehensive spectral reference (Environ. Sci. Pollut. Res. 2025), https://doi.org/10.1007/s11356-025-37224-3 ; Optical photothermal infrared spectroscopy with simultaneously acquired Raman spectroscopy for two-dimensional microplastic identification (Sci. Rep. 2022), https://doi.org/10.1038/s41598-022-23318-2"
+   }
+  ],
+  "traps": [
+   {
+    "position": 2239,
+    "belongs_to": "Nitrile C≡N stretching of the acrylonitrile units of ABS (or SAN), the usual blend partner in PC/ABS. Polycarbonate has no band there (nearest 1776 and the C-H stretching region above 2800 cm-1).",
+    "source": "Applications of Raman spectroscopy for microplastic detection and characterization: a comprehensive spectral reference (Environ. Sci. Pollut. Res. 2025; ABS C≡N at 2239 cm-1), https://doi.org/10.1007/s11356-025-37224-3 ; for the PC/ABS blends: Enhancing the Interface Behavior on Polycarbonate/Elastomeric Blends: Morphological, Structural, and Thermal Characterization (Polymers 2023), https://doi.org/10.3390/polym15071773"
+   }
+  ]
+ },
+ {
+  "material": "silk fibroin",
+  "peaks": [
+   {
+    "position": 1230,
+    "expected": "Amide III of the β-sheet structure (silk II): C-N stretching coupled with N-H in-plane bending of the peptide group",
+    "source": "Characterization of Ground Silk Fibroin through Comparison of Nanofibroin and Higher Order Structures (ACS Omega 2020), https://doi.org/10.1021/acsomega.0c01750 ; Vibrational Study on Structure and Bioactivity of Protein Fibers Grafted with Phosphorylated Methacrylates (Molecules 2021; 1229 cm-1), https://doi.org/10.3390/molecules26216487"
+   },
+   {
+    "position": 1450,
+    "expected": "CH2 bending (scissoring); also written CH2/CH3 bending or C-H deformation, δ(CH2), δ(CH3)",
+    "source": "Characterization of Ground Silk Fibroin through Comparison of Nanofibroin and Higher Order Structures (ACS Omega 2020; 1449 cm-1), https://doi.org/10.1021/acsomega.0c01750 ; Vibrational Study on Structure and Bioactivity of Protein Fibers Grafted with Phosphorylated Methacrylates (Molecules 2021), https://doi.org/10.3390/molecules26216487"
+   },
+   {
+    "position": 1666,
+    "expected": "Amide I: mainly C=O stretching of the peptide group; usually attributed to the β-sheet structure (silk II)",
+    "source": "Characterization of Ground Silk Fibroin through Comparison of Nanofibroin and Higher Order Structures (ACS Omega 2020), https://doi.org/10.1021/acsomega.0c01750 ; Vibrational Study on Structure and Bioactivity of Protein Fibers Grafted with Phosphorylated Methacrylates (Molecules 2021; 1667 cm-1), https://doi.org/10.3390/molecules26216487"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "acetonitrile",
+  "peaks": [
+   {
+    "position": 919,
+    "expected": "ν4 (A1), C-C stretching",
+    "source": "Position: McCreery Group, Raman Shift Frequency Standards / Raman Materials (ASTM E1840), https://www.chem.ualberta.ca/~mccreery/ramanmaterials.html ; name: NIST Chemistry WebBook, Acetonitrile, vibrational frequencies (Shimanouchi), https://webbook.nist.gov/cgi/cbook.cgi?ID=C75058&Mask=800"
+   },
+   {
+    "position": 2253.7,
+    "expected": "ν2 (A1), C≡N stretching (nitrile stretching)",
+    "source": "Position: McCreery Group, Raman Shift Frequency Standards / Raman Materials (ASTM E1840), https://www.chem.ualberta.ca/~mccreery/ramanmaterials.html ; name: NIST Chemistry WebBook, Acetonitrile, vibrational frequencies (Shimanouchi), https://webbook.nist.gov/cgi/cbook.cgi?ID=C75058&Mask=800"
+   },
+   {
+    "position": 2940.8,
+    "expected": "ν1 (A1), CH3 symmetric stretching; also written symmetric C-H stretching",
+    "source": "Position: McCreery Group, Raman Shift Frequency Standards / Raman Materials (ASTM E1840), https://www.chem.ualberta.ca/~mccreery/ramanmaterials.html ; name: NIST Chemistry WebBook, Acetonitrile, vibrational frequencies (Shimanouchi), https://webbook.nist.gov/cgi/cbook.cgi?ID=C75058&Mask=800"
+   }
+  ],
+  "traps": [
+   {
+    "position": 1003.6,
+    "belongs_to": "Toluene: ring breathing, the strongest band of toluene, in the 50/50 toluene/acetonitrile mixture used to calibrate spectrometers (ASTM E1840). Acetonitrile has no band there (nearest 919 and the weak CH3 rocking at 1041 cm-1).",
+    "source": "McCreery Group, Raman Shift Frequency Standards / Raman Materials (ASTM E1840), https://www.chem.ualberta.ca/~mccreery/ramanmaterials.html"
+   }
+  ]
+ },
+ {
+  "material": "methylene blue",
+  "peaks": [
+   {
+    "position": 449,
+    "expected": "C-N-C skeletal deformation (bending), δ(C-N-C), also given together with δ(C-S-C); skeletal deformation of the phenothiazine ring",
+    "source": "SERS Properties of Different Sized and Shaped Gold Nanoparticles Biosynthesized under Different Environmental Conditions by Neurospora crassa Extract (PLoS ONE 2013), https://doi.org/10.1371/journal.pone.0077486 ; Improved surface-enhanced Raman and catalytic activities of reduced graphene oxide-osmium hybrid nano thin films (R. Soc. Open Sci. 2017; 447 cm-1), https://doi.org/10.1098/rsos.170353"
+   },
+   {
+    "position": 502,
+    "expected": "C-N-C skeletal deformation (bending), δ(C-N-C); also written simply skeletal deformation of the ring",
+    "source": "SERS Properties of Different Sized and Shaped Gold Nanoparticles Biosynthesized under Different Environmental Conditions by Neurospora crassa Extract (PLoS ONE 2013), https://doi.org/10.1371/journal.pone.0077486 ; Improved surface-enhanced Raman and catalytic activities of reduced graphene oxide-osmium hybrid nano thin films (R. Soc. Open Sci. 2017; 501 cm-1), https://doi.org/10.1098/rsos.170353"
+   },
+   {
+    "position": 1624,
+    "expected": "C-C ring stretching, ν(C-C) of the aromatic / heterocyclic rings; also written C=C ring stretching",
+    "source": "Improved surface-enhanced Raman and catalytic activities of reduced graphene oxide-osmium hybrid nano thin films (R. Soc. Open Sci. 2017), https://doi.org/10.1098/rsos.170353 ; SERS Properties of Different Sized and Shaped Gold Nanoparticles Biosynthesized under Different Environmental Conditions by Neurospora crassa Extract (PLoS ONE 2013; 1626 cm-1), https://doi.org/10.1371/journal.pone.0077486"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "DMSO",
+  "peaks": [
+   {
+    "position": 667,
+    "expected": "C-S symmetric stretching, νs(C-S), also written symmetric C-S-C stretching, νs(CSC)",
+    "source": "Raman spectroscopy of dimethyl sulphoxide and deuterated dimethyl sulphoxide at 298 and 77 K (J. Raman Spectrosc. 2002), https://doi.org/10.1002/jrs.827 ; Ultrafast intramolecular proton transfer reactions and solvation dynamics of DMSO (Struct. Dyn. 2019), https://doi.org/10.1063/1.5129446"
+   },
+   {
+    "position": 698,
+    "expected": "C-S antisymmetric (asymmetric) stretching, νas(C-S), also written antisymmetric C-S-C stretching, νas(CSC)",
+    "source": "Raman spectroscopy of dimethyl sulphoxide and deuterated dimethyl sulphoxide at 298 and 77 K (J. Raman Spectrosc. 2002), https://doi.org/10.1002/jrs.827 ; Ultrafast intramolecular proton transfer reactions and solvation dynamics of DMSO (Struct. Dyn. 2019), https://doi.org/10.1063/1.5129446"
+   },
+   {
+    "position": 2913,
+    "expected": "CH3 symmetric stretching, νs(CH3); also written symmetric C-H stretching",
+    "source": "Raman spectroscopy of dimethyl sulphoxide and deuterated dimethyl sulphoxide at 298 and 77 K (J. Raman Spectrosc. 2002), https://doi.org/10.1002/jrs.827"
+   }
+  ],
+  "traps": []
+ },
+ {
+  "material": "cholesterol",
+  "peaks": [
+   {
+    "position": 701,
+    "expected": "Vibration of the steroid nucleus (sterol ring system): sterol / steroid ring mode, in-plane C=C deformation of the ring, C-C backbone modes of the sterol ring; the usual marker band of cholesterol",
+    "source": "Systems and methods for spectroscopy of biological tissue (US patent 7647092 B2; 702 cm-1, steroid nucleus), https://patents.google.com/patent/US7647092B2/en ; Spectroscopic Active Probes for Investigation of Lipid Transformation in Cells and Membranes (J. Phys. Chem. B 2026; 700 cm-1), https://doi.org/10.1021/acs.jpcb.5c05981 ; A Raman spectral marker for the iso-octyl chain structure of cholesterol (Anal. Sci. Adv. 2024; 701 cm-1), https://doi.org/10.1002/ansa.202300057 ; Ethanol-Guided Hybridization of Extracellular Vesicles with Liquid-Crystalline Lipid Nanoparticles (ACS Appl. Mater. Interfaces; 700 cm-1), https://doi.org/10.1021/acsami.5c22972"
+   },
+   {
+    "position": 1440,
+    "expected": "CH2/CH3 bending (deformation, scissoring), δ(CH2), δ(CH3); also written C-H bending",
+    "source": "Systems and methods for spectroscopy of biological tissue (US patent 7647092 B2; 1439 and 1443 cm-1), https://patents.google.com/patent/US7647092B2/en ; A Raman spectral marker for the iso-octyl chain structure of cholesterol (Anal. Sci. Adv. 2024; CH2 deformations at 1400-1500 cm-1), https://doi.org/10.1002/ansa.202300057"
+   },
+   {
+    "position": 1671,
+    "expected": "C=C stretching, ν(C=C), of the double bond in the sterol ring (C5=C6)",
+    "source": "Systems and methods for spectroscopy of biological tissue (US patent 7647092 B2; 1668 and 1671 cm-1), https://patents.google.com/patent/US7647092B2/en ; A Raman spectral marker for the iso-octyl chain structure of cholesterol (Anal. Sci. Adv. 2024; 1672 cm-1), https://doi.org/10.1002/ansa.202300057"
+   }
+  ],
+  "traps": [
+   {
+    "position": 1523,
+    "belongs_to": "Carotenoids (mainly beta-carotene) found together with cholesterol in atherosclerotic plaque: C=C stretching of the polyene chain (with the C-C stretching at 1157-1160 cm-1). Cholesterol has no band there (nearest 1439-1464 and 1667-1672 cm-1).",
+    "source": "Systems and methods for spectroscopy of biological tissue (US patent 7647092 B2), https://patents.google.com/patent/US7647092B2/en"
+   }
+  ]
+ },
+ {
+  "material": "NaNO3",
+  "peaks": [
+   {
+    "position": 185,
+    "expected": "Eg external (lattice) mode: libration (rotational oscillation) of the NO3- ions; librational lattice mode",
+    "source": "Raman Spectrum of Crystalline Sodium Nitrate (J. Chem. Phys. 1968), https://doi.org/10.1063/1.1669635 ; Temperature Dependence of the Linewidth of the Eg Modes of the Raman Spectra for NaNO3 Crystal (J. Spectrosc. Soc. Jpn. 1999; external Eg at 186 cm-1), https://doi.org/10.5111/bunkou.48.246"
+   },
+   {
+    "position": 1068,
+    "expected": "ν1 symmetric N-O stretching of NO3-; A1g in the crystal (A1' of the free ion)",
+    "source": "Uncovering the CO2 Capture Mechanism of NaNO3-Promoted MgO by 18O Isotope Labeling (JACS Au 2022), https://doi.org/10.1021/jacsau.2c00461 ; symmetry label from the isostructural nitrate: Raman Spectrum of Crystalline Lithium Nitrate (J. Chem. Phys. 1969), https://doi.org/10.1063/1.1672185"
+   },
+   {
+    "position": 1385,
+    "expected": "ν3 antisymmetric (asymmetric, doubly degenerate) N-O stretching of NO3-; Eg in the crystal (E' of the free ion)",
+    "source": "Temperature Dependence of the Linewidth of the Eg Modes of the Raman Spectra for NaNO3 Crystal (J. Spectrosc. Soc. Jpn. 1999; internal Eg), https://doi.org/10.5111/bunkou.48.246 ; Model structures of molten salt-promoted MgO to probe the mechanism of MgCO3 formation during CO2 capture at a solid-liquid interface (J. Mater. Chem. A 2022; asymmetric stretching), https://doi.org/10.1039/d2ta02897b ; ν3 (Eg) label from the isostructural nitrate: Raman Spectrum of Crystalline Lithium Nitrate (J. Chem. Phys. 1969), https://doi.org/10.1063/1.1672185"
+   }
+  ],
+  "traps": [
+   {
+    "position": 1094,
+    "belongs_to": "Magnesium carbonate (magnesite, MgCO3): ν1 symmetric stretching of CO3(2-), the product of CO2 capture on MgO promoted with NaNO3. NaNO3 has no band there (nearest 1068 cm-1).",
+    "source": "Model structures of molten salt-promoted MgO to probe the mechanism of MgCO3 formation during CO2 capture at a solid-liquid interface (J. Mater. Chem. A 2022), https://doi.org/10.1039/d2ta02897b ; Uncovering the CO2 Capture Mechanism of NaNO3-Promoted MgO by 18O Isotope Labeling (JACS Au 2022), https://doi.org/10.1021/jacsau.2c00461"
+   }
+  ]
+ },
+ {
+  "material": "pentacene",
+  "peaks": [
+   {
+    "position": 1158,
+    "expected": "C-H in-plane bending, δ(C-H); also written C-H deformation or C-H in-plane vibration",
+    "source": "Double Negative Differential Resistance Device Based on Hafnium Disulfide/Pentacene Hybrid Structure (Adv. Sci. 2020; 1157 cm-1), https://doi.org/10.1002/advs.202000991 ; Raman Identification of Polymorphs in Pentacene Films (Crystals 2016; 1154-1158 cm-1), https://www.mdpi.com/2073-4352/6/4/41"
+   },
+   {
+    "position": 1371,
+    "expected": "Ag, C-C stretching of the aromatic rings, in plane, along the short molecular axis; also written aromatic C-C (C=C) stretching",
+    "source": "Precise Characterisation of Molecular Orientation in a Single Crystal Field-Effect Transistor Using Polarised Raman Spectroscopy (Sci. Rep. 2016; Ag), https://doi.org/10.1038/srep33057 ; Double Negative Differential Resistance Device Based on Hafnium Disulfide/Pentacene Hybrid Structure (Adv. Sci. 2020; 1374 cm-1), https://doi.org/10.1002/advs.202000991"
+   },
+   {
+    "position": 1533,
+    "expected": "Ag, stretching of the aromatic rings: C-C (C=C) stretching, benzene ring stretching",
+    "source": "Study on solid structure of pentacene thin films using Raman imaging (J. Raman Spectrosc. 2012; ag), https://doi.org/10.1002/jrs.4090 ; Ultrafast and Sensitive Self-Powered Photodetector Based on Graphene/Pentacene Single Crystal Heterostructure with Weak Light Detection Capacity (Adv. Sci. 2022; ring stretching), https://doi.org/10.1002/advs.202204332"
+   }
+  ],
+  "traps": []
+ }
+]

@@ -792,35 +792,3 @@ def detect_peaks(raman_shift: np.ndarray, intensity: np.ndarray,
 
     all_peaks = sorted(all_peaks, key=lambda x: x['height'], reverse=True)
     return all_peaks
-
-
-def match_literature_peaks(detected_peaks: List[Dict[str, float]],
-                           literature_peaks: List[Dict[str, Any]],
-                           tolerance: float = 15.0) -> List[Dict[str, Any]]:
-    """Match detected peaks with literature peaks."""
-    matched_peaks = []
-
-    for lit_peak in literature_peaks:
-        best_match = None
-        min_diff = float('inf')
-
-        lit_position = lit_peak.get('position', 0)
-
-        for det_peak in detected_peaks:
-            diff = abs(det_peak['position'] - lit_position)
-            if diff < tolerance and diff < min_diff:
-                min_diff = diff
-                best_match = det_peak
-
-        if best_match:
-            matched_peak = {
-                'position': best_match['position'],
-                'literature_position': lit_position,
-                'height': best_match['height'],
-                'width': best_match['width'],
-                'assignment': lit_peak.get('assignment', 'Unknown'),
-                'source': lit_peak.get('source', None)
-            }
-            matched_peaks.append(matched_peak)
-
-    return matched_peaks

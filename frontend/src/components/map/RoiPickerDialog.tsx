@@ -1,157 +1,109 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Target, X } from "lucide-react";
 
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { PlotlyChart, type PlotlyPointEvent } from "@/components/charts/PlotlyChart";
+import { PlotlyChart } from "@/components/charts/PlotlyChart";
+import { pixelText } from "@/components/map/modelText";
+import { figureLabel } from "@/components/map/parameterNames";
+import { withTrace } from "@/components/map/ranges";
+import { useMapResults } from "@/components/map/useMapResults";
 import { getHeatmapPlot } from "@/api/visualization";
-import type { PlotlyJSON } from "@/types/api";
+import type { HeatmapPlotRequest, PlotlyJSON } from "@/types/api";
 
-interface RoiPickerDialogProps {
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-  parameter: string;
-  colorscale?: string;
-  onConfirm: (range: { xMin: number; xMax: number; yMin: number; yMax: number }) => void;
+/** A rectangle of pixels, its borders included, in μm. */
+export interface Region {
+  x: [number, number];
+  y: [number, number];
 }
 
-/**
- * Opens a compact heatmap of the active parameter and lets the user click two
- * pixels to define a rectangular ROI. min/max are sorted automatically so the
- * user can click any two opposite corners.
- */
-export function RoiPickerDialog({ open, onOpenChange, parameter, colorscale, onConfirm }: RoiPickerDialogProps) {
-  const [pts, setPts] = useState<[number, number][]>([]);
+/** Half of the distance between two pixels. */
+const halfStep = (places: number[]) =>
+  places.length > 1 ? (Math.max(...places) - Math.min(...places)) / (places.length - 1) / 2 : 0.5;
 
-  // Reset any previous picks each time the dialog opens.
-  useEffect(() => {
-    if (open) setPts([]);
-  }, [open]);
+/** The heatmap of a parameter, where two clicks choose a rectangle. Mounted while it is open. */
+export function RoiPickerDialog({ parameter, colorscale, onClose, onConfirm }: {
+  parameter: string;
+  colorscale: string;
+  onClose: () => void;
+  onConfirm: (region: Region) => void;
+}) {
+  const { results, peakNames, version } = useMapResults();
+  const [corners, setCorners] = useState<{ x: number; y: number }[]>([]);
+  const [first, second] = corners;
 
-  const { data: heatmap } = useQuery({
-    queryKey: ["viz", "heatmap-plot", "roi-picker", parameter, colorscale],
-    queryFn: () =>
-      getHeatmapPlot({
-        parameter,
-        colorscale: colorscale ?? "viridis",
-        show_grid: false,
-        show_values: false,
-      }),
-    enabled: open && !!parameter,
+  const name = figureLabel(parameter, peakNames);
+  const request: HeatmapPlotRequest = {
+    parameter, colorscale, colorbar_label: name, show_values: true,
+  };
+  const { data: heatmap, isFetching } = useQuery({
+    queryKey: ["viz", "heatmap-plot", request, version],
+    queryFn: () => getHeatmapPlot(request),
   });
 
-  // Overlay markers + ROI rectangle on top of the heatmap.
-  const augmentedFigure = useMemo(() => {
-    if (!heatmap) return null as PlotlyJSON | null;
-    const fig = structuredClone(heatmap) as any;
-    const shapes: any[] = Array.isArray(fig.layout?.shapes) ? [...fig.layout.shapes] : [];
-    const annotations: any[] = Array.isArray(fig.layout?.annotations) ? [...fig.layout.annotations] : [];
+  const [halfX, halfY] = useMemo(() => [halfStep(results?.x_values ?? []), halfStep(results?.y_values ?? [])], [results]);
+  const figure = useMemo((): PlotlyJSON | undefined => {
+    if (!heatmap) return undefined;
+    // Around the pixels, not through the middle of them. The first corner is a rectangle of one.
+    const { x, y } = second ?? first ?? { x: 0, y: 0 };
+    const around = first && {
+      type: "rect", x0: Math.min(first.x, x) - halfX, x1: Math.max(first.x, x) + halfX,
+      y0: Math.min(first.y, y) - halfY, y1: Math.max(first.y, y) + halfY,
+    };
+    return {
+      // A click on a cell carries this name, a click beside the map does not.
+      ...withTrace(heatmap, { name: "map" }),
+      layout: {
+        ...heatmap.layout,
+        // Who zoomed in to choose a corner stays there for the other one.
+        uirevision: "map",
+        // White under black is seen on every colour scale.
+        shapes: around ? [["#fff", 5], ["#111", 2]].map(([color, width]) => ({ ...around, line: { color, width } })) : [],
+      },
+    };
+  }, [heatmap, first, second, halfX, halfY]);
 
-    if (pts.length === 1) {
-      // Show a small crosshair on the first click so the user can see where
-      // the first corner landed.
-      const [x, y] = pts[0];
-      shapes.push({
-        type: "line", xref: "x", yref: "y",
-        x0: x, x1: x, y0: y, y1: y,
-        line: { color: "oklch(0.78 0.16 25)", width: 0, dash: "dot" },
-      });
-      annotations.push({
-        x, y, xref: "x", yref: "y",
-        text: "①", showarrow: false,
-        font: { color: "oklch(0.78 0.16 25)", size: 14, family: "IBM Plex Mono, monospace" },
-        bgcolor: "rgba(255,255,255,0.85)", bordercolor: "oklch(0.78 0.16 25)", borderpad: 2,
-      });
-    } else if (pts.length === 2) {
-      const [x0, y0] = pts[0];
-      const [x1, y1] = pts[1];
-      shapes.push({
-        type: "rect", xref: "x", yref: "y",
-        x0, x1, y0, y1,
-        fillcolor: "oklch(0.78 0.16 25 / 0.18)",
-        line: { color: "oklch(0.78 0.16 25)", width: 2, dash: "dash" },
-      });
-    }
-
-    fig.layout = { ...(fig.layout ?? {}), shapes, annotations, height: 420 };
-    return fig as PlotlyJSON;
-  }, [heatmap, pts]);
-
-  const handlePointClick = (e: PlotlyPointEvent) => {
-    if (pts.length >= 2) {
-      // Starting a new selection after two points already picked.
-      setPts([[e.x, e.y]]);
-    } else {
-      setPts([...pts, [e.x, e.y]]);
-    }
-  };
-
-  const canConfirm = pts.length === 2;
-
-  const handleConfirm = () => {
-    if (!canConfirm) return;
-    const [a, b] = pts;
+  const confirm = () => {
     onConfirm({
-      xMin: Math.min(a[0], b[0]),
-      xMax: Math.max(a[0], b[0]),
-      yMin: Math.min(a[1], b[1]),
-      yMax: Math.max(a[1], b[1]),
+      x: [Math.min(first.x, second.x), Math.max(first.x, second.x)],
+      y: [Math.min(first.y, second.y), Math.max(first.y, second.y)],
     });
-    onOpenChange(false);
+    onClose();
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base">
-            <Target className="h-4 w-4" />
-            Pick region of interest
+            <Target className="h-4 w-4" /> Choose an area of the map
           </DialogTitle>
           <DialogDescription>
-            {pts.length === 0 && <>Click two pixels on the map to define opposite corners of the ROI.</>}
-            {pts.length === 1 && <>First corner set — click a second pixel to complete the rectangle.</>}
-            {pts.length === 2 && <>ROI set. Confirm to restrict the mean to this area.</>}
+            {!first ? "Click two pixels: the opposite corners of the area."
+              : !second ? "First corner set. Click a second pixel to complete the rectangle."
+              : "Area set. Use it, or click again to choose another one."}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="mt-3">
-          <PlotlyChart figure={augmentedFigure} height={420} onPointClick={handlePointClick} />
-        </div>
+        <PlotlyChart figure={figure} height={420} loading={isFetching}
+          onPointClick={({ x, y, traceName }) => {
+            if (traceName) setCorners(second ? [{ x, y }] : [...corners, { x, y }]);
+          }} />
 
-        {pts.length > 0 && (
-          <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 8, letterSpacing: "0.04em" }}>
-            {pts.length >= 1 && (
-              <div>
-                ① X={pts[0][0].toFixed(1)} μm · Y={pts[0][1].toFixed(1)} μm
-              </div>
-            )}
-            {pts.length >= 2 && (
-              <div>
-                ② X={pts[1][0].toFixed(1)} μm · Y={pts[1][1].toFixed(1)} μm
-              </div>
-            )}
-          </div>
-        )}
+        {/* Always there: the buttons must not move under the mouse with the second click. */}
+        <p className="num min-h-4 text-xs text-muted-foreground">
+          {first && `From ${pixelText(first.x, first.y)}${second ? ` to ${pixelText(second.x, second.y)}` : ""} μm`}
+        </p>
 
-        <DialogFooter className="mt-4 flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => setPts([])} disabled={pts.length === 0}>
-            <X className="mr-1.5 h-3.5 w-3.5" /> Reset
+        <DialogFooter className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => setCorners([])} disabled={!first}>
+            <X className="h-3.5 w-3.5" /> Reset
           </Button>
-          <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button variant="accent" size="sm" onClick={handleConfirm} disabled={!canConfirm}>
-            Use this region
-          </Button>
+          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+          <Button variant="accent" size="sm" onClick={confirm} disabled={!second}>Use this area</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

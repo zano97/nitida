@@ -10,6 +10,8 @@ export default mergeConfig(
   defineConfig({
     test: {
       exclude: [...configDefaults.exclude, "**/._*", "**/node_modules-mac/**"],
+      setupFiles: "./vitest.setup.ts",
+      testTimeout: 30_000,
     },
   }),
 );

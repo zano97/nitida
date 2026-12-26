@@ -74,11 +74,10 @@ describe("CsvDialectSelect", () => {
 });
 
 describe("every page that writes a CSV", () => {
-  // A source check rather than a render: FitPage pulls in Plotly, the query
-  // client and the whole fitting API, and the thing worth pinning is simply that
-  // the control is on the page at all.
+  // A source check rather than a render: the thing worth pinning is simply that the
+  // control is there at all.
   const pages: Array<[string, string]> = [
-    ["the fit results export block", "pages/FitPage.tsx"],
+    ["the fit results export block", "components/fit/FitResults.tsx"],
     ["the map export panel", "components/map/MapExportPanel.tsx"],
   ];
 

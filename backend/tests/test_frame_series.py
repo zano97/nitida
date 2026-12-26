@@ -43,8 +43,9 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 import api.routes_data as routes_data  # noqa: E402
+from core.spectra import SpectraIndex  # noqa: E402
 from api.routes_data import (  # noqa: E402
-    _load_any, _read_text_file, get_spectrum_from_point,
+    _load_any, _read_text_file,
 )
 from io_utils.file_loader import (  # noqa: E402
     FRAME_HEADER_RE,
@@ -192,8 +193,10 @@ def test_square_count_becomes_row_major_map(tmp_path):
     pivot = res.pivot(index="y", columns="x", values="Intensity")
     assert pivot.shape == (4, 4) and not pivot.isna().any().any()
 
-    # frontend point lookup (0.5 tolerance, float drift)
-    assert len(get_spectrum_from_point(df, 2.3, 0.7)) == 50
+    # frontend point lookup (float drift)
+    index = SpectraIndex(df)
+    assert index.coords(index.nearest(2.3, 0.7)) == (2.0, 1.0)
+    assert len(index.spectrum(index.nearest(2.3, 0.7))[0]) == 50
 
     assert meta["frame_count"] == 16 and meta["points_per_frame"] == 50
     assert meta["grid_shape"] == [4, 4]
@@ -443,16 +446,8 @@ def test_latin1_bytes_do_not_break_loading(tmp_path):
 
 def _pretend_locale(monkeypatch, codec):
     """Make routes_data read text files like a Windows box whose ANSI code
-    page is ``codec``: ``open(path, 'r')`` without an explicit encoding
-    decodes with it (binary opens and explicit encodings are untouched)."""
-    real_open = open
-
-    def locale_open(file, mode="r", *args, **kwargs):
-        if "b" not in mode and kwargs.get("encoding") is None:
-            kwargs["encoding"] = codec
-        return real_open(file, mode, *args, **kwargs)
-
-    monkeypatch.setattr(routes_data, "open", locale_open, raising=False)
+    page is ``codec``."""
+    monkeypatch.setattr(routes_data.locale, "getpreferredencoding", lambda do_setlocale=True: codec)
 
 
 @pytest.mark.parametrize("codec", ["gbk", "big5", "cp949", "cp932", "cp1252"])
@@ -499,18 +494,38 @@ def test_utf16_and_utf32_files_load(tmp_path, monkeypatch, encoding, bom):
     np.testing.assert_allclose(_frame(df, 1, 1), _expected(5))
 
 
-def test_files_without_bom_are_read_exactly_as_before(tmp_path, monkeypatch):
-    """No BOM → locale codec + errors='replace', byte for byte today's read."""
+def test_files_without_bom_that_are_no_utf8(tmp_path, monkeypatch):
+    """The codec of the locale, undecodable bytes replaced. Where the locale is
+    UTF-8, on a Mac, the file was written by a Windows of Western Europe."""
     raw = "# 50 \u00b5W\r\n".encode("latin-1") + frames_text(16, eol="\r\n").encode()
     p = tmp_path / "plain.txt"
     p.write_bytes(raw)
-    with open(p, "r", errors="replace") as f:
-        legacy = f.read()
-    assert _read_text_file(str(p)) == legacy
+    for codec in ("utf-8", "UTF-8", "cp1252"):
+        _pretend_locale(monkeypatch, codec)
+        assert _read_text_file(str(p)).startswith("# 50 \u00b5W\nFrame 1\n")
 
     _pretend_locale(monkeypatch, "gbk")
     assert _read_text_file(str(p)) == raw.decode("gbk", errors="replace").replace("\r\n", "\n")
     assert _load_any(str(p), "plain.txt", "Auto", None)[1] == "map"
+
+
+@pytest.mark.parametrize("codec", ["cp1252", "gbk", "utf-8"])
+def test_utf8_without_bom_is_utf8_on_every_computer(tmp_path, monkeypatch, codec):
+    """What Python writes on Windows. The names of the samples are on every page: "3 \u00c2\u00b5m" used to be there."""
+    _pretend_locale(monkeypatch, codec)
+    names = ["3 \u00b5m", "\u03b3-Al\u2082O\u2083", "\u00e9chantillon"]
+    rows = "\n".join(f"{300 + n};{n % 7};{n % 5};{n % 3}" for n in range(40))
+    p = tmp_path / "names.csv"
+    p.write_bytes(";".join(["Raman shift", *names]).encode() + b"\n" + rows.encode())
+    assert _load_any(str(p), "names.csv", "Auto", None)[3]["spectrum_names"] == names
+
+
+def test_the_thousands_of_a_french_windows_on_a_mac(tmp_path, monkeypatch):
+    _pretend_locale(monkeypatch, "utf-8")
+    p = tmp_path / "excel.csv"
+    p.write_bytes("\n".join(f"{900 + n};1\u00a0{200 + n},5" for n in range(40)).encode("cp1252"))
+    data = _load_any(str(p), "excel.csv", "Auto", None)[0]
+    assert data["Intensity"].tolist() == [1200.5 + n for n in range(40)]
 
 
 def test_http_upload_and_load_path_sniff_the_bom(client, tmp_path, monkeypatch):

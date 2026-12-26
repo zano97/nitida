@@ -8,6 +8,7 @@ import asyncio
 import os
 import signal
 import sys
+import time
 
 import pytest
 
@@ -38,7 +39,7 @@ def _run_shutdown():
     async def _go():
         resp = await main.shutdown()
         # The endpoint schedules the real work behind a 0.3 s flush delay.
-        await asyncio.sleep(0.6)
+        await asyncio.gather(*asyncio.all_tasks() - {asyncio.current_task()}, return_exceptions=True)
         return resp
 
     return asyncio.run(_go())
@@ -77,3 +78,23 @@ def test_shutdown_without_server_still_sigints_on_posix(monkeypatch):
 
     assert kills == [(os.getpid(), signal.SIGINT)]
     assert exits == []
+
+
+@pytest.mark.parametrize("problem", [None, OSError("no room on the disk")])
+def test_everything_is_saved_before_the_port_closes(monkeypatch, problem):
+    """A closed port tells the updater, and the shell on Windows, that they may end the engine by force."""
+    fake = _FakeServer()
+    main.set_server(fake)
+    closing = []
+
+    class Manager:
+        def flush(self):
+            time.sleep(0.05)
+            closing.append(fake.should_exit)
+            if problem:
+                raise problem
+
+    monkeypatch.setattr(main, "get_session_manager", Manager)
+    _run_shutdown()
+    assert closing == [False]
+    assert fake.should_exit is True, "a save that fails must not keep the engine running"

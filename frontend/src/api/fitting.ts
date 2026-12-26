@@ -2,29 +2,48 @@ import { api } from "./client";
 import type {
   PeakDetectionRequest,
   DetectedPeak,
-  FitRequest,
+  FitMethod,
+  FitPreview,
   FitResultResponse,
   FitResultsExportRequest,
+  PeakModel,
 } from "@/types/api";
 
-export function detectPeaks(body: PeakDetectionRequest) {
-  return api.post<{ peaks: DetectedPeak[] }>("/fitting/detect", body);
+export function detectPeaks(body: PeakDetectionRequest, options?: { silent: boolean }) {
+  return api.post<{ peaks: DetectedPeak[] }>("/fitting/detect", body, options);
 }
 
-export function runFit(body: FitRequest) {
+/** The curve a fit of `body` would start from. Changes nothing on the server. */
+export function previewFit(body: PeakModel) {
+  return api.post<FitPreview>("/fitting/preview", body, { silent: true });
+}
+
+export function runFit(body: PeakModel) {
   return api.post<FitResultResponse>("/fitting/fit", body);
 }
 
-export function compareFits(body: FitRequest) {
-  return api.post<Record<string, unknown>>("/fitting/compare", body);
+export interface FitComparison {
+  /** seconds */
+  time: number;
+  r_squared: number;
+  rmse: number;
+  peaks: { amplitude: number; position: number; fwhm: number }[];
 }
 
+/** The same fit with every engine. The stored fit does not change. */
+export function compareFits(body: PeakModel) {
+  return api.post<Partial<Record<FitMethod, FitComparison>>>("/fitting/compare", body);
+}
+
+/** The stored fit, or null. */
 export function getFitResults() {
-  return api.get<FitResultResponse>("/fitting/results");
+  return api
+    .get<FitResultResponse | { has_fit: false }>("/fitting/results")
+    .then((r) => ("has_fit" in r ? null : r));
 }
 
 /**
- * The session's current fit as an Excel workbook (sheets "Peaks" + "Fit info").
+ * The session's current fit as an Excel workbook (sheets "Peaks" + "Fit conditions").
  * Real numeric cells, so it opens correctly whatever the locale's list / decimal
  * separators are — unlike a comma CSV in e.g. a Belgian or Italian Excel.
  * HTTP 400 when there is no fit. The file name is chosen by the caller: the
