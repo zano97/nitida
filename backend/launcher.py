@@ -55,13 +55,12 @@ if sys.stderr is None:
 # multiprocessing spawn safety — MUST BE FIRST
 # ---------------------------------------------------------------------------
 #
-# Map analysis uses `multiprocessing.Pool` with the `spawn` start method
-# (see backend/core/map_analysis.py). On macOS + Windows that means each
-# worker relaunches the bundled executable, which re-runs THIS file from
-# the top. Without `freeze_support()` the child processes hit our
-# `if __name__ == "__main__": main()` block and each tries to start a new
-# uvicorn server + pywebview splash window — resulting in 16 duplicate
-# "Nitida" Dock icons and port-binding races.
+# Nothing in Nitida starts processes any more, but a library might. On macOS
+# + Windows each worker relaunches the bundled executable, which re-runs
+# THIS file from the top. Without `freeze_support()` the child processes hit
+# our `if __name__ == "__main__": main()` block and each tries to start a new
+# uvicorn server + pywebview splash window — resulting in duplicate "Nitida"
+# Dock icons and port-binding races.
 #
 # Detection: a spawn child is launched with `--multiprocessing-fork` as the
 # first argument (see `multiprocessing.spawn.get_command_line`). We use
@@ -118,11 +117,9 @@ APP_VERSION = "0.1.0"
 def _is_main_process() -> bool:
     """True in the uvicorn/FastAPI parent, False in spawned mp workers.
 
-    Used to suppress duplicate setup-banner logs in every multiprocessing
-    worker (the Pool of 16 that map-analysis spawns would otherwise print
-    the same setup lines 17×). All setup CODE still runs in workers —
-    numba env vars must be configured there too — only the print() calls
-    are gated.
+    Used to suppress duplicate setup-banner logs in multiprocessing workers.
+    All setup CODE still runs in them — numba env vars must be configured
+    there too — only the print() calls are gated.
     """
     try:
         import multiprocessing as _mp

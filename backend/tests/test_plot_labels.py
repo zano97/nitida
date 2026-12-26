@@ -1,9 +1,8 @@
-"""Default labels built from a parameter name must stay literal.
+"""A label built from the name of a parameter must stay literal.
 
 The label formatter turns LaTeX-like text into Plotly HTML ("I_D/I_G" -> I<sub>D</sub>/...).
-Applied to an identifier it mangled every default map title: "peak1_pos" was drawn as
-"peak1<sub>p</sub>os" ("peak1ₚos") in the heatmap, the 3D surface and the profile cut,
-on screen and in every exported PNG/SVG. Text the user types is still formatted.
+Applied to an identifier it would mangle it: "peak1_pos" would be drawn as "peak1ₚos".
+Text the user types is formatted; a title is there only if the user typed one.
 """
 import pytest
 
@@ -12,44 +11,32 @@ from tests.test_export_data import _synthetic_map_results
 
 
 @pytest.fixture()
-def map_client(client):
+def figure(client):
     assert client.get("/api/data/info").status_code == 200
     session_manager.get_session(client.session_id).map_results = _synthetic_map_results()
-    return client
+
+    def ask(plot, **body):
+        reply = client.post(f"/api/viz/{plot}-plot", json=body)
+        assert reply.status_code == 200, reply.text
+        return reply.json()
+    return ask
 
 
-def _title(fig):
-    t = fig["layout"]["title"]
-    return t["text"] if isinstance(t, dict) else t
+@pytest.mark.parametrize("parameter", ["peak1_pos", "I_D/I_G"])
+def test_colour_bar_and_axis_have_the_literal_name_and_no_title_repeats_it(figure, parameter):
+    heatmap = figure("heatmap", parameter=parameter)
+    assert heatmap["data"][0]["colorbar"]["title"]["text"] == parameter
+    surface = figure("surface", parameter=parameter)
+    assert surface["layout"]["scene"]["zaxis"]["title"]["text"] == parameter
+    cut = figure("profile-cut", parameter=parameter, mode="mean_x")
+    assert cut["layout"]["yaxis"]["title"]["text"] == parameter
+    for fig in (heatmap, surface, cut):
+        assert not fig["layout"].get("title", {}).get("text")
 
 
-def test_heatmap_default_title_and_colorbar_are_the_literal_parameter_name(map_client):
-    r = map_client.post("/api/viz/heatmap-plot", json={"parameter": "peak1_pos"})
-    assert r.status_code == 200, r.text
-    fig = r.json()
-    assert _title(fig) == "peak1_pos"
-    assert fig["data"][0]["colorbar"]["title"]["text"] == "peak1_pos"
-    assert "<sub>" not in r.text
-
-
-def test_heatmap_user_label_is_still_latex_formatted(map_client):
-    r = map_client.post("/api/viz/heatmap-plot", json={
-        "parameter": "ratio_p1_p2", "title": "$I_D/I_G$", "colorbar_label": "I_{2D}"})
-    assert r.status_code == 200, r.text
-    fig = r.json()
-    assert _title(fig) == "I<sub>D</sub>/I<sub>G</sub>"
-    assert fig["data"][0]["colorbar"]["title"]["text"] == "I<sub>2D</sub>"
-
-
-def test_default_label_markup_is_escaped(map_client):
-    r = map_client.post("/api/viz/heatmap-plot", json={"parameter": "I_D/I_G"})
-    assert r.status_code == 200, r.text
-    assert _title(r.json()) == "I_D/I_G"
-
-
-def test_surface_default_title_and_z_axis_are_literal(map_client):
-    r = map_client.post("/api/viz/surface-plot", json={"parameter": "peak2_fwhm"})
-    assert r.status_code == 200, r.text
-    fig = r.json()
-    assert _title(fig) == "peak2_fwhm"
-    assert fig["layout"]["scene"]["zaxis"]["title"]["text"] == "peak2_fwhm"
+def test_what_the_user_types_is_formatted(figure):
+    typed = {"parameter": "ratio_p1_p2", "title": "$I_D/I_G$"}
+    heatmap = figure("heatmap", **typed, colorbar_label="I_{2D}")
+    assert heatmap["data"][0]["colorbar"]["title"]["text"] == "I<sub>2D</sub>"
+    for fig in (heatmap, figure("surface", **typed)):
+        assert fig["layout"]["title"]["text"] == "I<sub>D</sub>/I<sub>G</sub>"

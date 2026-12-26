@@ -142,26 +142,17 @@ def test_fit_plot_labels_and_fonts_reach_the_bottom_axis(client, fixtures_dir):
     assert layout["yaxis2"]["tickfont"]["size"] == 13
 
 
-def test_export_figure_html_follows_show_residuals(client, fixtures_dir):
-    """HTML export needs no image engine, so it exercises the rebuilt figure."""
+def test_the_figure_on_the_screen_is_saved_as_a_page(client, fixtures_dir):
     _upload_and_fit(client, fixtures_dir, with_background=True)
+    figure = client.post("/api/viz/fit-plot", json={"show_residuals": True}).json()
+    next(trace for trace in figure["data"] if trace.get("name") == "Peak 1")["name"] = "Renamed by the user"
+    figure["layout"]["xaxis2"]["range"] = [1111.5, 1222.5]
 
-    def export(plot_type, request_body):
-        return client.post("/api/viz/export-figure", json={
-            "plot_type": plot_type, "format": "html", "request_body": request_body,
-        })
-
-    resp = export("fit", {"show_residuals": True})
+    resp = client.post("/api/viz/export-figure", json={k: figure.get(k) for k in ("data", "layout", "config")})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/html")
-    assert b"Residuals" in resp.content
-    # The export is now built from the same inputs as the on-screen figure
-    assert b"Polynomial Background" in resp.content
+    for written in ("Renamed by the user", "Polynomial Background", "Residuals", "1111.5"):
+        assert written.encode() in resp.content
 
-    resp = export("fit", {"show_residuals": False})
-    assert resp.status_code == 200
-    assert b"Residuals" not in resp.content
-
-    resp = export("publication_fit", {"show_residuals": True})
-    assert resp.status_code == 200
-    assert b"Residuals" not in resp.content
+    resp = client.post("/api/viz/export-figure", json={"data": [{"type": "no such kind"}]})
+    assert resp.status_code == 400

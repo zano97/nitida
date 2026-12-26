@@ -23,8 +23,14 @@ concurrency:
 
 jobs:
   backend:
-    name: backend (pytest)
-    runs-on: ubuntu-latest
+    name: backend (pytest, ${{ matrix.os }})
+    # Windows as well: open files, paths and processes follow other rules there,
+    # and saved workspaces and the shutdown depend on them.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,10 +63,8 @@ jobs:
         working-directory: frontend
         run: npx vitest run
 
-      # `npm run build` compiles with `tsc -b --noCheck`, so a type error has
-      # never blocked a release — this step is the only thing in CI that sees
-      # one. The four that had accumulated behind it (RoiPickerDialog,
-      # licenseStore, SettingsPage, appStore) are fixed, so it starts green.
+      # `npm run build` does not look at the types: only this step sees a
+      # type error.
       - name: Type-check
         working-directory: frontend
         run: npm run lint
@@ -126,9 +130,10 @@ jobs:
           mkdir -p frontend/src-tauri/nitida-backend
           touch frontend/src-tauri/nitida-backend/.gitkeep
 
+      # --locked: fails when Cargo.lock was not committed after a change of Cargo.toml.
       - name: cargo check
         working-directory: frontend/src-tauri
-        run: cargo check --all-targets
+        run: cargo check --all-targets --locked
 
       # `cargo check` compiles the tests but never runs them, and the one test
       # that matters here spawns a grandchild the way the backend's Pool does

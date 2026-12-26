@@ -1,3 +1,5 @@
+> A checklist from the move away from the old Streamlit app. Nitida has changed since then: see [`README.md`](README.md).
+
 # Nitida — Feature parity checklist
 
 This checklist tracks every feature of the legacy Streamlit app (`legacy/app.py`,
@@ -77,7 +79,7 @@ FastAPI + React architecture.
 - [x] View spectrum at coordinates (3 tabs: Original / Processed / Fitted)
 - [x] **Refit single point from spectrum viewer** with per-peak parameter sliders (amplitude, position, width) + global baseline — pre-filled from current fit → updates map in place
 - [x] Export CSV (single param), XLSX (all params, sheet names ≤31)
-- [x] Export PNG high-res (via kaleido)
+- [x] Export PNG high-res
 - [x] Export HTML interactive
 - [x] Custom parameter calculator: available list, quick templates, safe `eval` sandbox (numpy whitelist)
 

@@ -1,65 +1,33 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Sigma, ArrowRight, AlertTriangle } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { Sigma } from "lucide-react";
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHead } from "@/components/ui/PageHead";
-import { Section } from "@/components/common/Section";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/common/EmptyState";
-
-import { useAppStore } from "@/store/appStore";
-import { getDataInfo } from "@/api/data";
-import { getCapabilities } from "@/api/mva";
-
-import { FeaturePanel } from "@/components/mva/FeaturePanel";
-import { PreprocessingPanel } from "@/components/mva/PreprocessingPanel";
-import { UnsupervisedPanel } from "@/components/mva/UnsupervisedPanel";
 import { ClusteringPanel } from "@/components/mva/ClusteringPanel";
 import { CorrelationPanel } from "@/components/mva/CorrelationPanel";
+import { FeaturePanel } from "@/components/mva/FeaturePanel";
+import type { MvaSlice } from "@/components/mva/state";
 import { SupervisedPanel } from "@/components/mva/SupervisedPanel";
+import { UnsupervisedPanel } from "@/components/mva/UnsupervisedPanel";
+import { getDataInfo } from "@/api/data";
+import { getCapabilities } from "@/api/mva";
+import { useAppStore } from "@/store/appStore";
 
-/**
- * Top-level Multivariate Analysis page.
- *
- * The page is gated on "background subtracted + crop applied + enough
- * spectra"; until those prerequisites are satisfied we render an informative
- * gate rather than the workbench. Once past the gate, a 6-tab workbench is
- * rendered (feature / preprocess / unsupervised / clustering / correlation /
- * supervised) with state driven off the `mva` slice of the app store.
- */
 export function MultivariatePage() {
-  const navigate = useNavigate();
-  const activeTab = useAppStore((s) => s.mva.activeTab);
-  const setActiveTab = useAppStore((s) => s.setMvaActiveTab);
-  const clearRuntime = useAppStore((s) => s.clearMvaRuntime);
-
+  const { activeTab, data_version } = useAppStore((s) => s.mva);
+  const setMva = useAppStore((s) => s.setMva);
+  const matchResults = useAppStore((s) => s.matchMvaResults);
   const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo });
-  const { data: caps } = useQuery({
-    queryKey: ["mva", "capabilities"],
-    queryFn: getCapabilities,
-    staleTime: 60_000,
-  });
+  const { data: capabilities } = useQuery({ queryKey: ["mva", "capabilities"], queryFn: getCapabilities });
 
-  // Invalidate runtime state ONLY when the upstream preprocess signature
-  // actually changes (i.e. user re-applied background / crop etc.).
-  // We skip the first render so state persists across page navigations
-  // within the same session.
-  const mvaVersion = (info as any)?.mva_version ?? 0;
-  const lastSeenVersion = useRef<number | null>(null);
-  useEffect(() => {
-    if (lastSeenVersion.current === null) {
-      lastSeenVersion.current = mvaVersion;
-      return;
-    }
-    if (lastSeenVersion.current !== mvaVersion) {
-      lastSeenVersion.current = mvaVersion;
-      clearRuntime();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mvaVersion]);
+  // The server drops the results whose data change: all of them with a new background or crop, the ones of
+  // the peak parameters with a new map. What was running when the program was closed has none.
+  const { mva_version: version, mva_results: known } = info ?? {};
+  useLayoutEffect(() => {
+    if (version !== undefined && version !== data_version) matchResults(version, known ?? []);
+  }, [version, known, data_version, matchResults]);
 
   if (!info?.loaded) {
     return (
@@ -70,91 +38,37 @@ export function MultivariatePage() {
       />
     );
   }
-
-  const prereqOk = !!info.background_subtracted && !!info.has_crop;
-  const dataMode = info.data_mode ?? "map";
-  if (dataMode === "single") {
+  if (info.data_mode === "single") {
     return (
       <EmptyState
         icon={Sigma}
         title="Single spectrum loaded"
-        description="Multivariate analysis requires a collection or map (n ≥ 3 spectra). Load more data to enable this tab."
+        description="Multivariate analysis compares spectra with each other. Load a map or a collection of at least 3."
       />
     );
   }
 
-  if (!prereqOk) {
-    return (
-      <Section title="Multivariate analysis" description="Preprocessing prerequisites are required first.">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              Preprocessing required
-            </CardTitle>
-            <CardDescription>
-              Multivariate analysis requires background subtraction and a cropped
-              region. Complete these steps then return.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="flex gap-2">
-              {!info.background_subtracted && (
-                <Button onClick={() => navigate("/background")}>
-                  Go to Background <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                </Button>
-              )}
-              {!info.has_crop && (
-                <Button onClick={() => navigate("/crop")} variant={info.background_subtracted ? "default" : "outline"}>
-                  Go to Crop <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </Section>
-    );
-  }
-
+  // Nothing is asked for before it is known what there is.
+  if (data_version === null) return null;
   return (
     <div className="space-y-6">
       <PageHead
-        eyebrow="Tool"
+        eyebrow="Step 06 · Statistics"
         title="Multivariate analysis"
-        desc="Build a feature matrix, apply preprocessing, and run decompositions, clustering, correlation or PLS-DA on your spectra."
+        desc="Compare all the spectra at once: look for components, clusters, correlations or classes."
       />
-      {/* Scope banner */}
-      <Card>
-        <CardContent className="py-3">
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-xs">
-            <span><span className="text-muted-foreground">Data mode:</span> <span className="font-mono">{dataMode}</span></span>
-            <span><span className="text-muted-foreground">Has fit:</span> <span className="font-mono">{info.has_fit ? "yes" : "no"}</span></span>
-            <span><span className="text-muted-foreground">Has map results:</span> <span className="font-mono">{info.has_map_results ? "yes" : "no"}</span></span>
-            <span className="ml-auto text-muted-foreground">
-              sklearn {caps?.sklearn ?? "?"}{" "}
-              · umap {caps?.umap ? "on" : "off"}{" "}
-              · hdbscan {caps?.hdbscan ? "on" : "off"}{" "}
-              · pymcr {caps?.pymcr ? "on" : "off"}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="mt-4">
-        <TabsList className="grid w-full grid-cols-6">
-          <TabsTrigger value="feature">Feature</TabsTrigger>
-          <TabsTrigger value="preprocess">Preprocess</TabsTrigger>
-          <TabsTrigger value="unsupervised">Unsupervised</TabsTrigger>
-          <TabsTrigger value="clustering">Clustering</TabsTrigger>
+      <FeaturePanel info={info} />
+      <Tabs value={activeTab} onValueChange={(tab) => setMva({ activeTab: tab as MvaSlice["activeTab"] })}>
+        <TabsList className="grid w-full grid-cols-4">
+          <TabsTrigger value="unsupervised">Components</TabsTrigger>
+          <TabsTrigger value="clustering">Clusters</TabsTrigger>
           <TabsTrigger value="correlation">Correlation</TabsTrigger>
-          <TabsTrigger value="supervised">PLS-DA</TabsTrigger>
+          <TabsTrigger value="supervised">Classes</TabsTrigger>
         </TabsList>
-        <TabsContent value="feature"><FeaturePanel dataMode={dataMode} /></TabsContent>
-        <TabsContent value="preprocess"><PreprocessingPanel /></TabsContent>
-        <TabsContent value="unsupervised"><UnsupervisedPanel caps={caps ?? null} dataMode={dataMode} /></TabsContent>
-        <TabsContent value="clustering"><ClusteringPanel caps={caps ?? null} dataMode={dataMode} /></TabsContent>
+        <TabsContent value="unsupervised"><UnsupervisedPanel capabilities={capabilities} /></TabsContent>
+        <TabsContent value="clustering"><ClusteringPanel capabilities={capabilities} /></TabsContent>
         <TabsContent value="correlation"><CorrelationPanel /></TabsContent>
-        <TabsContent value="supervised"><SupervisedPanel /></TabsContent>
+        <TabsContent value="supervised"><SupervisedPanel count={info.num_spectra ?? 0} /></TabsContent>
       </Tabs>
     </div>
   );

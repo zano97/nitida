@@ -14,16 +14,8 @@ export interface FitExportMeta {
   /** (x, y) of the fitted spectrum, when known. */
   sampleCoords?: [number, number] | null;
   dataMode?: string | null;
-  /** User-entered peak labels, indexed like `fit.peaks`. */
+  /** Peak names, indexed like `fit.peaks`. */
   assignments?: Record<number, string | undefined> | (string | undefined)[];
-}
-
-/** What the page knows right now — used ONLY when the fit carries no `fit_context`. */
-export interface FitExportFallback {
-  method: FitMethod;
-  peakShape: PeakShape;
-  sampleCoords?: [number, number] | null;
-  dataMode?: string | null;
 }
 
 function coordPair(value: unknown): [number, number] | null {
@@ -35,36 +27,20 @@ function coordPair(value: unknown): [number, number] | null {
 }
 
 /**
- * Metadata that labels an export: what the fit was ACTUALLY run on and with.
- *
- * The backend records method, peak shape and the fitted sample point when the fit
- * runs and returns them with every fit result (`fit.fit_context`), so they travel
- * with the result through the react-query cache, a page unmount and an app reload,
- * and vanish with the fit when a new dataset is loaded. The page's live selectors
- * and the currently selected sample point can all change after a fit without a
- * refit, so they are only a fallback for a result that has no context.
+ * Metadata that labels an export: what the fit was ACTUALLY run on and with, as the
+ * server recorded it. The selectors of the page and the selected sample point can all
+ * change after a fit, so they are never used here.
  */
 export function fitExportMeta(
   fit: Pick<FitResultResponse, "fit_context">,
-  fallback: FitExportFallback,
   assignments?: FitExportMeta["assignments"],
 ): FitExportMeta {
   const ctx = fit.fit_context;
-  if (ctx) {
-    return {
-      method: ctx.method ?? fallback.method,
-      peakShape: ctx.peak_shape ?? fallback.peakShape,
-      // A context without coordinates means "unknown" — never the live selection.
-      sampleCoords: coordPair(ctx.sample_coords),
-      dataMode: ctx.data_mode ?? fallback.dataMode ?? null,
-      assignments,
-    };
-  }
   return {
-    method: fallback.method,
-    peakShape: fallback.peakShape,
-    sampleCoords: coordPair(fallback.sampleCoords),
-    dataMode: fallback.dataMode ?? null,
+    method: ctx.method,
+    peakShape: ctx.peak_shape,
+    sampleCoords: coordPair(ctx.sample_coords),
+    dataMode: ctx.data_mode ?? null,
     assignments,
   };
 }
@@ -117,10 +93,19 @@ function widthColumn(shape: PeakShape): string | null {
   return null;
 }
 
+/** The standard errors: column of the CSV and quantity. */
+const errorColumns = (shape: PeakShape) => [
+  ["position_se_cm-1", "position"],
+  ["amplitude_se", "amplitude"],
+  ["fwhm_se_cm-1", "fwhm"],
+  ...(shape === "voigt" ? [["eta_se", "eta"] as const] : []),
+] as const;
+
 /**
  * One rectangular table, one row per peak; fit-level values are repeated on every
  * row so files from several samples can simply be concatenated.
  * Numbers keep full precision; missing / non-finite values are empty cells.
+ * The errors, the limits and the notices come last: what reads the other columns by their place still finds them.
  * `dialect` decides the separator AND the decimal mark — they always travel
  * together, see lib/csvDialect.ts.
  */
@@ -131,6 +116,7 @@ export function buildFitResultsCsv(
 ): string {
   const voigt = meta.peakShape === "voigt";
   const widthCol = widthColumn(meta.peakShape);
+  const errors = errorColumns(meta.peakShape);
   const stats = (fit.stats ?? {}) as Record<string, unknown>;
   const n = (value: unknown) => num(value, dialect.decimal);
   const c = (value: string) => cell(value, dialect.delimiter);
@@ -153,6 +139,9 @@ export function buildFitResultsCsv(
     "peak_shape",
     "sample_x",
     "sample_y",
+    ...errors.map(([column]) => column),
+    "at_limit",
+    "notes",
   ];
 
   const shared = [
@@ -168,6 +157,9 @@ export function buildFitResultsCsv(
     n(meta.sampleCoords?.[1]),
   ];
 
+  // Written as in the header: most of these files have no byte-order mark.
+  const notes = c(fit.warnings.join(" ").replace(/cm⁻¹/g, "cm-1"));
+
   const rows = fit.peaks.map((pk, i) =>
     [
       String(i + 1),
@@ -178,6 +170,9 @@ export function buildFitResultsCsv(
       ...(voigt ? [n(pk.eta)] : []),
       ...(widthCol ? [n(pk.sigma)] : []),
       ...shared,
+      ...errors.map(([, quantity]) => n(pk.stderr?.[quantity])),
+      (pk.at_limit ?? []).join(" "),
+      notes,
     ].join(dialect.delimiter),
   );
 
@@ -212,7 +207,15 @@ export function buildFitResultsJson(fit: FitResultResponse, meta: FitExportMeta)
         amplitude: finiteOrNull(pk.amplitude),
         fwhm: finiteOrNull(pk.fwhm),
         ...(voigt ? { eta: finiteOrNull(pk.eta) } : {}),
+        standard_errors: Object.fromEntries(
+          errorColumns(meta.peakShape).map(([, quantity]) => [quantity, finiteOrNull(pk.stderr?.[quantity])]),
+        ),
+        // A value that stopped there is not a measured one, and has no error.
+        at_limit: pk.at_limit ?? [],
       })),
+      // Start values, limits and options of the fit, as in the "Fit conditions" sheet.
+      conditions: fit.spec,
+      warnings: fit.warnings,
       // [amplitude, position, width, extra] × N + [baseline] — see backend/core/fitting.py
       popt: fit.popt.map(finiteOrNull),
     },
@@ -221,7 +224,7 @@ export function buildFitResultsJson(fit: FitResultResponse, meta: FitExportMeta)
   );
 }
 
-/** Body for POST /fitting/export-results — the same labels / metadata as the CSV. */
+/** Body for POST /fitting/export-results — the same peak names as the CSV. */
 export function buildFitResultsXlsxRequest(
   fit: FitResultResponse,
   meta: FitExportMeta,
@@ -229,9 +232,6 @@ export function buildFitResultsXlsxRequest(
 ): FitResultsExportRequest {
   return {
     labels: fit.peaks.map((pk, i) => assignmentOf(meta, pk, i) || null),
-    method: meta.method,
-    peak_shape: meta.peakShape,
-    sample_coords: coordPair(meta.sampleCoords),
     ...(dataLabel?.trim() ? { data_label: dataLabel.trim() } : {}),
   };
 }

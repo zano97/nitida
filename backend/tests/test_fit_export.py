@@ -12,6 +12,7 @@ Two review findings:
 import io
 import math
 
+import numpy as np
 import pytest
 from openpyxl import load_workbook
 
@@ -81,16 +82,20 @@ def test_export_lorentzian_fit_workbook(client, fixtures_dir):
         "data_label": "small.txt",
     })
     wb = _workbook(resp)
-    assert wb.sheetnames == ["Peaks", "Fit info"]
+    assert wb.sheetnames == ["Peaks", "Fit info", "Fit conditions"]
 
     peaks = _rows(wb["Peaks"])
     assert peaks[0] == [
         "Peak", "Assignment", "Position (cm⁻¹)", "Amplitude", "FWHM (cm⁻¹)", "HWHM γ (cm⁻¹)", "Area",
+        "Standard error of the position (cm⁻¹)", "Standard error of the amplitude", "Standard error of the FWHM (cm⁻¹)",
+        "Stopped at a limit",
     ]
     assert len(peaks) == 1 + len(fit["peaks"]) == 3
     for row, pk in zip(peaks[1:], fit["peaks"]):
-        number, label, position, amplitude, fwhm, hwhm, area = row
+        number, label, position, amplitude, fwhm, hwhm, area, *errors, stopped = row
         assert number == pk["index"]
+        assert errors == pytest.approx([pk["stderr"][name] for name in ("position", "amplitude", "fwhm")]) and all(errors)
+        assert stopped in (None, "") and pk["at_limit"] == []
         # real numbers, full precision — not text
         assert all(isinstance(v, float) for v in (position, amplitude, fwhm, hwhm, area))
         assert position == pytest.approx(pk["position"])
@@ -136,10 +141,12 @@ def test_export_needs_no_body_and_has_voigt_columns(client, fixtures_dir):
     peaks = _rows(wb["Peaks"])
     assert peaks[0] == [
         "Peak", "Assignment", "Position (cm⁻¹)", "Amplitude", "FWHM (cm⁻¹)",
-        "Eta (Lorentzian fraction)", "Area",
+        "Eta (Lorentzian fraction)", "Area", "Standard error of the position (cm⁻¹)", "Standard error of the amplitude",
+        "Standard error of the FWHM (cm⁻¹)", "Standard error of eta", "Stopped at a limit",
     ]
     for row, pk in zip(peaks[1:], fit["peaks"]):
-        _n, label, position, amplitude, fwhm, eta, area = row
+        _n, label, position, amplitude, fwhm, eta, area, *errors, _stopped = row
+        assert errors == pytest.approx([pk["stderr"][name] for name in ("position", "amplitude", "fwhm", "eta")])
         assert label in (None, "")
         assert position == pytest.approx(pk["position"])
         assert fwhm == pytest.approx(pk["fwhm"])
@@ -162,10 +169,35 @@ def test_gaussian_area_and_sigma_column(client, fixtures_dir):
     peaks = _rows(wb["Peaks"])
     assert peaks[0][5] == "Sigma σ (cm⁻¹)"
     for row, pk in zip(peaks[1:], fit["peaks"]):
-        _n, _label, _pos, amplitude, fwhm, sigma, area = row
+        _n, _label, _pos, amplitude, fwhm, sigma, area = row[:7]
         assert sigma == pytest.approx(pk["sigma"])
         assert fwhm == pytest.approx(2 * math.sqrt(2 * math.log(2)) * sigma)
         assert area == pytest.approx(amplitude * sigma * math.sqrt(2 * math.pi))
+
+
+def test_a_value_that_stopped_at_a_limit_is_told_and_has_no_error(client, fixtures_dir):
+    _upload(client, fixtures_dir)
+    fit = _fit(client, use_rigid_constraints=True, rigid_constraints={"0": {"width": [1.0, 3.0]}})
+    assert [peak["at_limit"] for peak in fit["peaks"]] == [["fwhm"], []]
+    first, second = _rows(_workbook(client.post("/api/fitting/export-results", json={}))["Peaks"])[1:]
+    assert first[4] == 3.0 and first[9] is None and first[7] > 0 and first[-1] == "FWHM"
+    assert second[9] > 0 and second[-1] in (None, "")
+
+
+def test_a_line_shape_that_stopped_at_its_end_is_told_too(client):
+    """A Lorentzian fitted with a mixture of the two shapes: eta stops at 1."""
+    x = np.linspace(1000, 1600, 301)
+    y = 50 + 500 / (1 + ((x - 1300) / 20) ** 2) + np.random.default_rng(0).normal(0, 10, len(x))
+    text = "\n".join(f"{a}\t{b}" for a, b in zip(x, y))
+    assert client.post("/api/data/upload", files={"file": ("line.txt", text)}, data={"data_format": "Auto"}).status_code == 200
+    fit = _fit(client, num_peaks=1, peaks=[{"position": 1295, "width": 35}], peak_shape="voigt")
+    assert (fit["peaks"][0]["eta"], fit["peaks"][0]["at_limit"], fit["warnings"]) == (1.0, ["eta"], [])
+    book = _workbook(client.post("/api/fitting/export-results", json={}))
+    row = dict(zip(*_rows(book["Peaks"])))
+    assert row["Eta (Lorentzian fraction)"] == 1.0 and row["Standard error of eta"] is None
+    assert row["Standard error of the FWHM (cm⁻¹)"] > 0 and row["Stopped at a limit"] == "eta"
+    conditions = _rows(book["Fit conditions"])
+    assert dict(zip(*conditions[-2:]))["Limits reached"] == "eta"
 
 
 def test_results_are_labelled_with_the_point_that_was_fitted(client, fixtures_dir):

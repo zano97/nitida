@@ -57,6 +57,18 @@ describe("Windows NSIS installer hooks", () => {
     expect(define(nsh, "NITIDA_UNINSTKEY")).toBe(
       `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${conf.productName}`,
     );
+    expect(conf.bundle.resources).toEqual([`${define(nsh, "NITIDA_BACKENDDIR")}/**/*`]);
+  });
+
+  it("deletes the engine of the version before, once it was stopped, and nothing else", () => {
+    const hook = /!macro NSIS_HOOK_PREINSTALL\n([\s\S]*?)!macroend/.exec(code(readHooks()))![1];
+    const steps = hook.split("\n").map((line) => expand(line.trim())).filter(Boolean);
+    expect(steps).toEqual([
+      '!insertmacro NitidaStopProcesses "inst"',
+      'RMDir /r "$INSTDIR\\nitida-backend"',
+      "ClearErrors", // the instructions of Tauri that follow must not take it for a failure of theirs
+    ]);
+    expect(code(readHooks()).match(/\bRMDir\b|\bDelete\b/g)).toEqual(["RMDir"]);
   });
 
   it("never hardcodes the GUI executable's name", () => {

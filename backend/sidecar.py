@@ -13,14 +13,10 @@ import os
 import sys
 import tempfile
 
-# ── multiprocessing spawn safety — MUST run before any heavy import ──────────
-# Map analysis uses multiprocessing.Pool with the "spawn" start method. In a
-# PyInstaller one-file build each worker relaunches THIS binary, re-running this
-# module from the top. Without freeze_support() the child falls through to
-# main() and tries to bind :8000 ("address already in use"), so the worker never
-# runs and map analysis sticks at 0%. freeze_support() detects the spawn child,
-# runs its target function, and exits; in the parent process it is a no-op.
-# (Ported from the legacy launcher.py, which carried the same guard.)
+# ── multiprocessing — MUST run before any heavy import ───────────────────────
+# Nothing in Nitida starts processes, but a library might. In a frozen program a process of
+# multiprocessing relaunches THIS binary, from the top: without freeze_support() it would fall
+# through to main() and try to bind :8000 as well. In the program itself it does nothing.
 import multiprocessing  # noqa: E402
 
 multiprocessing.freeze_support()
@@ -28,10 +24,10 @@ multiprocessing.freeze_support()
 # Serve in bundled mode (CORS locked to localhost, static frontend not mounted
 # here — the frontend ships inside the Tauri app).
 os.environ.setdefault("SPECTRA_BUNDLED", "1")
-# Writable numba JIT cache so MVA/UMAP can persist compiled kernels between runs.
-os.environ.setdefault(
-    "NUMBA_CACHE_DIR", os.path.join(tempfile.gettempdir(), "nitida-numba-cache")
-)
+# Where numba keeps what it compiles for UMAP, so that only the first run waits for it. It runs what it
+# finds there, and on Linux everybody can write in the temporary folder.
+_CACHES = os.path.expanduser("~/.cache") if sys.platform == "linux" else tempfile.gettempdir()
+os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(_CACHES, "nitida-numba-cache"))
 
 HOST = os.environ.get("NITIDA_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NITIDA_PORT", "8000"))
@@ -51,8 +47,11 @@ def main() -> int:
     # Config + Server instead of uvicorn.run(): identical behaviour, but it hands
     # /api/shutdown a handle to stop the server gracefully. Without it the Quit
     # button signals itself, which on Windows is TerminateProcess — a hard kill
-    # that orphans every multiprocessing Pool worker (see main.shutdown).
-    config = uvicorn.Config(backend.app, host=HOST, port=PORT, log_level="warning")
+    # before the workspaces are saved (see main.shutdown).
+    # An answer that takes long must not hold up the last save of the workspaces, which
+    # comes after it: the shell waits a few seconds (QUIT_GRACE in lib.rs), no longer.
+    config = uvicorn.Config(backend.app, host=HOST, port=PORT, log_level="warning",
+                            timeout_graceful_shutdown=1)
     server = uvicorn.Server(config)
     backend.set_server(server)
     server.run()

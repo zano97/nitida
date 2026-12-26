@@ -1,16 +1,16 @@
-import { useCallback, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import axios from "axios";
+import { useNavigate } from "react-router-dom";
 import {
   Play,
   Sparkles,
   ChevronDown,
   ChevronUp,
+  FileJson,
   FolderTree,
   Loader2,
   RefreshCw,
-  Wifi,
-  FileX,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -24,13 +24,16 @@ import { SliderWithValue } from "@/components/common/SliderWithValue";
 import { NumberInput } from "@/components/common/NumberInput";
 
 import { useAppStore } from "@/store/appStore";
-import { uploadFile, loadFromPath, clearData, getDataInfo, type FrameLayout } from "@/api/data";
-import { getHealth } from "@/api/system";
-import { resetDatasetQueries } from "@/lib/datasetQueries";
+import { processingOf, usePresetStore } from "@/store/presetStore";
+import { reasonOf } from "@/api/client";
+import { uploadFile, loadFromPath, type FrameLayout } from "@/api/data";
+import { isSettingsFile, readSettingsFile, useApplySettings, type NamedSettings } from "@/hooks/useApplySettings";
+import { loadIntoWorkspace } from "@/lib/workspaces";
+import { useWorkspaceStore } from "@/store/workspaceStore";
 
-import { Dropzone } from "./Dropzone";
+import { Dropzone, problemOf } from "./Dropzone";
 import { FilePreview } from "./FilePreview";
-import { UploadProgress, type UploadPhase } from "./UploadProgress";
+import { UploadProgress } from "./UploadProgress";
 
 const ACCEPTED_EXTENSIONS = [
   // text
@@ -39,39 +42,23 @@ const ACCEPTED_EXTENSIONS = [
   ".wdf", ".wxd", ".spc", ".spa", ".ngs", ".spe", ".jdx", ".dx", ".0",
   // containers
   ".mat", ".npy", ".npz", ".h5", ".hdf5", ".nxs", ".xml",
+  // a settings file: applied, not loaded as data
+  ".json",
 ];
 
 /**
- * Orchestrator for the redesigned data-loading UI.
- *
- * State machine: idle → uploading → parsing → done | error
- * and a sibling mode `pathMode` where the user pastes a server path instead
- * of uploading. The mutation is the same endpoint contract the pipeline
- * already relies on — only the UI around it changes.
+ * Choose a file, or type its path, and it is loaded. A settings file is applied instead.
+ * `onDone`: the file is in. `onCancel`: back to the one that is loaded already.
  */
-/**
- * Did the backend answer "I could not parse this file" (HTTP 400)?
- *
- * That is the one failure that drops the session server-side, so it is the
- * one the frontend must mirror. A 404 (path not found) never touched the
- * dataset, and a network error never reached the server at all: wiping the
- * pipeline for those would throw away a perfectly good session.
- */
-function isParseFailure(err: unknown): boolean {
-  return (err as any)?.response?.status === 400;
-}
+export function LoadDataCard({ onDone, onCancel }: { onDone?: () => void; onCancel?: () => void }) {
+  const navigate = useNavigate();
+  const hydrateSettings = useAppStore((s) => s.hydrateSettings);
+  const apply = useApplySettings();
 
-export function LoadDataCard() {
-  const qc = useQueryClient();
-
-  // Format is auto-detected on the backend; we always send "Auto".
-  const resetPipeline = useAppStore((s) => s.resetPipeline);
-
-  // Upload state
   const [file, setFile] = useState<File | null>(null);
-  const [phase, setPhase] = useState<UploadPhase | "idle">("idle");
-  const [errorMessage, setErrorMessage] = useState<string>();
-  const [progress, setProgress] = useState({ sent: 0, total: 0, startedAt: 0 });
+  /** Settings dropped here while another file is loaded: they are for the next one, not for that. */
+  const [waiting, setWaiting] = useState<NamedSettings | null>(null);
+  const [sent, setSent] = useState({ bytes: 0, total: 0, startedAt: 0 });
   const abortRef = useRef<AbortController | null>(null);
 
   // Advanced options
@@ -80,9 +67,8 @@ export function LoadDataCard() {
   const [limitEnabled, setLimitEnabled] = useState(false);
   const [limitK, setLimitK] = useState(100);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  // Frame-series layout override (Renishaw / WiRE "Frame N" exports have no
-  // coordinates). "auto" sends nothing; the width is kept as text so that an empty
-  // box means "square map".
+  // Layout of the spectra of a file without coordinates. "auto" sends nothing; the
+  // width is kept as text so that an empty box means "square map".
   const [frameLayout, setFrameLayout] = useState<FrameLayout>("auto");
   const [frameMapWidth, setFrameMapWidth] = useState("");
   const parsedMapWidth = /^\d+$/.test(frameMapWidth.trim()) ? parseInt(frameMapWidth.trim(), 10) : NaN;
@@ -93,155 +79,106 @@ export function LoadDataCard() {
     frame_map_width: frameLayout === "map" && parsedMapWidth >= 1 ? parsedMapWidth : undefined,
   };
 
-  // Path fallback
   const [pathMode, setPathMode] = useState(false);
   const [filePath, setFilePath] = useState("");
 
-  // Is a dataset already loaded on the backend?
-  const { data: info } = useQuery({ queryKey: ["data", "info"], queryFn: getDataInfo });
-  const isLoaded = !!info?.loaded;
+  /** The user went on to another page while the file was being read. */
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => { gone.current = true; };
+  }, []);
 
-  // ---- Clear-session mutation ("Change file") ----
-  const clearMut = useMutation({
-    mutationFn: () => clearData(),
-    onSuccess: () => {
-      resetPipeline();
-      setFile(null);
-      setFilePath("");
-      setPhase("idle");
-      setErrorMessage(undefined);
-      setProgress({ sent: 0, total: 0, startedAt: 0 });
-      resetDatasetQueries(qc);
-      toast.success("Session cleared — ready for a new file", { id: "clear-toast" });
-    },
-    onError: (err: unknown) => {
-      const detail =
-        (err as any)?.response?.data?.detail ?? (err as Error)?.message ?? "Unknown error";
-      toast.error(`Failed to clear session: ${detail}`, { id: "clear-toast" });
-    },
-  });
-
-  // ---- Upload mutation ----
-  const uploadMut = useMutation({
-    mutationFn: async () => {
-      if (!file) throw new Error("No file selected");
-      abortRef.current = new AbortController();
-      return uploadFile(file, {
-        data_format: "Auto",
-        max_lines: limitEnabled ? limitK * 1000 : undefined,
-        downsample: downsampleEnabled ? downsampleFactor : undefined,
-        ...frameSeriesOptions,
-        signal: abortRef.current.signal,
-        onUploadProgress: (e) => {
-          const total = e.total ?? file.size;
-          setProgress((p) => ({ ...p, sent: e.loaded, total }));
-          if (total > 0 && e.loaded >= total) {
-            // All bytes flushed — the server is now parsing
-            setPhase("parsing");
-          }
-        },
-      });
-    },
-    onMutate: () => {
-      if (!file) return;
-      setPhase("uploading");
-      setErrorMessage(undefined);
-      setProgress({ sent: 0, total: file.size, startedAt: Date.now() });
-    },
+  const loadMut = useMutation({
+    /** Without a file: the one at the typed path. */
+    mutationFn: (chosen: File | null) =>
+      loadIntoWorkspace((session) => {
+        // The format is always recognised from the content.
+        const options = {
+          data_format: "Auto" as const,
+          max_lines: limitEnabled ? limitK * 1000 : undefined,
+          downsample: downsampleEnabled ? downsampleFactor : undefined,
+          ...frameSeriesOptions,
+        };
+        if (!chosen) return loadFromPath({ file_path: filePath.trim(), ...options }, session);
+        abortRef.current = new AbortController();
+        setSent({ bytes: 0, total: chosen.size, startedAt: Date.now() });
+        return uploadFile(chosen, {
+          ...options,
+          session,
+          signal: abortRef.current.signal,
+          onUploadProgress: (e) => setSent((s) => ({ ...s, bytes: e.loaded, total: e.total ?? s.total })),
+        });
+      }, navigate),
     onSuccess: (r) => {
-      setPhase("done");
-      resetPipeline();
-      resetDatasetQueries(qc);
-      const fmt = r.data_format ? ` · detected format: ${r.data_format}` : "";
-      toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra${fmt}`, { id: "upload-toast" });
-      // Smooth scroll to the success view once it mounts
-      setTimeout(() => {
-        document.getElementById("data-loaded-view")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 100);
+      if (r.applied_settings) hydrateSettings(r.applied_settings);
+      const { lastUsed } = usePresetStore.getState();
+      const spectra = r.num_spectra === 1 ? "1 spectrum" : `${r.num_spectra.toLocaleString()} spectra`;
+      // Plain columns of text need no name.
+      const format = r.data_format && !["Standard", "Custom"].includes(r.data_format) ? ` · ${r.data_format}` : "";
+      const applied = r.applied_settings ? processingOf(r.applied_settings).join(", ") : "";
+      toast.success(`Loaded ${spectra}${format}`, {
+        id: "loaded",
+        ...(r.applied_settings
+          ? applied ? { description: `Prepared as in the settings you opened: ${applied}.` } : {}
+          : lastUsed && !waiting
+            ? {
+                description: `Last analysis: ${lastUsed.summary}`,
+                action: {
+                  label: "Repeat it",
+                  onClick: () => apply.mutate({ settings: lastUsed.settings, name: lastUsed.name }),
+                },
+                duration: 12_000,
+              }
+            : {}),
+      });
+      if (waiting) apply.mutate(waiting);
+      onDone?.();
     },
-    onError: (err: unknown) => {
-      // User-initiated cancel: return silently to idle, keep the file so they can retry
-      if (axios.isCancel(err) || (err as Error)?.name === "CanceledError") {
-        setPhase("idle");
-        setProgress({ sent: 0, total: 0, startedAt: 0 });
-        return;
-      }
-      const detail =
-        (err as any)?.response?.data?.detail ?? (err as Error)?.message ?? "Unknown error";
-      setPhase("error");
-      setErrorMessage(String(detail));
-      // The backend dropped the session when the parse failed, so the previous
-      // dataset is gone: forget it here too. Without this the Data page kept
-      // showing the OLD file's KPIs and preview — and every pipeline step
-      // stayed enabled — behind the red error box, so the user went on fitting
-      // a file they thought they had replaced.
-      if (isParseFailure(err)) {
-        resetPipeline();
-        resetDatasetQueries(qc);
-      }
-      toast.error(`Upload failed: ${detail}`, { id: "upload-toast" });
+    onError: (e, chosen) => {
+      // The card says it next to the file.
+      if (!gone.current || axios.isCancel(e)) return;
+      toast.error(`“${chosen?.name ?? filePath.trim()}” could not be loaded`, { description: reasonOf(e), duration: 15_000 });
     },
   });
+  // Cancelled by the user: the file is still there to try again.
+  const failed = loadMut.isError && !axios.isCancel(loadMut.error);
+  const reading = loadMut.isPending && (pathMode || (sent.total > 0 && sent.bytes >= sent.total));
+  const canLoad = !loadMut.isPending && !mapWidthInvalid && !!(pathMode ? filePath.trim() : file);
 
-  // ---- Path-based load mutation ----
-  const loadPathMut = useMutation({
-    mutationFn: async () => {
-      const trimmed = filePath.trim();
-      if (!trimmed) throw new Error("Please enter a file path first");
-      return loadFromPath({
-        file_path: trimmed,
-        data_format: "Auto",
-        max_lines: limitEnabled ? limitK * 1000 : undefined,
-        downsample: downsampleEnabled ? downsampleFactor : undefined,
-        ...frameSeriesOptions,
-      });
-    },
-    onSuccess: (r) => {
-      resetPipeline();
-      resetDatasetQueries(qc);
-      const fmt = r.data_format ? ` · detected format: ${r.data_format}` : "";
-      toast.success(`Loaded ${r.num_spectra.toLocaleString()} spectra from path${fmt}`, {
-        id: "load-path-toast",
-      });
-    },
-    onError: (err: unknown) => {
-      const detail =
-        (err as any)?.response?.data?.detail ?? (err as Error)?.message ?? "Unknown error";
-      // Same reason as the upload path: a failed parse clears the session
-      // server-side, so nothing stale may survive on this side either.
-      if (isParseFailure(err)) {
-        resetPipeline();
-        resetDatasetQueries(qc);
-      }
-      toast.error(`Failed to load file: ${detail}`, { id: "load-path-toast" });
-    },
-  });
-
-  const handleFileAccepted = useCallback((f: File) => {
+  const choose = async (f: File) => {
+    if (isSettingsFile(f)) {
+      const opened = await readSettingsFile(f);
+      // With no file loaded the server keeps them for the next one, and the pages show them.
+      if (opened) onCancel ? setWaiting(opened) : apply.mutate(opened);
+      return;
+    }
     setFile(f);
-    setPhase("idle");
-    setErrorMessage(undefined);
+    if (mapWidthInvalid) loadMut.reset();     // it is loaded once that is a number
+    else loadMut.mutate(f);
+  };
+  // Dropped on a page that had only its name to go by.
+  useEffect(() => {
+    const { dropped } = useWorkspaceStore.getState();
+    if (!dropped) return;
+    useWorkspaceStore.setState({ dropped: null });
+    const problem = problemOf(dropped.name, ACCEPTED_EXTENSIONS);
+    if (problem) toast.error(problem);
+    else void choose(dropped);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const handleCancel = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
-
-  const handleRemoveFile = useCallback(() => {
+  const goBack = () => {
+    if (waiting) {
+      toast(`The settings “${waiting.name}” were not used`, {
+        duration: 10_000, action: { label: "Use them on this file", onClick: () => apply.mutate(waiting) },
+      });
+    }
+    onCancel?.();
+  };
+  const removeFile = () => {
     setFile(null);
-    setPhase("idle");
-    setErrorMessage(undefined);
-    setProgress({ sent: 0, total: 0, startedAt: 0 });
-  }, []);
-
-  const handleRetry = useCallback(() => {
-    setPhase("idle");
-    setErrorMessage(undefined);
-    uploadMut.mutate();
-  }, [uploadMut]);
-
-  const isActive = phase === "uploading" || phase === "parsing";
-  const canSubmit = !!file && !isActive && !mapWidthInvalid;
+    loadMut.reset();
+  };
 
   return (
     <Card className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2">
@@ -250,23 +187,13 @@ export function LoadDataCard() {
           <div className="space-y-1">
             <CardTitle className="text-base">Load a Raman dataset</CardTitle>
             <CardDescription>
-              Drag &amp; drop a file or click to browse your computer. Any file size is supported.
+              Drop a file or click to browse your computer: it is loaded at once. If you have a Nitida
+              settings file (.json), drop it first: it is used for the file you load next.
             </CardDescription>
           </div>
-          {isLoaded && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => clearMut.mutate()}
-              disabled={clearMut.isPending}
-              title="Clear the current dataset and all derived results"
-            >
-              {clearMut.isPending ? (
-                <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Clearing…</>
-              ) : (
-                <><FileX className="mr-2 h-4 w-4" /> Change file</>
-              )}
+          {onCancel && (
+            <Button type="button" variant="outline" size="sm" onClick={goBack} disabled={loadMut.isPending}>
+              Back to the loaded file
             </Button>
           )}
         </div>
@@ -275,85 +202,52 @@ export function LoadDataCard() {
         <div className="grid gap-6 lg:grid-cols-5">
           {/* Left column — dropzone / preview / progress (takes 3 of 5) */}
           <div className="space-y-4 lg:col-span-3">
-            {!pathMode && !file && <Dropzone onFileAccepted={handleFileAccepted} onFileRejected={(r) => toast.error(r)} accept={ACCEPTED_EXTENSIONS} state={isActive ? "uploading" : "idle"} />}
-
-            {!pathMode && file && phase === "idle" && (
-              <FilePreview file={file} onRemove={handleRemoveFile} ready />
-            )}
-
-            {!pathMode && file && (phase === "uploading" || phase === "parsing") && (
-              <>
-                <FilePreview file={file} disabled />
-                <UploadProgress
-                  bytesSent={progress.sent}
-                  totalBytes={progress.total}
-                  startedAt={progress.startedAt}
-                  phase={phase}
-                  onCancel={handleCancel}
-                />
-              </>
-            )}
-
-            {!pathMode && file && phase === "error" && (
-              <>
-                <FilePreview file={file} onRemove={handleRemoveFile} />
-                <UploadProgress
-                  bytesSent={progress.sent}
-                  totalBytes={progress.total}
-                  startedAt={progress.startedAt}
-                  phase="error"
-                  errorMessage={errorMessage}
-                />
-                <Button onClick={handleRetry} variant="outline" className="w-full">
-                  <RefreshCw className="mr-2 h-4 w-4" /> Retry upload
+            {waiting && (
+              <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
+                <FileJson className="h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1">The settings “{waiting.name}” will be used for the file you load now.</span>
+                <Button type="button" variant="ghost" size="xs" onClick={() => setWaiting(null)} disabled={loadMut.isPending}>
+                  Leave them out
                 </Button>
-              </>
+              </div>
+            )}
+            {!pathMode && !file && (
+              <Dropzone onFileAccepted={choose} onFileRejected={(r) => toast.error(r)} accept={ACCEPTED_EXTENSIONS} />
             )}
 
-            {!pathMode && file && phase === "done" && (
-              <UploadProgress
-                bytesSent={progress.total}
-                totalBytes={progress.total}
-                startedAt={progress.startedAt}
-                phase="done"
-              />
+            {!pathMode && file && (
+              <>
+                <FilePreview file={file} onRemove={removeFile} disabled={loadMut.isPending} ready={!failed} />
+                {(loadMut.isPending || failed) && (
+                  <UploadProgress
+                    bytesSent={sent.bytes}
+                    totalBytes={sent.total}
+                    startedAt={sent.startedAt}
+                    phase={failed ? "error" : reading ? "parsing" : "uploading"}
+                    errorMessage={failed ? reasonOf(loadMut.error) : undefined}
+                    onCancel={() => abortRef.current?.abort()}
+                  />
+                )}
+              </>
             )}
 
             {pathMode && (
-              <div className="space-y-3 rounded-xl border bg-muted/20 p-4">
-                <div className="grid gap-2">
-                  <Label htmlFor="file-path" className="flex items-center gap-2">
-                    <FolderTree className="h-4 w-4" /> Absolute path on the backend machine
-                  </Label>
-                  <Input
-                    id="file-path"
-                    placeholder="/path/to/raman_map.txt"
-                    value={filePath}
-                    onChange={(e) => setFilePath(e.target.value)}
-                    className="font-mono text-sm"
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    Use this when the file already lives on the machine running the backend —
-                    skips the network copy.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      try {
-                        await getHealth();
-                        toast.success("Backend reachable");
-                      } catch (e: any) {
-                        toast.error(`Backend not reachable: ${e?.message ?? ""}`);
-                      }
-                    }}
-                  >
-                    <Wifi className="mr-2 h-3 w-3" /> Test backend
-                  </Button>
-                </div>
+              <div className="space-y-2 rounded-xl border bg-muted/20 p-4">
+                <Label htmlFor="file-path" className="flex items-center gap-2">
+                  <FolderTree className="h-4 w-4" /> Path of the file on this computer
+                </Label>
+                <Input autoFocus
+                  id="file-path"
+                  placeholder="/path/to/raman_map.txt"
+                  value={filePath}
+                  onChange={(e) => setFilePath(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter" && canLoad) loadMut.mutate(null); }}
+                  className="font-mono text-sm"
+                />
+                <p className="text-xs text-muted-foreground">
+                  For files over 2 GB: it is read where it is, without making a copy first.
+                </p>
+                {failed && <p className="text-xs text-destructive" role="alert">{reasonOf(loadMut.error)}</p>}
               </div>
             )}
 
@@ -361,39 +255,26 @@ export function LoadDataCard() {
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <button
                 type="button"
+                disabled={loadMut.isPending}
                 onClick={() => {
                   setPathMode((m) => !m);
-                  setFile(null);
-                  setPhase("idle");
+                  removeFile();
                 }}
                 className="text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-primary hover:underline"
               >
-                {pathMode ? "← Back to drag & drop" : "Load from a server path instead"}
+                {pathMode ? "← Back to drag & drop" : "Type the path of the file instead"}
               </button>
-
-              {pathMode ? (
+              {(pathMode || file) && (
                 <Button
                   size="lg"
-                  onClick={() => loadPathMut.mutate()}
-                  disabled={!filePath.trim() || loadPathMut.isPending || mapWidthInvalid}
-                >
-                  {loadPathMut.isPending ? (
-                    <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading…</>
-                  ) : (
-                    <><Play className="mr-2 h-4 w-4" /> Load from path</>
-                  )}
-                </Button>
-              ) : (
-                <Button
-                  size="lg"
-                  disabled={!canSubmit}
-                  onClick={() => uploadMut.mutate()}
                   className="min-w-[140px]"
+                  disabled={!canLoad}
+                  onClick={() => loadMut.mutate(pathMode ? null : file)}
                 >
-                  {phase === "uploading" ? (
-                    <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Uploading…</>
-                  ) : phase === "parsing" ? (
-                    <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Parsing…</>
+                  {loadMut.isPending ? (
+                    <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> {reading ? "Reading…" : "Sending…"}</>
+                  ) : failed ? (
+                    <><RefreshCw className="mr-2 h-4 w-4" /> Try again</>
                   ) : (
                     <><Play className="mr-2 h-4 w-4" /> Load file</>
                   )}
@@ -411,12 +292,15 @@ export function LoadDataCard() {
               <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
                 <p className="text-sm font-medium">Auto-detected</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Vendor files are recognized from their content: Renishaw <span className="font-mono">.wdf/.wxd</span>,
+                  Files of the instruments are recognised from their content: Renishaw <span className="font-mono">.wdf/.wxd</span>,
                   Bruker OPUS <span className="font-mono">.0/.1</span>, Thermo <span className="font-mono">.spc/.spa</span>,
                   Horiba <span className="font-mono">.ngs</span>, Princeton <span className="font-mono">.spe</span>,
-                  JCAMP-DX, MATLAB <span className="font-mono">.mat</span> (incl. WITec export), NumPy, HDF5/NeXus —
-                  plus text layouts: Standard (<span className="font-mono">x, y, shift, intensity</span>), Leuven,
-                  and single/indexed/multi-block columns.
+                  JCAMP-DX, MATLAB <span className="font-mono">.mat</span> (also from WITec), NumPy, HDF5/NeXus.
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Text files: one or more spectra (<span className="font-mono">shift, intensity</span>), a map
+                  (<span className="font-mono">x, y, shift, intensity</span> or WiRE frames), or a table with a spectrum
+                  per column (Excel, Origin, WITec) or per row (LabSpec).
                 </p>
               </div>
             </div>
@@ -489,7 +373,7 @@ export function LoadDataCard() {
 
                   <div className="space-y-2">
                     <Label htmlFor="frame-layout" className="text-sm font-medium">
-                      Frame-series layout
+                      Layout of the spectra
                     </Label>
                     <Select value={frameLayout} onValueChange={(v) => setFrameLayout(v as FrameLayout)}>
                       <SelectTrigger id="frame-layout" className="h-9">
@@ -525,11 +409,13 @@ export function LoadDataCard() {
                       </div>
                     )}
                     <p className="text-xs text-muted-foreground">
-                      For Renishaw / WiRE <span className="font-mono">Frame N</span> text exports, which carry
-                      no coordinates. <span className="font-medium">Auto</span> lays a perfect-square frame count
-                      (≥ 4×4) out as a square map; choose <span className="font-medium">Map</span> + width for
-                      rectangular maps, or <span className="font-medium">Spectrum collection</span> for time
-                      series. Ignored for every other file.
+                      For files that do not say where a spectrum was measured: Renishaw / WiRE{" "}
+                      <span className="font-mono">Frame N</span> exports and tables with one spectrum per column.{" "}
+                      <span className="font-medium">Auto</span> makes a square map of a perfect-square number of
+                      frames (≥&nbsp;4×4) and a collection of everything else; choose{" "}
+                      <span className="font-medium">Map</span> + width for rectangular maps, or{" "}
+                      <span className="font-medium">Spectrum collection</span> for time series. Ignored for every
+                      other file.
                     </p>
                   </div>
                 </div>

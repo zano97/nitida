@@ -43,7 +43,7 @@ class UnsupportedBinaryFormat(ValueError):
 
 
 # ---------------------------------------------------------------------------
-# Capabilities (lazy imports — mirrors the MVA optional_deps pattern)
+# Capabilities (the readers are imported when a file needs them)
 # ---------------------------------------------------------------------------
 
 def capabilities() -> dict:

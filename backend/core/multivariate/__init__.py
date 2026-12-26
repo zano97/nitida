@@ -1,90 +1,29 @@
-"""Multivariate / chemometric analysis package.
+"""
+The methods of the Multivariate page: tables of numbers in, results out.
 
-Public entry points are re-exported here so consumers can do:
-
-    from core.multivariate import build_feature_matrix, run_pca, ...
-
-without having to know the submodule layout.
+Nothing in here knows a session. A row is a spectrum and a column a feature; which pixel
+a row belongs to is kept in ``feature_builder.FeatureMatrix``.
 """
 
-from .optional_deps import capabilities, is_available, OptionalDependencyMissing
-from .feature_builder import (
-    FeatureMatrix,
-    MvaSpectraView,
-    build_full_spectra,
-    build_bands_uniform,
-    build_bands_custom,
-    build_bands_keypoints,
-    build_peak_params,
-    common_shift_grid,
-)
-from .preprocessing import apply_preprocessing, validate_for_method
-from .decomposition import run_pca, run_nmf, run_vca, run_mcr_als
-from .embedding import run_umap, run_tsne, precondition_pca
-from .clustering import (
-    run_kmeans,
-    run_gmm,
-    run_agglomerative,
-    run_hdbscan,
-    run_spectral,
-    sweep_k,
-)
-from .supervised import run_plsda, run_classifier, compute_vip
-from .metrics import (
-    silhouette,
-    davies_bouldin,
-    calinski_harabasz,
-    kaiser_k,
-    broken_stick_k,
-    hotelling_t2,
-    q_residuals,
-)
-from .validation import (
-    expression_is_safe,
-    validate_n_components,
-    validate_class_labels,
-)
-from .registry import ModelRegistry
+import threading
 
-__all__ = [
-    "capabilities",
-    "is_available",
-    "OptionalDependencyMissing",
-    "FeatureMatrix",
-    "MvaSpectraView",
-    "build_full_spectra",
-    "build_bands_uniform",
-    "build_bands_custom",
-    "build_bands_keypoints",
-    "build_peak_params",
-    "common_shift_grid",
-    "apply_preprocessing",
-    "validate_for_method",
-    "run_pca",
-    "run_nmf",
-    "run_vca",
-    "run_mcr_als",
-    "run_umap",
-    "run_tsne",
-    "precondition_pca",
-    "run_kmeans",
-    "run_gmm",
-    "run_agglomerative",
-    "run_hdbscan",
-    "run_spectral",
-    "sweep_k",
-    "run_plsda",
-    "run_classifier",
-    "compute_vip",
-    "silhouette",
-    "davies_bouldin",
-    "calinski_harabasz",
-    "kaiser_k",
-    "broken_stick_k",
-    "hotelling_t2",
-    "q_residuals",
-    "expression_is_safe",
-    "validate_n_components",
-    "validate_class_labels",
-    "ModelRegistry",
-]
+# Held while a library is imported in a function: two threads that load parts of scikit-learn for the first time at
+# the same moment can both fail with an ImportError.
+LIBRARIES = threading.RLock()
+
+
+class MvaError(ValueError):
+    """Something the user can change. The message is a sentence for the screen."""
+
+
+def percent(share: float, digits: int = 3) -> str:
+    """"100 %" is only said when it is all of it."""
+    text = f"{100 * share:z.{digits}g}"
+    return f"{100 - 10 ** (2 - digits) if text == '100' and share < 1 - 1e-9 else text} %"
+
+
+def check_range(value: float, low: float, high: float, what: str) -> None:
+    """Before a library fails on the number with words of its own, or never ends."""
+    if not low <= value <= high:
+        allowed = f"can be from {low:.6g} to {high:.6g}" if high > low else f"has to be {low:.6g}"
+        raise MvaError(f"{what} {allowed}.")

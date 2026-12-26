@@ -7,28 +7,23 @@ uvicorn[standard]>=0.27.0
 python-multipart>=0.0.9
 
 # --- Core scientific stack ---
-# pandas pinned <3.0: pandas 3.0 (Nov 2024) ships Copy-on-Write ALWAYS ON
-# with many still-settling edge cases. 2.2.x is LTS-stable and avoids a
-# source of variance while we debug Nuitka-bundle issues. Revisit once
-# pandas 3.x has a .x patch release and we've confirmed in-place writes
-# on dict-held DataFrames round-trip correctly under Nuitka.
+# pandas pinned <3.0: the tables of a map are changed in place, and pandas 3
+# always copies on write. To lift the pin, check services/map_service.py first.
 pandas>=2.2,<3.0
 numpy>=1.23.0
-scipy>=1.9.0
+scipy>=1.13.0
 
 # --- Fitting ---
 lmfit>=1.2.0
+asteval>=1.0.0          # used by lmfit
 
 # --- Multivariate / chemometrics ---
-scikit-learn>=1.4.0
-asteval>=1.0.0
-# Optional — the app degrades gracefully if any are missing (see
-# backend/core/multivariate/optional_deps.py and the /api/mva/capabilities
-# endpoint; the UI hides panels whose backend is unavailable).
+scikit-learn>=1.10.0     # LogisticRegression(alpha=...); older versions fail on it
+# The page asks /api/mva/capabilities which of these three are installed and
+# offers no method that is missing.
 hdbscan>=0.8.33
-umap-learn>=0.5.5
-pymcr>=0.4.0
-msgpack>=1.0.7
+umap-learn>=0.6.1        # UMAP(compatibility_layout=...)
+pymcr>=0.5.1
 
 # --- Vendor file formats (all permissive licenses — audited July 2026) ---
 # renishawWiRE: Renishaw .wdf (MIT; inactive upstream since 2023 → pinned)
@@ -46,21 +41,13 @@ jcamp==1.2.2
 h5py>=3.10
 
 # --- Plotting + export ---
-# plotly 7 dropped to_image(engine=...) and kaleido 0.2.1 support; the server-side
-# image path is still used (e.g. AI assistant attachments), so stay below 7.
+# The figures go to the interface as JSON; images are made there. Tested with plotly 6.
 plotly>=5.14.0,<7
-kaleido==0.2.1          # pinned: >=1.x requires chromium binary
 openpyxl>=3.1.0          # Excel export
 
-# --- AI / Literature (all optional, backend gracefully degrades) ---
-# Metadata-only literature search: Google Scholar via scholarly, abstracts
-# via OpenAlex over plain HTTP (no PDF download, no Sci-Hub).
-ollama>=0.4.0
-scholarly>=1.7.0
-requests>=2.28.0
-
-# --- Utilities ---
-python-dateutil>=2.8.0
+# --- Assistant: the search for papers ---
+httpx>=0.26.0
+certifi                  # next to the certificates of the computer
 
 # --- Licensing (Ed25519 signature verification + cross-platform storage) ---
 cryptography>=42.0.0
@@ -69,4 +56,3 @@ platformdirs>=4.0.0
 # --- Testing ---
 pytest>=8.0.0
 pytest-asyncio>=0.23.0
-httpx>=0.26.0

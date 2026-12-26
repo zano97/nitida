@@ -3,6 +3,8 @@ Data management API routes: file upload, parsing, spectrum retrieval.
 """
 
 import asyncio
+import codecs
+import locale
 import os
 import tempfile
 import numpy as np
@@ -14,15 +16,18 @@ from typing import Optional, Tuple
 UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024
 
 from models.schemas import (
-    LoadPathRequest, SpectrumRequest, SetSampleRequest,
+    LoadPathRequest, SetSampleRequest,
     DataInfoResponse, SpectrumResponse,
 )
 from io_utils.file_loader import (
     process_standard_format, process_leuven_format, process_custom_format,
     process_frame_series, detect_format, normalize_frame_options,
-    data_mode_from_coordinates,
+    at_their_places,
 )
 from io_utils import binary_loader
+from io_utils.tables import read_table, tidy
+from io_utils.settings_manager import in_use, read_settings
+from services.fitting_service import pixel_at
 
 router = APIRouter()
 
@@ -37,7 +42,8 @@ def _load_any(path: str, original_filename: str, data_format: str,
     unchanged. Returns (DataFrame, data_mode, format_label, metadata).
 
     ``frame_layout`` / ``frame_map_width`` are the user's layout override for
-    coordinate-less "Frame N" series; every other file type ignores them.
+    spectra without coordinates ("Frame N" series, tables with one spectrum
+    per column); every other file type ignores them.
     """
     fmt = str(data_format).lower()
     if fmt in ("auto", ""):
@@ -60,13 +66,18 @@ def _parse_file_content(
     Returns (DataFrame, data_mode, resolved_format, metadata) where data_mode
     is "map", "single", or "collection", and resolved_format is the concrete
     format used ("Standard", "Leuven", "Custom", or a descriptive
-    "Renishaw frame series (…)" label) — useful when the caller asked for
-    "Auto".
+    "Renishaw frame series (…)" or "Table, one spectrum per …" label) —
+    useful when the caller asked for "Auto".
     """
+    file_content = tidy(file_content)
     fmt = str(data_format).lower()
     if fmt in ("auto", ""):
         resolved = detect_format(file_content)
         fmt = resolved.lower()
+        if fmt in ("custom", "standard"):
+            table = read_table(file_content, max_lines, frame_layout, frame_map_width)
+            if table is not None:
+                return table
     else:
         resolved = str(data_format)
 
@@ -75,8 +86,7 @@ def _parse_file_content(
     # spectrum as one giant heatmap and left the Map step enabled on data
     # that has no grid. The vendor pipeline has always done it this way.
     if fmt == "leuven":
-        df = process_leuven_format(file_content, max_lines)
-        return df, data_mode_from_coordinates(df), "Leuven", {}
+        return (*at_their_places(process_leuven_format(file_content, max_lines)), "Leuven", {})
     if fmt.replace("_", "").replace("-", "").replace(" ", "") == "frameseries":
         # Coordinate-less "Frame N" export. Layout "auto": square count (from
         # 4x4) → map, else collection; "collection" / "map" (+ width) are the
@@ -87,8 +97,7 @@ def _parse_file_content(
     if fmt == "custom":
         df, mode = process_custom_format(file_content, max_lines)
         return df, mode, "Custom", {}
-    df = process_standard_format(file_content, max_lines)
-    return df, data_mode_from_coordinates(df), "Standard", {}
+    return (*at_their_places(process_standard_format(file_content, max_lines)), "Standard", {})
 
 
 # Byte-order marks → codec. UTF-32 first: its LE mark starts with UTF-16's.
@@ -118,10 +127,21 @@ def _read_text_file(path: str) -> str:
     double-byte locale codec (GBK / Big5 / cp949 on Chinese / Korean Windows)
     swallows the first letter of the file (the third BOM byte pairs up with
     the "F" of "Frame 1" into one CJK character) and the format detection
-    fails; UTF-16 (Excel "Unicode Text") is unreadable with any 8-bit codec. Files without a BOM are read exactly as before:
-    locale codec, undecodable bytes replaced.
+    fails; UTF-16 (Excel "Unicode Text") is unreadable with any 8-bit codec.
+
+    Without a mark the file is UTF-8 if it can be, which no other text with a "µ" in it can by chance: Python writes that
+    on Windows too. If not, it has the codec of the locale; where that is UTF-8 itself, on a Mac, the file comes from a
+    Windows of Western Europe, whose "50 µW" and "1 234,5" would lose the µ and the mark between the thousands.
     """
     encoding = _sniff_text_encoding(path)
+    if encoding is None:
+        try:
+            with open(path, 'r', encoding="utf-8") as f:
+                return f.read()
+        except UnicodeDecodeError:
+            encoding = locale.getpreferredencoding(False)
+            if codecs.lookup(encoding).name == "utf-8":
+                encoding = "cp1252"
     with open(path, 'r', encoding=encoding, errors='replace') as f:
         return f.read()
 
@@ -129,18 +149,21 @@ def _read_text_file(path: str) -> str:
 def _clear_session(session) -> None:
     """Drop the dataset and every result derived from it.
 
-    Used by /data/clear and by both load routes when a parse fails. A failed
+    Used by both load routes when a parse fails. A failed
     load used to leave the PREVIOUS file loaded: /data/info still answered
     loaded=true, every pipeline step stayed enabled, and the user went on
     fitting the old dataset with nothing but a red box on the Data page to
     say the new file had never arrived.
     """
-    session.data = None
-    session.data_format = "Standard"
-    session.data_mode = "map"
-    session.custom_sample_coords = None
-    session.data_metadata = {}
-    session.reset_processing()
+    session.save_work()
+    with session.lock:
+        session.data = None
+        session.data_name = None
+        session.data_format = "Standard"
+        session.data_mode = "map"
+        session.custom_sample_coords = None
+        session.data_metadata = {}
+        session.reset_processing()
 
 
 def _frame_options(frame_layout, frame_map_width):
@@ -151,95 +174,54 @@ def _frame_options(frame_layout, frame_map_width):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def get_spectrum_from_point(data: pd.DataFrame, x, y) -> pd.DataFrame:
-    """Get spectrum data for a specific point in the map.
+def _install(session, loaded, downsample: Optional[int], name: Optional[str]) -> dict:
+    """Put a parsed file in the session. Runs in a worker thread.
 
-    Pipeline:
-      1. Resolve which columns hold x / y / Raman_shift (handles the three
-         schemas we've seen in the wild: canonical names, case-variants,
-         integer-indexed columns).
-      2. Try a strict match with `np.isclose(atol=0.5)` — covers normal
-         float drift from the frontend.
-      3. If that returns empty, fall back to the nearest unique (x, y) pair
-         by Euclidean distance. This saves us from spurious 404s on
-         `/viz/fitted-spectrum-plot` after a refit when the frontend passes
-         coordinates that drift slightly past the 0.5 tolerance (e.g. from
-         Plotly's click-event on a continuous heatmap axis).
-
-    Returns an empty DataFrame only when the data itself is unusable.
+    Nothing of the session changes before the file is known to be usable.
     """
-    if data is None or data.empty:
-        return pd.DataFrame()
+    data, data_mode, resolved_format, metadata = loaded
+    if data.empty:
+        raise ValueError(
+            f"The file was recognised as {resolved_format} but every "
+            f"row was empty or non-numeric. Check the column "
+            f"separator and the decimal mark."
+        )
+    if downsample and downsample > 1:
+        coords = data.groupby(['x', 'y']).ngroup()
+        selected = coords.unique()[::downsample]
+        data = data[coords.isin(selected)]
+    if data_mode == "collection":
+        # Counted without a gap, as every page counts them, also where some were left out.
+        kept, number = np.unique(data["x"], return_inverse=True)
+        data = data.assign(x=number.ravel().astype(float))
+        if names := (metadata or {}).get("spectrum_names"):
+            metadata = {**metadata, "spectrum_names": [names[int(place)] for place in kept]}
 
-    COORD_TOLERANCE = 0.5
+    session.save_work()
+    with session.lock:                      # never saved half old, half new
+        session.data = data
+        session.data_name = os.path.basename(name) if name else None
+        session.data_format = resolved_format
+        session.data_mode = data_mode
+        session.custom_sample_coords = None
+        session.data_metadata = metadata or {}
+        session.reset_processing()
+        # A preset chosen while no file was loaded.
+        waiting, session.settings_for_next_file = session.settings_for_next_file, None
+        if waiting is not None:
+            session.apply_settings(read_settings(waiting).session)
+            waiting = in_use(session, waiting)
 
-    # ---- Step 1: figure out which columns hold coords + Raman shift ----
-    xcol: object | None = None
-    ycol: object | None = None
-    scol: object | None = None
-    rename_to_canonical: dict = {}
-
-    required_cols = ['x', 'y', 'Raman_shift']
-    if all(col in data.columns for col in required_cols):
-        xcol, ycol, scol = 'x', 'y', 'Raman_shift'
-    else:
-        data_cols_lower = {str(col).lower(): col for col in data.columns}
-        if all(req.lower() in data_cols_lower for req in required_cols):
-            xcol = data_cols_lower['x']
-            ycol = data_cols_lower['y']
-            scol = data_cols_lower['raman_shift']
-        else:
-            cols = list(data.columns)
-            if len(cols) >= 3:
-                try:
-                    first_three = cols[:3]
-                    if (all(isinstance(c, int) for c in first_three)
-                            and 0 in cols and 1 in cols and 2 in cols):
-                        xcol, ycol, scol = 0, 1, 2
-                        rename_to_canonical = {0: 'x', 1: 'y', 2: 'Raman_shift'}
-                        if 3 in cols:
-                            rename_to_canonical[3] = 'Intensity'
-                except (KeyError, TypeError):
-                    pass
-
-    if xcol is None or ycol is None or scol is None:
-        return pd.DataFrame()
-
-    # ---- Step 2: strict match with 0.5 tolerance ----
-    mask = (
-        np.isclose(data[xcol], x, atol=COORD_TOLERANCE) &
-        np.isclose(data[ycol], y, atol=COORD_TOLERANCE)
-    )
-    point_data = data[mask].sort_values(scol)
-
-    # ---- Step 3: closest-pixel fallback if strict match is empty ----
-    if point_data.empty:
-        try:
-            unique_pts = data[[xcol, ycol]].drop_duplicates()
-            if unique_pts.empty:
-                return pd.DataFrame()
-            dx = unique_pts[xcol].to_numpy(dtype=float) - float(x)
-            dy = unique_pts[ycol].to_numpy(dtype=float) - float(y)
-            d2 = dx * dx + dy * dy
-            idx = int(np.argmin(d2))
-            nearest = unique_pts.iloc[idx]
-            nx, ny = nearest[xcol], nearest[ycol]
-            print(
-                f"[get_spectrum_from_point] strict lookup ({x}, {y}) empty — "
-                f"using nearest ({nx}, {ny}), dist={float(np.sqrt(d2[idx])):.3f}",
-                flush=True,
-            )
-            point_data = data[
-                (data[xcol] == nx) & (data[ycol] == ny)
-            ].sort_values(scol)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[get_spectrum_from_point] nearest fallback failed: {exc}", flush=True)
-            return pd.DataFrame()
-
-    if rename_to_canonical and not point_data.empty:
-        point_data = point_data.rename(columns=rename_to_canonical)
-
-    return point_data
+    num_spectra = len(session.spectra)      # builds the index of the spectra, here in the thread
+    return {
+        "success": True,
+        "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
+        "num_points": len(data),
+        "num_spectra": num_spectra,
+        "data_format": resolved_format,
+        "data_mode": data_mode,
+        "applied_settings": waiting,        # the interface must show what was applied
+    }
 
 
 @router.post("/upload")
@@ -260,8 +242,9 @@ async def upload_file(
     """Upload and parse a Raman data file.
 
     ``frame_layout`` ("auto" | "collection" | "map") and ``frame_map_width``
-    (int >= 1, frames per map row) override the layout of coordinate-less
-    "Frame N" series; they are ignored for every other file type.
+    (int >= 1, spectra per map row) override the layout of spectra without
+    coordinates ("Frame N" series, tables with one spectrum per column); they
+    are ignored for every other file type.
 
     Streams the multipart payload to a temporary file in 4 MB chunks so that
     arbitrarily large uploads (multi-GB Raman maps) do not materialise the
@@ -290,55 +273,21 @@ async def upload_file(
 
         # Sniff + parse from disk in a worker thread (binary vendor formats
         # first, legacy text pipeline as fallback).
-        data, data_mode, resolved_format, file_meta = await asyncio.to_thread(
+        loaded = await asyncio.to_thread(
             _load_any, tmp_path, file.filename or '', data_format, max_lines,
             frame_layout, frame_map_width,
         )
-
-        if data.empty:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"The file was recognised as {resolved_format} but every "
-                    f"row was empty or non-numeric. Check the column "
-                    f"separator and the decimal mark."
-                ),
-            )
-
-        # Apply downsampling if requested
-        if downsample and downsample > 1:
-            coords = data.groupby(['x', 'y']).ngroup()
-            unique_coords = coords.unique()
-            selected = unique_coords[::downsample]
-            data = data[coords.isin(selected)]
-
-        session.data = data
-        session.data_format = resolved_format
-        session.data_mode = data_mode
-        session.custom_sample_coords = None
-        session.data_metadata = file_meta or {}
-        session.reset_processing()
-
-        num_spectra = len(data.groupby(['x', 'y']))
-
-        return {
-            "success": True,
-            "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
-            "num_points": len(data),
-            "num_spectra": num_spectra,
-            "data_format": resolved_format,
-            "data_mode": data_mode,
-        }
+        return await asyncio.to_thread(_install, session, loaded, downsample, file.filename)
 
     except asyncio.CancelledError:
         # The user hit Cancel: nothing was parsed, so the dataset they are
         # currently working on stays exactly as it was.
         raise
     except HTTPException:
-        _clear_session(session)
+        await asyncio.to_thread(_clear_session, session)
         raise
     except Exception as e:
-        _clear_session(session)
+        await asyncio.to_thread(_clear_session, session)
         raise HTTPException(status_code=400, detail=str(e))
     finally:
         if tmp_path:
@@ -346,6 +295,14 @@ async def upload_file(
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def _typed_path(text: str) -> str:
+    """The file a user means: Windows copies a path in quotes, and ``~`` is the home folder."""
+    text = text.strip()
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    return os.path.expanduser(text)
 
 
 @router.post("/load-path")
@@ -360,73 +317,26 @@ async def load_from_path(request: Request, body: LoadPathRequest):
         body.frame_layout, body.frame_map_width
     )
 
-    if not body.file_path or not os.path.exists(body.file_path):
-        raise HTTPException(status_code=404, detail=f"File not found: {body.file_path}")
+    path = _typed_path(body.file_path)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail=f"File not found: {path}")
 
     try:
         # Sniff + parse in a thread (binary vendor formats first, legacy text
         # pipeline as fallback; 267 MB+ files freeze the event loop otherwise).
-        data_format_str = (
-            body.data_format.value if hasattr(body.data_format, 'value') else str(body.data_format)
-        )
-        data, data_mode, resolved_format, file_meta = await asyncio.to_thread(
-            _load_any, body.file_path, body.file_path, data_format_str,
+        loaded = await asyncio.to_thread(
+            _load_any, path, path, body.data_format.value,
             body.max_lines, frame_layout, frame_map_width,
         )
-
-        if data.empty:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"The file was recognised as {resolved_format} but every "
-                    f"row was empty or non-numeric. Check the column "
-                    f"separator and the decimal mark."
-                ),
-            )
-
-        if body.downsample and body.downsample > 1:
-            coords = data.groupby(['x', 'y']).ngroup()
-            unique_coords = coords.unique()
-            selected = unique_coords[::body.downsample]
-            data = data[coords.isin(selected)]
-
-        session.data = data
-        session.data_format = resolved_format
-        session.data_mode = data_mode
-        session.custom_sample_coords = None
-        session.data_metadata = file_meta or {}
-        session.reset_processing()
-
-        num_spectra = len(data.groupby(['x', 'y']))
-
-        return {
-            "success": True,
-            "message": f"Loaded {len(data)} data points ({num_spectra} spectra)",
-            "num_points": len(data),
-            "num_spectra": num_spectra,
-            "data_format": resolved_format,
-            "data_mode": data_mode,
-        }
+        return await asyncio.to_thread(_install, session, loaded, body.downsample, path)
     except asyncio.CancelledError:
         raise
     except HTTPException:
-        _clear_session(session)
+        await asyncio.to_thread(_clear_session, session)
         raise
     except Exception as e:
-        _clear_session(session)
+        await asyncio.to_thread(_clear_session, session)
         raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.post("/clear")
-async def clear_data(request: Request):
-    """Reset the session's dataset and all derived state.
-
-    Called when the user clicks "Change file" on the data loading screen to
-    make sure nothing from a previous load (data, format, fit, map, MVA,
-    AI chat, …) leaks into the next run.
-    """
-    _clear_session(request.state.session)
-    return {"success": True}
 
 
 @router.get("/info")
@@ -438,108 +348,52 @@ async def get_data_info(request: Request):
         return DataInfoResponse(loaded=False)
 
     data = session.data
-    num_spectra = len(data.groupby(['x', 'y']))
-
     return DataInfoResponse(
         loaded=True,
+        file=session.data_name,
         num_points=len(data),
-        num_spectra=num_spectra,
+        num_spectra=len(session.spectra),
+        grid=[len(session.spectra.xs), len(session.spectra.ys)] if session.data_mode == "map" else None,
         x_range=[float(data['x'].min()), float(data['x'].max())],
         y_range=[float(data['y'].min()), float(data['y'].max())],
         shift_range=[float(data['Raman_shift'].min()), float(data['Raman_shift'].max())],
         data_format=session.data_format,
         data_mode=session.data_mode,
         sample_coords=list(session.custom_sample_coords) if session.custom_sample_coords else None,
+        spectrum_names=session.data_metadata.get("spectrum_names"),
         background_subtracted=session.background_subtracted,
         has_crop=session.crop_min is not None and session.crop_max is not None,
         has_fit=session.fit_params is not None,
         has_map_results=session.map_results is not None,
-        mva_version=getattr(session, "mva_version", 0),
+        mva_version=session.mva_version,
+        mva_results=session.mva_results(),
     )
 
 
-@router.get("/spectrum")
+def _spectrum_response(session, x: Optional[float] = None, y: Optional[float] = None) -> SpectrumResponse:
+    pixel = pixel_at(session, x, y)
+    shift, intensity = session.spectra.spectrum(pixel)
+    x, y = session.spectra.coords(pixel)
+    return SpectrumResponse(raman_shift=shift.tolist(), intensity=intensity.tolist(), x=x, y=y)
+
+
+@router.get("/spectrum", response_model=SpectrumResponse)
 async def get_spectrum(request: Request, x: float, y: float):
-    """Get spectrum at specific coordinates."""
-    session = request.state.session
-
-    if session.data is None:
-        raise HTTPException(status_code=400, detail="No data loaded")
-
-    point_data = get_spectrum_from_point(session.data, x, y)
-    if point_data.empty:
-        raise HTTPException(status_code=404, detail=f"No data at coordinates ({x}, {y})")
-
-    return SpectrumResponse(
-        raman_shift=point_data['Raman_shift'].tolist(),
-        intensity=point_data['Intensity'].tolist(),
-        x=x,
-        y=y,
-    )
+    """The raw spectrum of the pixel at (or closest to) a position."""
+    return _spectrum_response(request.state.session, x, y)
 
 
-@router.get("/initial-spectrum")
+@router.get("/initial-spectrum", response_model=SpectrumResponse)
 async def get_initial_spectrum(request: Request):
-    """Get the sample/initial spectrum for preview."""
-    session = request.state.session
-
-    if session.data is None:
-        raise HTTPException(status_code=400, detail="No data loaded")
-
-    data = session.data
-    unique_x = data['x'].unique()
-    unique_y = data['y'].unique()
-
-    if session.custom_sample_coords:
-        cx, cy = session.custom_sample_coords
-        point_data = get_spectrum_from_point(data, cx, cy)
-        if not point_data.empty:
-            return SpectrumResponse(
-                raman_shift=point_data['Raman_shift'].tolist(),
-                intensity=point_data['Intensity'].tolist(),
-                x=cx, y=cy,
-            )
-
-    # For single spectrum or collection, use the first spectrum
-    if session.data_mode == "single":
-        first = data.sort_values('Raman_shift')
-        return SpectrumResponse(
-            raman_shift=first['Raman_shift'].tolist(),
-            intensity=first['Intensity'].tolist(),
-            x=0.0, y=0.0,
-        )
-
-    # Default: center of the map (or middle of collection)
-    mid_x = unique_x[len(unique_x) // 2]
-    mid_y = unique_y[len(unique_y) // 2]
-    mid_spectrum = data[
-        (data['x'] == mid_x) & (data['y'] == mid_y)
-    ].sort_values('Raman_shift')
-
-    if mid_spectrum.empty:
-        raise HTTPException(status_code=404, detail="Could not find a sample spectrum")
-
-    return SpectrumResponse(
-        raman_shift=mid_spectrum['Raman_shift'].tolist(),
-        intensity=mid_spectrum['Intensity'].tolist(),
-        x=float(mid_x), y=float(mid_y),
-    )
+    """The spectrum every page works on: the picked sample, else the map centre."""
+    return _spectrum_response(request.state.session)
 
 
 @router.post("/set-sample")
 async def set_sample_coords(request: Request, body: SetSampleRequest):
-    """Set custom sample coordinates."""
+    """Pick the spectrum to work on. The pixel's own coordinates are stored."""
     session = request.state.session
-
-    if session.data is None:
-        raise HTTPException(status_code=400, detail="No data loaded")
-
-    point_data = get_spectrum_from_point(session.data, body.x, body.y)
-    if point_data.empty:
-        raise HTTPException(status_code=404, detail=f"No data at ({body.x}, {body.y})")
-
-    session.custom_sample_coords = (body.x, body.y)
-    session.subtracted_spectrum = None
-    session.original_spectrum = None
-
-    return {"success": True, "message": f"Sample set to ({body.x}, {body.y})"}
+    pixel = pixel_at(session, body.x, body.y)
+    x, y = session.spectra.coords(pixel)
+    session.custom_sample_coords = (x, y)
+    return {"success": True, "message": f"Sample set to ({x:g}, {y:g})", "x": x, "y": y}

@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useLayoutEffect, useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Eye, MapPin, X } from "lucide-react";
@@ -6,10 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { NumberInput } from "@/components/common/NumberInput";
 import { PlotlyChart } from "@/components/charts/PlotlyChart";
+import { spectrumText } from "@/components/map/modelText";
 import { getSpectrumPlot } from "@/api/visualization";
-import { getDataInfo, setSample } from "@/api/data";
+import { getDataInfo, getInitialSpectrum, getSpectrum, setSample } from "@/api/data";
 import { useAppStore } from "@/store/appStore";
 import type { PlotlyJSON } from "@/types/api";
+
+type Pixel = { x: number; y: number };
 
 export function QuickSpectrumViewer() {
   const { data: info } = useQuery({
@@ -19,48 +22,64 @@ export function QuickSpectrumViewer() {
   });
 
   const dataMode = info?.data_mode ?? "map";
-  const numSpectra = info?.num_spectra ?? 0;
 
-  const sampleCoords = useAppStore((s) => s.sampleCoords);
+  // The spectrum every page works on: the one that was picked, else the centre of the map.
+  const { data: sample } = useQuery({
+    queryKey: ["data", "sample", info?.sample_coords ?? null],
+    queryFn: getInitialSpectrum,
+    enabled: !!info?.loaded && dataMode !== "single",
+  });
   const setSampleCoords = useAppStore((s) => s.setSampleCoords);
-  const [x, setX] = useState<number>(sampleCoords?.[0] ?? 0);
-  const [y, setY] = useState<number>(sampleCoords?.[1] ?? 0);
-  const [spectrumIndex, setSpectrumIndex] = useState<number>(0);
-  const [expanded, setExpanded] = useState(false);
-  const [previewPlot, setPreviewPlot] = useState<PlotlyJSON | null>(null);
+
+  // In a collection x is the number of the spectrum and y is 0.
+  const [x, setX] = useState(0);
+  const [y, setY] = useState(0);
+  const goTo = (pixel: Pixel) => {
+    setX(pixel.x);
+    setY(pixel.y);
+  };
+  // Together with the name of the sample: a moment later it would overwrite what is typed.
+  useLayoutEffect(() => {
+    if (sample) goTo(sample);
+  }, [sample]);
+
+  const [shown, setShown] = useState<(Pixel & { figure: PlotlyJSON }) | null>(null);
   const qc = useQueryClient();
   const anchorRef = useRef<HTMLDivElement>(null);
 
-  // For collection mode, x = spectrum index, y = 0
-  const effectiveX = dataMode === "collection" ? spectrumIndex : x;
-  const effectiveY = dataMode === "collection" ? 0 : y;
-
+  // The server takes the spectrum closest to what was typed. Its answer says which one that
+  // is, and from then on the fields and the title name that one.
   const showMut = useMutation({
-    mutationFn: () => getSpectrumPlot({ x: effectiveX, y: effectiveY, show_processed: true }),
-    onSuccess: (data) => {
-      setPreviewPlot(data);
-      setExpanded(true);
+    mutationFn: async () => {
+      const pixel = await getSpectrum(x, y);
+      const figure = await getSpectrumPlot({ x: pixel.x, y: pixel.y, show_processed: true });
+      return { x: pixel.x, y: pixel.y, figure };
+    },
+    onSuccess: (result) => {
+      goTo(result);
+      setShown(result);
     },
   });
 
   const sampleMut = useMutation({
-    mutationFn: () => setSample(effectiveX, effectiveY),
-    onSuccess: () => {
-      setSampleCoords([effectiveX, effectiveY]);
+    mutationFn: () => setSample(x, y),
+    onSuccess: (answer) => {
+      const pixel = { x: answer.x!, y: answer.y! };
+      goTo(pixel);
+      setSampleCoords([pixel.x, pixel.y]);
       qc.invalidateQueries({ queryKey: ["data"] });
-      qc.invalidateQueries({ queryKey: ["viz", "spectrum-plot"] });
+      qc.invalidateQueries({ queryKey: ["viz"] });
+      qc.invalidateQueries({ queryKey: ["fitting"] });
     },
   });
 
-  // For single spectrum mode, hide the viewer entirely
-  if (dataMode === "single") {
-    return null;
-  }
+  // Nothing to choose from.
+  if (!info?.loaded || dataMode === "single") return null;
 
-  const popoverLabel =
+  const name = (pixel: Pixel) =>
     dataMode === "collection"
-      ? `Spectrum #${spectrumIndex}`
-      : `Spectrum at (${x.toFixed(1)}, ${y.toFixed(1)})`;
+      ? spectrumText(pixel.x, info.spectrum_names)
+      : `(${Number(pixel.x.toFixed(3))}, ${Number(pixel.y.toFixed(3))})`;
 
   return (
     <div className="space-y-2">
@@ -74,12 +93,12 @@ export function QuickSpectrumViewer() {
           <Label htmlFor="qv-idx" className="text-xs">Spectrum #</Label>
           <NumberInput
             id="qv-idx"
-            value={spectrumIndex}
-            onChange={setSpectrumIndex}
+            value={x}
+            onChange={setX}
             step={1}
             precision={0}
-            min={0}
-            max={Math.max(0, numSpectra - 1)}
+            min={info?.x_range?.[0]}
+            max={info?.x_range?.[1]}
             className="h-8 text-xs"
           />
         </div>
@@ -87,13 +106,17 @@ export function QuickSpectrumViewer() {
         <div className="grid grid-cols-2 gap-2">
           <div>
             <Label htmlFor="qv-x" className="text-xs">X</Label>
-            <NumberInput id="qv-x" value={x} onChange={setX} step={0.1} precision={1} className="h-8 text-xs" />
+            <NumberInput id="qv-x" value={x} onChange={setX} step={0.1} className="h-8 text-xs" />
           </div>
           <div>
             <Label htmlFor="qv-y" className="text-xs">Y</Label>
-            <NumberInput id="qv-y" value={y} onChange={setY} step={0.1} precision={1} className="h-8 text-xs" />
+            <NumberInput id="qv-y" value={y} onChange={setY} step={0.1} className="h-8 text-xs" />
           </div>
         </div>
+      )}
+
+      {info?.loaded && (
+        <p className="text-xs text-muted-foreground">Sample: {sample ? name(sample) : "…"}</p>
       )}
 
       <div className="flex gap-1.5" ref={anchorRef}>
@@ -101,13 +124,10 @@ export function QuickSpectrumViewer() {
           size="sm"
           variant="outline"
           className="flex-1 h-7 text-xs"
-          onClick={() => {
-            if (expanded) setExpanded(false);
-            else showMut.mutate();
-          }}
+          onClick={() => (shown ? setShown(null) : showMut.mutate())}
           disabled={showMut.isPending}
         >
-          <Eye className="h-3 w-3 mr-1" /> {expanded ? "Hide" : "Show"}
+          <Eye className="h-3 w-3 mr-1" /> {shown ? "Hide" : "Show"}
         </Button>
         <Button
           size="sm"
@@ -121,10 +141,10 @@ export function QuickSpectrumViewer() {
 
       {/* Floating popover — rendered via portal so it escapes the sidebar's
           stacking context and sits above every page element. */}
-      {expanded && previewPlot && createPortal(
+      {shown && createPortal(
         <>
           <div
-            onClick={() => setExpanded(false)}
+            onClick={() => setShown(null)}
             style={{
               position: "fixed",
               inset: 0,
@@ -144,9 +164,9 @@ export function QuickSpectrumViewer() {
             }}
           >
             <header>
-              <h3>{popoverLabel}</h3>
+              <h3>Spectrum {name(shown)}</h3>
               <button
-                onClick={() => setExpanded(false)}
+                onClick={() => setShown(null)}
                 className="btn icon xs ghost ml-auto"
                 aria-label="Close quick viewer"
                 type="button"
@@ -155,7 +175,7 @@ export function QuickSpectrumViewer() {
               </button>
             </header>
             <div className="panel-body" style={{ padding: 10 }}>
-              <PlotlyChart figure={previewPlot} height={250} />
+              <PlotlyChart figure={shown.figure} height={250} />
             </div>
           </div>
         </>,

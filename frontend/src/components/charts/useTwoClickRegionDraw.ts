@@ -1,77 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 /**
- * Shared two-click-on-chart region-drawing hook.
+ * A range on a chart by clicks on its two ends: a crop, an area without background, a band.
  *
- * Used by /background (exclusion regions) and the multivariate Custom Bin
- * Drawer. Centralizes the drawMode/pendingStart state machine, escape-to-
- * cancel, and callback shape so both callers stay in sync.
- *
- * Usage:
- *   const draw = useTwoClickRegionDraw({
- *     enabled: drawMode,
- *     onComplete: (min, max) => addRegion([min, max]),
- *     onCancel: () => setDrawMode(false),
+ *   const { pendingStart, handlePointClick } = useTwoClickRegionDraw({
+ *     enabled: drawing,
+ *     onComplete: (min, max) => …,
+ *     onCancel: () => setDrawing(false),
  *   });
- *   <PlotlyChart onPointClick={draw.handlePointClick} ... />
- *   (draw.pendingStart is rendered as the dashed marker)
+ *   <PlotlyChart onCursorClick={handlePointClick} … />
  */
-export interface TwoClickRegionState {
-  /** Pass to <PlotlyChart onPointClick>. Ignored when `enabled` is false. */
-  handlePointClick: (pt: { x: number; y: number }) => void;
-  /** X of the first click while waiting for the second. null when idle. */
-  pendingStart: number | null;
-  /** Programmatically clear any in-progress draw (e.g. on tab switch). */
-  reset: () => void;
-}
-
-export function useTwoClickRegionDraw(opts: {
+export function useTwoClickRegionDraw({ enabled, onComplete, onCancel }: {
   enabled: boolean;
   onComplete: (min: number, max: number) => void;
-  onCancel?: () => void;
-  /** If true, pressing Escape while drawing calls onCancel() + reset. */
-  cancelOnEscape?: boolean;
-}): TwoClickRegionState {
-  const { enabled, onComplete, onCancel, cancelOnEscape = true } = opts;
-
+  /** Escape. */
+  onCancel: () => void;
+}) {
+  /** The first end, while the second one is awaited. */
   const [pendingStart, setPendingStart] = useState<number | null>(null);
-  const enabledRef = useRef(enabled);
-  const pendingRef = useRef(pendingStart);
-  enabledRef.current = enabled;
-  pendingRef.current = pendingStart;
 
-  const reset = useCallback(() => setPendingStart(null), []);
-
-  // Clear pending state when the parent flips enabled off.
   useEffect(() => {
-    if (!enabled) setPendingStart(null);
-  }, [enabled]);
-
-  // Escape handler.
-  useEffect(() => {
-    if (!enabled || !cancelOnEscape) return;
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        setPendingStart(null);
-        onCancel?.();
-      }
+    if (!enabled) return setPendingStart(null);
+    const onKey = (e: KeyboardEvent) => {
+      // Not one that has closed a window, like the chart in full screen.
+      if (e.key === "Escape" && !e.defaultPrevented) onCancel();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [enabled, cancelOnEscape, onCancel]);
+  }, [enabled, onCancel]);
 
-  const handlePointClick = useCallback((pt: { x: number; y: number }) => {
-    if (!enabledRef.current) return;
-    const x = pt.x;
-    if (pendingRef.current === null) {
-      setPendingStart(x);
-    } else {
-      const lo = Math.min(pendingRef.current, x);
-      const hi = Math.max(pendingRef.current, x);
-      onComplete(lo, hi);
-      setPendingStart(null);
-    }
-  }, [onComplete]);
+  const handlePointClick = ({ x }: { x: number }) => {
+    if (!enabled) return;
+    setPendingStart(pendingStart === null ? x : null);
+    if (pendingStart !== null) onComplete(Math.min(pendingStart, x), Math.max(pendingStart, x));
+  };
 
-  return { handlePointClick, pendingStart, reset };
+  return { pendingStart, handlePointClick };
 }

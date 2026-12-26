@@ -72,9 +72,12 @@ describe("uploadFile", () => {
 });
 
 describe("loadFromPath", () => {
+  // The page shows the errors itself.
+  const SILENT = { session: undefined, silent: true };
+
   it("keeps the JSON body unchanged for Auto", async () => {
     await loadFromPath({ file_path: "/data/a.txt", data_format: "Auto", frame_layout: "auto", frame_map_width: 9 });
-    expect(apiPost).toHaveBeenCalledWith("/data/load-path", { file_path: "/data/a.txt", data_format: "Auto" });
+    expect(apiPost).toHaveBeenCalledWith("/data/load-path", { file_path: "/data/a.txt", data_format: "Auto" }, SILENT);
   });
 
   it("adds the override to the JSON body", async () => {
@@ -85,13 +88,18 @@ describe("loadFromPath", () => {
       max_lines: 5000,
       frame_layout: "map",
       frame_map_width: 49,
-    });
+    }, SILENT);
 
     await loadFromPath({ file_path: "/data/a.txt", data_format: "Auto", frame_layout: "map" });
     expect(apiPost).toHaveBeenLastCalledWith("/data/load-path", {
       file_path: "/data/a.txt",
       data_format: "Auto",
       frame_layout: "map",
-    });
+    }, SILENT);
+  });
+
+  it("can address another session than the open one", async () => {
+    await loadFromPath({ file_path: "/data/a.txt", data_format: "Auto" }, "another");
+    expect(apiPost).toHaveBeenLastCalledWith("/data/load-path", expect.anything(), { session: "another", silent: true });
   });
 });

@@ -1,5 +1,9 @@
 """Smoke tests for every router — verify endpoints exist and return 2xx."""
 
+import json
+import re
+from pathlib import Path
+
 
 def test_health(client):
     r = client.get("/api/health")
@@ -9,23 +13,25 @@ def test_health(client):
     assert body["app"] == "Nitida"
 
 
+def test_every_part_has_the_same_version(client):
+    """The updater goes by the one in tauri.conf.json."""
+    folder = Path(__file__).parents[2] / "frontend"
+    text = {name: (folder / name).read_text("utf-8") for name in
+            ("package.json", "package-lock.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml", "src-tauri/Cargo.lock")}
+    versions = {name: json.loads(content)["version"] for name, content in text.items() if name.endswith(".json")}
+    versions["Cargo.toml"] = re.search(r'^version = "(.+)"', text["src-tauri/Cargo.toml"], re.M)[1]
+    versions["Cargo.lock"] = re.search(r'^name = "nitida"\nversion = "(.+)"', text["src-tauri/Cargo.lock"], re.M)[1]
+    versions["main.py"] = client.get("/api/health").json()["version"]
+    assert len(set(versions.values())) == 1, versions
+
+
 def test_status(client):
     r = client.get("/api/status")
     assert r.status_code == 200
     body = r.json()
     assert "lmfit_available" in body
-    assert "ai_available" in body
     assert "cpu_cores" in body
     assert "session_id" in body
-
-
-def test_background_methods(client):
-    r = client.get("/api/background/methods")
-    assert r.status_code == 200
-    methods = r.json().get("methods", [])
-    ids = [m["id"] for m in methods]
-    for expected in ("polynomial", "arPLS", "rolling_ball", "rubberband", "SNIP"):
-        assert expected in ids, f"missing background method: {expected}"
 
 
 def test_colorscales(client):
@@ -41,7 +47,7 @@ def test_camera_presets(client):
     assert r.status_code == 200
     presets = r.json()["presets"]
     assert "Publication (45°)" in presets
-    assert "Top" in presets
+    assert presets["Top"]["y"] < 0      # from exactly above, Plotly would turn the map as it likes
 
 
 def test_settings_presets(client):

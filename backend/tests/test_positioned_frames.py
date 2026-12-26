@@ -420,6 +420,23 @@ def test_a_missing_path_does_not_clear_the_current_dataset(client, fixtures_dir)
     assert client.get("/api/data/info").json()["loaded"] is True
 
 
+@pytest.mark.parametrize("typed", ["{path}", '"{path}"', "'{path}'", "  {path} ", "~/a map.txt", '"~/a map.txt"'])
+def test_a_typed_path_may_be_quoted_or_start_from_home(client, fixtures_dir, tmp_path, monkeypatch, typed):
+    """Windows copies a path in quotes; on a Mac and on Linux people write ~."""
+    path = tmp_path / "a map.txt"
+    path.write_bytes((fixtures_dir / "small_map_standard.txt").read_bytes())
+    for home in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(home, str(tmp_path))
+    r = client.post("/api/data/load-path", json={"file_path": typed.format(path=path)})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/data/info").json()["file"] == "a map.txt"
+
+
+def test_a_folder_is_not_a_file(client, tmp_path):
+    r = client.post("/api/data/load-path", json={"file_path": str(tmp_path)})
+    assert (r.status_code, r.json()["detail"]) == (404, f"File not found: {tmp_path}")
+
+
 def test_a_cancelled_upload_keeps_the_current_dataset():
     """A user-cancelled upload is not a parse failure: the dataset they are
     working on has to survive it."""

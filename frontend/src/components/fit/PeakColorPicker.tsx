@@ -2,6 +2,7 @@ import { Palette, Paintbrush } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { SliderWithValue } from "@/components/common/SliderWithValue";
+import { peakColor } from "@/lib/peakModel";
 import { useAppStore } from "@/store/appStore";
 
 /* Preset palettes. Each entry provides 8 colors — enough for most Raman fits
@@ -17,7 +18,7 @@ export const PEAK_PALETTES: Record<string, { label: string; hint: string; colors
   },
   publication: {
     label: "Publication",
-    hint: "colorblind-safe · Okabe-Ito",
+    hint: "colour-blind safe · Okabe-Ito",
     colors: ["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"],
   },
   viridis: {
@@ -27,30 +28,32 @@ export const PEAK_PALETTES: Record<string, { label: string; hint: string; colors
   },
   tableau: {
     label: "Tableau",
-    hint: "classic 10-color",
+    hint: "classic Tableau 10",
     colors: ["#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F", "#EDC948", "#B07AA1", "#FF9DA7"],
   },
 };
 
 interface PeakColorPickerProps {
-  /** Number of peaks currently in the fit — decides how many swatches to render. */
-  numPeaks: number;
+  /** Names of the fitted peaks, one swatch each; empty = "Peak N". */
+  names: string[];
 }
 
-export function PeakColorPicker({ numPeaks }: PeakColorPickerProps) {
+export function PeakColorPicker({ names }: PeakColorPickerProps) {
   const peakColors = useAppStore((s) => s.peakColors);
   const setPeakColor = useAppStore((s) => s.setPeakColor);
   const applyPalette = useAppStore((s) => s.applyPeakPalette);
   const fillOpacity = useAppStore((s) => s.peakFillOpacity);
   const setFillOpacity = useAppStore((s) => s.setPeakFillOpacity);
 
-  const colorFor = (i: number) => peakColors[i] || PEAK_PALETTES.spectra.colors[i % PEAK_PALETTES.spectra.colors.length];
+  // Every peak gets a colour of the palette, also past its last one.
+  const spread = (colors: string[]) =>
+    Array.from({ length: Math.max(names.length, colors.length) }, (_, i) => colors[i % colors.length]);
 
   return (
     <details className="rounded-md border bg-muted/10 p-3">
       <summary className="cursor-pointer text-sm font-medium flex items-center gap-2">
         <Palette className="h-3.5 w-3.5" />
-        Peak colors &amp; fill
+        Peak colours and fill
       </summary>
 
       <div className="mt-3 space-y-4">
@@ -62,7 +65,7 @@ export function PeakColorPicker({ numPeaks }: PeakColorPickerProps) {
               <button
                 key={key}
                 type="button"
-                onClick={() => applyPalette(p.colors.slice(0, Math.max(numPeaks, 1)))}
+                onClick={() => applyPalette(spread(p.colors))}
                 className="panel text-left cursor-pointer transition-colors hover:border-accent-ink"
                 style={{ padding: "8px 10px" }}
               >
@@ -95,17 +98,17 @@ export function PeakColorPicker({ numPeaks }: PeakColorPickerProps) {
         </div>
 
         {/* Per-peak color pickers */}
-        {numPeaks > 0 && (
+        {names.length > 0 && (
           <div>
             <Label className="text-xs flex items-center gap-1.5">
-              <Paintbrush className="h-3 w-3" /> Per-peak color
+              <Paintbrush className="h-3 w-3" /> Colour of each peak, by its number in the peak table
             </Label>
             <div className="grid gap-2 mt-2" style={{ gridTemplateColumns: "repeat(4, 1fr)" }}>
-              {Array.from({ length: numPeaks }).map((_, i) => (
+              {names.map((name, i) => (
                 <div key={i} className="flex items-center gap-2">
                   <input
                     type="color"
-                    value={colorFor(i)}
+                    value={peakColor(i, peakColors)}
                     onChange={(e) => setPeakColor(i, e.target.value)}
                     className="cursor-pointer"
                     style={{
@@ -116,10 +119,10 @@ export function PeakColorPicker({ numPeaks }: PeakColorPickerProps) {
                       padding: 0,
                       background: "transparent",
                     }}
-                    aria-label={`Peak ${i + 1} color`}
+                    aria-label={`Colour of peak ${i + 1}${name ? ` (${name})` : ""}`}
                   />
-                  <span className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-                    Peak {i + 1}
+                  <span className="mono truncate" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                    {i + 1}{name && ` · ${name}`}
                   </span>
                 </div>
               ))}
@@ -151,7 +154,7 @@ export function PeakColorPicker({ numPeaks }: PeakColorPickerProps) {
           size="sm"
           onClick={() => applyPalette([])}
         >
-          Clear custom colors
+          Back to the standard colours
         </Button>
       </div>
     </details>

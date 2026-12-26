@@ -1,3 +1,5 @@
+> This page is about the old Streamlit app (`legacy/`). For Nitida see [`README.md`](README.md).
+
 # 🚀 Quick Start Guide
 
 Get up and running with Raman Spectra Analysis in 5 minutes!

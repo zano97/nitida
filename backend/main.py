@@ -3,22 +3,28 @@ Nitida - FastAPI Backend Server
 
 Modes:
 - Development (default, run via ./run.sh): CORS permissive, Vite serves the frontend on :5173.
-- Bundled production (SPECTRA_BUNDLED=1, set by backend/launcher.py when the Nuitka
-  binary starts): serves frontend/dist as static files, restricts CORS to localhost only.
+- Bundled production (SPECTRA_BUNDLED=1, set by backend/sidecar.py): the engine of the desktop
+  app. It answers the app on this computer only.
 """
 
 import asyncio
+import importlib
+import logging
 import os
 import signal
 import sys
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from services.session import session_manager
+from services.session import get_session_manager
+from utils.ascii_json import AsciiJSON
 
 
 BUNDLED = os.environ.get("SPECTRA_BUNDLED") == "1"
@@ -28,65 +34,111 @@ from api.routes_fitting import router as fitting_router
 from api.routes_map import router as map_router
 from api.routes_visualization import router as visualization_router
 from api.routes_settings import router as settings_router
-from api.routes_ai import router as ai_router
+from api.routes_assistant import router as assistant_router
 from api.routes_mva import router as mva_router
+from api.routes_workspaces import router as workspaces_router
 
-# Check optional dependencies
-try:
-    from lmfit import Model
-    LMFIT_AVAILABLE = True
-except ImportError:
-    LMFIT_AVAILABLE = False
+from core.fitting import LMFIT_AVAILABLE, FitError
+from core.multivariate import LIBRARIES
 
-try:
-    from ai.agent import OLLAMA_PKG_AVAILABLE, check_ollama_running
-    AI_AVAILABLE = OLLAMA_PKG_AVAILABLE
-except ImportError:
-    AI_AVAILABLE = False
+logger = logging.getLogger(__name__)
+
+
+def _warm_up() -> None:
+    """Import what the first fit needs, so that it is as quick as the others."""
+    for module in ("scipy.optimize", "lmfit"):
+        try:
+            with LIBRARIES:
+                importlib.import_module(module)
+        except ImportError:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan events."""
     print(f"Nitida backend starting... (bundled={BUNDLED})")
+    threading.Thread(target=_warm_up, daemon=True, name="warm-up").start()
     yield
-    print("Nitida backend shutting down...")
+    await asyncio.to_thread(get_session_manager().flush)
+    print("Nitida backend shutting down...")        # last: it fails when nobody reads the output any more
 
+
+VERSION = "2.2.0"
 
 app = FastAPI(
     title="Nitida API",
     description="Advanced Raman Spectroscopy Analysis API",
-    version="2.1.6",
+    version=VERSION,
     lifespan=lifespan,
+    default_response_class=AsciiJSON,
     # Hide /docs in bundled build — they're for developers, not end users.
     docs_url=None if BUNDLED else "/docs",
     redoc_url=None if BUNDLED else "/redoc",
     openapi_url=None if BUNDLED else "/openapi.json",
 )
 
+ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:5175",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5175",
+    "http://127.0.0.1:3000",
+    # Tauri desktop webview origins (packaged app): macOS/Linux serve the UI
+    # from tauri://localhost, Windows from http(s)://tauri.localhost. Without
+    # these the sidecar rejects the app's requests as CORS failures, which
+    # surface in the UI as a generic "network error".
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+]
+
+class UnexpectedErrors:
+    """Makes an answer of an error that nobody foresaw. As it is, it leaves without CORS headers: the page takes it for
+    an engine that is not running, and tells the user to close Nitida."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        begun = False
+
+        async def watched(message):
+            nonlocal begun
+            begun = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, watched)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the user must know
+            if begun or scope["type"] != "http":
+                raise
+            logger.exception("%s %s", scope["method"], scope["path"])
+            text = "There is not enough free memory for this. Close other programs and try again." \
+                if isinstance(exc, MemoryError) else \
+                f"Something unexpected went wrong ({type(exc).__name__}: {exc}). If it happens again, please write to " \
+                f"support.nitida@gmail.com."
+            await AsciiJSON({"detail": text}, status_code=500)(scope, receive, send)
+
+
+app.add_middleware(UnexpectedErrors)            # the first one added is the innermost: CORS comes round it
+
 # CORS - allow React dev server
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://localhost:5175",
-        "http://localhost:3000",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:5175",
-        "http://127.0.0.1:3000",
-        # Tauri desktop webview origins (packaged app): macOS/Linux serve the UI
-        # from tauri://localhost, Windows from http(s)://tauri.localhost. Without
-        # these the sidecar rejects the app's requests as CORS failures, which
-        # surface in the UI as a generic "network error".
-        "tauri://localhost",
-        "http://tauri.localhost",
-        "https://tauri.localhost",
-    ],
+    allow_origins=ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Session-ID", "Content-Disposition"],
+    expose_headers=["X-Session-ID", "X-Session-Lost", "Content-Disposition"],
 )
+
+
+@app.exception_handler(FitError)
+async def fit_error(_request: Request, exc: FitError):
+    """Something the user can fix (no data, impossible limits, a crop without points)."""
+    return AsciiJSON({"detail": str(exc)}, status_code=400)
 
 
 # Licensing is handled client-side by the desktop app via Polar (Merchant of
@@ -94,28 +146,60 @@ app.add_middleware(
 # its host app, so there is no server-side license gate here.
 
 
-# Session middleware
-@app.middleware("http")
-async def session_middleware(request: Request, call_next):
-    """Ensure every request has a valid session."""
-    session_id = request.headers.get("X-Session-ID")
+class SessionMiddleware:
+    """Gives every request a valid session, and saves the session after it.
 
-    if session_id:
-        session = session_manager.get_session(session_id)
+    A plain ASGI class: the session stays in use until the last byte of the answer is sent
+    (``@app.middleware`` returns when it starts).
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] == "OPTIONS":     # a browser asking about CORS
+            return await self.app(scope, receive, send)
+        manager, headers = get_session_manager(), Headers(scope=scope)
+        origin = headers.get("Origin")
+        if BUNDLED and origin and origin not in (*ORIGINS, f"http://{headers.get('Host')}"):
+            # CORS only keeps the answer from the page of a web site: a file that it sends would
+            # become a workspace all the same.
+            return await JSONResponse({"detail": "Only Nitida can use this."}, 403)(scope, receive, send)
+        wanted = headers.get("X-Session-ID")
+        session = manager.in_memory(wanted) if wanted else None
         if session is None:
-            # Session expired, create new one
-            session_id = session_manager.create_session()
-            session = session_manager.get_session(session_id)
-    else:
-        session_id = session_manager.create_session()
-        session = session_manager.get_session(session_id)
+            if wanted and manager.store:
+                # Reading a workspace from the disk must not stop the other requests.
+                _id, session = await asyncio.to_thread(manager.get_or_create_session, wanted)
+            else:
+                _id, session = manager.get_or_create_session()
+        session_id = session.id
+        scope.setdefault("state", {}).update(session_id=session_id, session=session)
 
-    request.state.session_id = session_id
-    request.state.session = session
+        async def send_with_id(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Session-ID"] = session_id
+                if wanted and wanted != session_id:
+                    # The backend was restarted: the interface must tell the user that the file
+                    # has to be loaded again, instead of showing an empty page with no reason.
+                    headers["X-Session-Lost"] = "1"
+            await send(message)
 
-    response = await call_next(request)
-    response.headers["X-Session-ID"] = session_id
-    return response
+        with session.in_use():
+            try:
+                await self.app(scope, receive, send_with_id)
+            finally:
+                if scope["method"] not in ("GET", "HEAD"):
+                    session.request_save()
+
+
+app.add_middleware(SessionMiddleware)
+
+if BUNDLED:
+    # Any page in a browser can send requests to 127.0.0.1 under a name of its own (DNS
+    # rebinding), and the list of workspaces tells it the ids. Added last: it comes first.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
 
 # Include routers
@@ -125,8 +209,9 @@ app.include_router(fitting_router, prefix="/api/fitting", tags=["Fitting"])
 app.include_router(map_router, prefix="/api/map", tags=["Map Analysis"])
 app.include_router(visualization_router, prefix="/api/viz", tags=["Visualization"])
 app.include_router(settings_router, prefix="/api/settings", tags=["Settings"])
-app.include_router(ai_router, prefix="/api/ai", tags=["AI"])
+app.include_router(assistant_router, prefix="/api/assistant", tags=["Assistant"])
 app.include_router(mva_router, prefix="/api/mva", tags=["Multivariate"])
+app.include_router(workspaces_router, prefix="/api/workspaces", tags=["Workspaces"])
 
 
 @app.get("/api/status")
@@ -135,7 +220,6 @@ async def get_status(request: Request):
     from io_utils import binary_loader
     return {
         "lmfit_available": LMFIT_AVAILABLE,
-        "ai_available": AI_AVAILABLE,
         "cpu_cores": os.cpu_count(),
         "session_id": request.state.session_id,
         # Which vendor file readers this build can actually import — lets the
@@ -147,28 +231,7 @@ async def get_status(request: Request):
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
-    return {"status": "ok", "app": "Nitida", "version": "2.1.6", "bundled": BUNDLED}
-
-
-@app.post("/api/system/open-url")
-async def open_url_in_system_browser(body: dict):
-    """Open a URL in the user's default system browser.
-
-    pywebview's internal WebView intentionally doesn't follow `target="_blank"`
-    links to the OS browser — anchors and `window.open` are captured inside
-    the app window. For external destinations (e.g. the Ollama download page)
-    the frontend calls this endpoint which uses Python's `webbrowser.open()`,
-    which always delegates to the system's default browser.
-    """
-    import webbrowser as _webbrowser
-    url = (body or {}).get("url", "")
-    if not url or not (url.startswith("http://") or url.startswith("https://")):
-        return JSONResponse({"ok": False, "error": "invalid url"}, status_code=400)
-    try:
-        _webbrowser.open(url, new=2)
-        return {"ok": True}
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    return {"status": "ok", "app": "Nitida", "version": VERSION, "bundled": BUNDLED}
 
 
 # The running uvicorn Server, registered by backend/sidecar.py. None in dev
@@ -185,9 +248,7 @@ def set_server(server) -> None:
 @app.post("/api/shutdown")
 async def shutdown():
     """Gracefully stop the backend. Called by the 'Quit' button in Settings."""
-    # Schedule the shutdown after the response flushes, so the UI sees HTTP 200.
-    async def _later():
-        await asyncio.sleep(0.3)
+    def _leave():
         if _server is not None:
             # The clean path on every platform: uvicorn runs its own shutdown,
             # the lifespan hook completes and the socket closes.
@@ -195,12 +256,21 @@ async def shutdown():
             return
         # No server registered (dev / tests). NOT a graceful path on Windows:
         # os.kill() with anything but CTRL_C_EVENT/CTRL_BREAK_EVENT is documented
-        # to call TerminateProcess, so signalling ourselves there would hard-kill
-        # the process and orphan every multiprocessing Pool worker.
+        # to call TerminateProcess, so signalling ourselves would do no better.
         if sys.platform == "win32":
             os._exit(0)
         else:
             os.kill(os.getpid(), signal.SIGINT)
+
+    # Schedule the shutdown after the response flushes, so the UI sees HTTP 200.
+    async def _later():
+        await asyncio.sleep(0.3)
+        try:
+            # Saved while the port still answers: once it is closed, the updater and the shell on
+            # Windows end by force what is left of the engine.
+            await asyncio.to_thread(get_session_manager().flush)
+        finally:
+            _leave()
 
     asyncio.create_task(_later())
     return {"shutting_down": True}
@@ -242,11 +312,8 @@ def _find_frontend_dist() -> Path | None:
 if BUNDLED:
     dist = _find_frontend_dist()
     if dist is None:
-        print(
-            "WARNING: frontend/dist not found — the bundled build seems broken. "
-            "API routes will still work, but the UI won't load.",
-            file=sys.stderr,
-        )
+        # Right for the desktop program, whose window brings the interface with it.
+        print("No frontend/dist in this bundle: only the API is served.", file=sys.stderr)
     else:
         # Serve /assets/* (JS/CSS chunks) and any other static asset directly.
         app.mount(

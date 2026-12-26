@@ -1,27 +1,19 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { api, attachQueryClient, getStoredSessionId } from "@/api/client";
+import { useEffect, useState } from "react";
+import { api, onSessionChange, setStoredSessionId } from "@/api/client";
+import { sessionReplaced } from "@/lib/workspaces";
+import { useAppStore } from "@/store/appStore";
 
-type SessionContextShape = {
-  sessionId: string | null;
-};
-
-const SessionContext = createContext<SessionContextShape>({ sessionId: null });
-
+/** Shows the app once it is known which workspace this window works in. */
 export function SessionProvider({ children }: { children: React.ReactNode }) {
-  const queryClient = useQueryClient();
-  const [sessionId, setSessionId] = useState<string | null>(() => getStoredSessionId());
-  const [ready, setReady] = useState<boolean>(false);
-  const bootstrapped = useRef(false);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    attachQueryClient(queryClient, (newId) => setSessionId(newId));
-    if (bootstrapped.current) return;
-    bootstrapped.current = true;
-    // Always bootstrap: a stale session id in localStorage (from a backend restart
-    // or TTL cleanup) would race N concurrent queries through the session middleware,
-    // each creating a new server-side session. A single pre-mount request guarantees
-    // a valid session id is stored before any children query fires.
+    onSessionChange(sessionReplaced);
+    // The peak table and the options in the browser's storage say which workspace they belong to.
+    const { workspaceId } = useAppStore.getState();
+    if (workspaceId) setStoredSessionId(workspaceId);
+    // One request before anything else: a session id left over from an earlier run would
+    // otherwise make each of the first queries create a session of its own.
     api
       // silent: the backend may not be up yet at first launch — the splash polls
       // /health and waits. A failure here is expected and must NOT toast.
@@ -31,10 +23,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         console.error("[SessionProvider] bootstrap failed:", err);
       })
       .finally(() => setReady(true));
-  }, [queryClient]);
+  }, []);
 
-  if (!ready) return null;
-  return <SessionContext.Provider value={{ sessionId }}>{children}</SessionContext.Provider>;
+  return ready ? <>{children}</> : null;
 }
-
-export const useSession = () => useContext(SessionContext);

@@ -1,406 +1,263 @@
-"""PLS-DA — supervised classification via PLS regression on one-hot y.
+"""
+Learning to tell classes of spectra apart, and testing it on spectra it has not seen.
 
-We use `sklearn.cross_decomposition.PLSRegression`, compute VIP scores
-manually (sklearn doesn't expose them), and run stratified CV + an optional
-permutation test for significance.
+Whatever comes from the data is learned from the training spectra only, the preprocessing
+as well: with one mean taken over all spectra the test already knows a part of the answer.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
 import numpy as np
+from scipy.special import bdtrc
 
-from .optional_deps import require
-from .validation import validate_class_labels, validate_cv_folds, validate_n_components
+from core.multivariate import LIBRARIES, MvaError, check_range
+from core.multivariate.decomposition import MAX_COMPONENTS, fewer_note
+from core.multivariate.embedding import SEED
+from core.multivariate.preprocessing import Preprocess
+
+Report = Callable[[str], None]
+
+# These take the features as they were prepared. For the others every feature is centred, and the table divided by one
+# number: the penalty of an SVM and the thresholds of a tree would mean something else for every unit of the intensity.
+AS_PREPARED = ("plsda", "knn")              # the angle between two spectra needs their zero
 
 
-# ---------------------------------------------------------------------------
-# Generic classifier — SVM / RF / LR / kNN / Gradient Boosting
-# ---------------------------------------------------------------------------
+class LatentVariable(NamedTuple):
+    weight: np.ndarray          # its direction, with a length of 1
+    score: np.ndarray           # of every training spectrum
+    loading: np.ndarray         # what a spectrum with a score of 1 contains of it
+    answer: np.ndarray          # what a score of 1 adds to the answer for every class
 
 
-def _build_classifier(method: str, params: Dict[str, Any], random_state: int):
-    """Return an unfitted sklearn classifier keyed by `method`.
+class PlsDa:
+    """PLS regression on one column per class; the class with the highest answer wins.
 
-    Keeps everything in one place so the API layer has only a single entry
-    point and the frontend can add methods just by extending the switch.
+    Every latent variable is the direction that follows the classes most in what the ones before it
+    have left of the table. The one of scikit-learn does not stop when nothing left does: it goes on
+    with the rounding errors, which spoil the others, or divides by zero.
     """
-    require("sklearn")
+
+    def __init__(self, n_components: int, n_classes: int):
+        self.n_components, self.n_classes = n_components, n_classes
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "PlsDa":
+        members = np.eye(self.n_classes)[y]
+        self._middle, self._share = X.mean(axis=0), members.mean(axis=0)
+        left, members = X - self._middle, members - self._share
+        # Less than this is rounding errors. Every feature has its own: a ratio next to a large area counts too.
+        nothing = 1e-9 * np.linalg.norm(X, axis=0)[:, None] * np.linalg.norm(members)
+        self.latent: List[LatentVariable] = []
+        while len(self.latent) < self.n_components:
+            shared = left.T @ members
+            if np.all(np.abs(shared) <= nothing):
+                break
+            weight = np.linalg.svd(shared, full_matrices=False)[0][:, 0]
+            weight = weight * np.sign(weight[np.abs(weight).argmax()])      # it and its mirror image are the same
+            score = left @ weight
+            size = score @ score
+            self.latent.append(LatentVariable(weight, score, score @ left / size, score @ members / size))
+            left -= np.outer(score, self.latent[-1].loading)
+        return self
+
+    def answers(self, X: np.ndarray) -> np.ndarray:
+        """(latent variables used, spectrum, class), from none of them to all."""
+        left, answers = X - self._middle, [np.tile(self._share, (len(X), 1))]
+        for latent in self.latent:
+            score = left @ latent.weight
+            left -= np.outer(score, latent.loading)
+            answers.append(answers[-1] + np.outer(score, latent.answer))
+        return np.array(answers)
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return self.answers(X)[-1].argmax(axis=1)
+
+    def scores(self) -> np.ndarray:
+        return np.column_stack([latent.score for latent in self.latent])
+
+    def vip(self) -> np.ndarray:
+        """Variable importance in projection: the mean of its squares is 1."""
+        explained = [np.sum(latent.score ** 2) * np.sum(latent.answer ** 2) for latent in self.latent]
+        squares = np.array([latent.weight for latent in self.latent]) ** 2
+        return np.sqrt(squares.shape[1] * np.average(squares, axis=0, weights=explained))
+
+
+def _classifier(method: str, n_components: int, n_classes: int, params: Dict[str, Any]):
+    if method == "plsda":
+        return PlsDa(n_components, n_classes)
     if method == "svm":
-        from sklearn.svm import SVC
-        return SVC(
-            kernel=params.get("kernel", "rbf"),
-            C=float(params.get("C", 1.0)),
-            gamma=params.get("gamma", "scale"),
-            probability=False,
-            random_state=random_state,
-        )
+        with LIBRARIES:
+            from sklearn.svm import SVC
+        return SVC(kernel=params["kernel"], C=params["C"], random_state=SEED)
     if method == "random_forest":
-        from sklearn.ensemble import RandomForestClassifier
-        return RandomForestClassifier(
-            n_estimators=int(params.get("n_estimators", 200)),
-            max_depth=params.get("max_depth") or None,
-            min_samples_leaf=int(params.get("min_samples_leaf", 1)),
-            random_state=random_state,
-            n_jobs=-1,
-        )
+        with LIBRARIES:
+            from sklearn.ensemble import RandomForestClassifier
+        return RandomForestClassifier(params["n_estimators"], max_depth=params["max_depth"],
+                                      min_samples_leaf=params["min_samples_leaf"], random_state=SEED, n_jobs=-1)
     if method == "logistic_regression":
-        from sklearn.linear_model import LogisticRegression
-        return LogisticRegression(
-            C=float(params.get("C", 1.0)),
-            penalty=params.get("penalty", "l2"),
-            solver=params.get("solver", "lbfgs"),
-            max_iter=int(params.get("max_iter", 500)),
-            multi_class="auto",
-            random_state=random_state,
-            n_jobs=None,
-        )
+        with LIBRARIES:
+            from sklearn.linear_model import LogisticRegression
+        return LogisticRegression(alpha=1.0 / params["C"], l1_ratio=1.0 if params["penalty"] == "l1" else 0.0,
+                                  max_iter=params["max_iter"], random_state=SEED)
     if method == "knn":
-        from sklearn.neighbors import KNeighborsClassifier
-        return KNeighborsClassifier(
-            n_neighbors=int(params.get("n_neighbors", 5)),
-            weights=params.get("weights", "uniform"),
-            metric=params.get("metric", "minkowski"),
-            n_jobs=-1,
-        )
-    if method == "gradient_boosting":
+        with LIBRARIES:
+            from sklearn.neighbors import KNeighborsClassifier
+        return KNeighborsClassifier(params["n_neighbors"], weights=params["weights"], metric=params["metric"])
+    with LIBRARIES:
         from sklearn.ensemble import GradientBoostingClassifier
-        return GradientBoostingClassifier(
-            n_estimators=int(params.get("n_estimators", 100)),
-            learning_rate=float(params.get("learning_rate", 0.1)),
-            max_depth=int(params.get("max_depth", 3)),
-            random_state=random_state,
-        )
-    raise ValueError(f"Unknown classifier method: {method!r}")
+    # All of a thousand features at every branch would take minutes for a result that is no better.
+    return GradientBoostingClassifier(n_estimators=params["n_estimators"], learning_rate=params["learning_rate"],
+                                      max_depth=params["max_depth"], max_features="sqrt", random_state=SEED)
 
 
-def _extract_feature_importance(model, n_features: int) -> Optional[np.ndarray]:
-    """Best-effort importance extraction — supports tree, linear, PLS, etc."""
+class Trained:
+    """The preprocessing and the classifier, learned from the same spectra."""
+
+    def __init__(self, X: np.ndarray, y: np.ndarray, row_norm: str, scaling: str, model, unit_free: bool):
+        self._prepare = Preprocess(row_norm, scaling).fit(X)
+        self._middle, self._size = 0.0, 1.0
+        if unit_free:
+            table = self._prepare.transform(X)
+            self._middle, self._size = table.mean(axis=0), np.sqrt(table.var(axis=0).mean())
+        self.model = model.fit(self.table(X), y)
+        if hasattr(self.model, "n_jobs"):
+            self.model.n_jobs = 1               # threads add up the votes of a forest in any order, which can decide a tie
+
+    def table(self, X: np.ndarray) -> np.ndarray:
+        return (self._prepare.transform(X) - self._middle) / self._size
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return self.model.predict(self.table(X))
+
+
+def _splits(y: np.ndarray, folds: int, repeats: int):
+    """Every class has its share in every fold; every repeat puts each spectrum in one of them."""
+    with LIBRARIES:
+        from sklearn.model_selection import RepeatedStratifiedKFold
+
+    return RepeatedStratifiedKFold(n_splits=folds, n_repeats=repeats, random_state=SEED).split(np.zeros(len(y)), y)
+
+
+def _importance(trained: Trained, X: np.ndarray) -> Optional[np.ndarray]:
+    """How much a feature counts in the decision, for the methods that can tell."""
+    model = trained.model
     if hasattr(model, "feature_importances_"):
-        return np.asarray(model.feature_importances_, dtype=np.float32)
-    if hasattr(model, "coef_"):
-        coef = np.asarray(model.coef_, dtype=np.float32)
-        if coef.ndim == 1:
-            return np.abs(coef)
-        # Multi-class: aggregate magnitudes across classes.
-        return np.mean(np.abs(coef), axis=0).astype(np.float32)
+        return np.nan_to_num(model.feature_importances_)        # not a number when no branch tells anything apart
+    if hasattr(model, "coef_"):             # for a change of the feature by its own deviation
+        return np.abs(model.coef_).mean(axis=0) * trained.table(X).std(axis=0)
     return None
 
 
+_LIMITS = {
+    "C": (1e-5, 1e5, "C"),
+    "n_estimators": (1, 5000, "The number of trees"),
+    "max_depth": (1, 1000, "The depth of a tree"),
+    "min_samples_leaf": (1, 1000, "The number of spectra per leaf"),
+    "learning_rate": (1e-4, 10, "The learning rate"),
+    "max_iter": (1, 100_000, "The number of iterations"),
+}
+
+
+def _check(method: str, sizes: Sequence[int], classes: Sequence[str], n_features: int, n_components: int,
+           params: Dict[str, Any], folds: int, repeats: int, permutations: int) -> None:
+    smallest = int(np.argmin(sizes))
+    if sizes[smallest] < 2:
+        raise MvaError(f"The class '{classes[smallest]}' needs at least 2 spectra.")
+    if not 2 <= folds <= sizes[smallest]:
+        raise MvaError(f"The number of folds can be from 2 to {sizes[smallest]}, the number of spectra of the "
+                       f"smallest class ('{classes[smallest]}').")
+    check_range(repeats, 1, 100, "The number of repeats")
+    check_range(permutations, 0, 10_000, "The number of permutations")
+    for name, limits in _LIMITS.items():
+        if params.get(name) is not None:
+            check_range(params[name], *limits)
+    n = sum(sizes)
+    training = n - -(-n // folds)               # without the largest fold
+    if method == "plsda":
+        check_range(n_components, 1, min(training - 1, n_features, MAX_COMPONENTS),
+                    "With these spectra and features the number of latent variables")
+    if method == "knn":
+        check_range(params["n_neighbors"], 1, training, "With these classes and folds the number of neighbours")
+
+
+def by_chance(result: Dict[str, Any]) -> float:
+    """How likely it is to be right as often as in the cross-validation by always giving the most frequent class."""
+    spectra = sum(result["sizes"])
+    return float(bdtrc(round(result["cv_accuracy"] * spectra) - 1, spectra, result["largest_share"]))
+
+
 def run_classifier(
-    X: np.ndarray,
-    labels: Sequence[str],
-    *,
-    method: str,
-    params: Dict[str, Any],
-    scaling: str = "autoscale",
-    cv_folds: int = 5,
-    cv_stratified: bool = True,
-    cv_repeats: int = 1,
-    permutation_test: Optional[int] = None,
-    random_state: int = 42,
+    X: np.ndarray, y: np.ndarray, classes: Sequence[str], method: str, *, row_norm: str = "none",
+    scaling: str = "none", n_components: int = 3, params: Optional[Dict[str, Any]] = None, folds: int = 5,
+    repeats: int = 1, permutations: int = 0, report: Report = lambda message: None,
 ) -> Dict[str, Any]:
-    """Fit an arbitrary sklearn classifier with CV + optional permutation test.
+    """``y[i]`` is the number of the class of row ``i`` in ``classes``."""
+    params = params or {}
+    sizes = np.bincount(y, minlength=len(classes)).tolist()
+    _check(method, sizes, classes, X.shape[1], n_components, params, folds, repeats, permutations)
 
-    Returns a unified artifact shaped like the PLS-DA result so the frontend
-    result view can render VIP/importance, confusion matrices and the
-    permutation null from the same code path.
-    """
-    require("sklearn")
-    from sklearn.model_selection import (
-        StratifiedKFold, KFold, RepeatedStratifiedKFold, RepeatedKFold,
-    )
-    from sklearn.preprocessing import StandardScaler
+    def learn(rows, truth) -> Trained:
+        return Trained(X[rows], truth[rows], row_norm, scaling,
+                       _classifier(method, n_components, len(classes), params), unit_free=method not in AS_PREPARED)
 
-    X = np.asarray(X, dtype=np.float32)
-    labels = list(labels)
-    if len(labels) != X.shape[0]:
-        raise ValueError(
-            f"Number of labels ({len(labels)}) does not match samples ({X.shape[0]})."
-        )
-    classes = validate_class_labels(labels, min_per_class=2)
-    from collections import Counter
-    counts = Counter(labels)
-    validate_cv_folds([counts[c] for c in classes], cv_folds)
+    def predictions(truth: np.ndarray, what: str, watch=lambda trained, test: None) -> np.ndarray:
+        """(repeat, spectrum): the class given by a model that has not seen the spectrum."""
+        predicted = np.empty((repeats, len(y)), dtype=int)
+        for number, (train, test) in enumerate(_splits(truth, folds, repeats)):
+            report(f"{what}, model {number + 1} of {folds * repeats}")      # this is also where it is stopped
+            trained = learn(train, truth)
+            predicted[number // folds, test] = trained.predict(X[test])
+            watch(trained, test)
+        return predicted
 
-    # Preprocessing
-    if scaling == "autoscale":
-        X_t = StandardScaler().fit_transform(X)
-    elif scaling == "mean_center":
-        X_t = X - X.mean(axis=0, keepdims=True)
-    else:
-        X_t = X.copy()
+    def confusion(predicted: np.ndarray) -> List[List[int]]:
+        counts = np.zeros((len(classes), len(classes)), dtype=int)
+        np.add.at(counts, (np.broadcast_to(y, predicted.shape), predicted), 1)
+        return counts.tolist()
 
-    y_idx = np.array([classes.index(l) for l in labels], dtype=np.int64)
+    errors = np.zeros(n_components)
 
-    # Fit full model
-    model = _build_classifier(method, params, random_state)
-    model.fit(X_t, y_idx)
-    train_pred_idx = model.predict(X_t)
-    train_pred = [classes[int(i)] for i in train_pred_idx]
-    train_acc = float(np.mean([a == b for a, b in zip(labels, train_pred)]))
+    def add_errors(trained: Trained, test: np.ndarray) -> None:
+        wrong = trained.model.answers(trained.table(X[test])) - np.eye(len(classes))[y[test]]
+        squares = np.sum(wrong ** 2, axis=(1, 2))
+        # The first one is the error without any; more than there are change nothing.
+        errors[:] += np.pad(squares, (0, n_components + 1 - len(squares)), mode="edge")[1:]
 
-    # CV
-    def _splitter():
-        if cv_stratified:
-            if cv_repeats > 1:
-                return RepeatedStratifiedKFold(n_splits=cv_folds, n_repeats=cv_repeats, random_state=random_state)
-            return StratifiedKFold(n_splits=cv_folds, shuffle=True, random_state=random_state)
-        if cv_repeats > 1:
-            return RepeatedKFold(n_splits=cv_folds, n_repeats=cv_repeats, random_state=random_state)
-        return KFold(n_splits=cv_folds, shuffle=True, random_state=random_state)
+    predicted = predictions(y, "Cross-validation", *([add_errors] if method == "plsda" else []))
+    accuracy = float(np.mean(predicted == y))
 
-    cv_preds = np.empty(len(labels), dtype=object)
-    for train, test in _splitter().split(X_t, y_idx):
-        m = _build_classifier(method, params, random_state)
-        m.fit(X_t[train], y_idx[train])
-        pred_idx = m.predict(X_t[test])
-        for ti, pi in zip(test, pred_idx):
-            cv_preds[ti] = classes[int(pi)]
+    null: List[float] = []
+    rng = np.random.default_rng(SEED)
+    for number in range(permutations):
+        shuffled = rng.permutation(y)
+        null.append(float(np.mean(predictions(shuffled, f"Permutation {number + 1} of {permutations}") == shuffled)))
 
-    def _confusion(truth: Sequence[str], pred: Sequence[Any]) -> List[List[int]]:
-        idx = {c: i for i, c in enumerate(classes)}
-        cm = [[0 for _ in classes] for _ in classes]
-        for t, p_ in zip(truth, pred):
-            if p_ is None:
-                continue
-            cm[idx[t]][idx[p_]] += 1
-        return cm
-
-    confusion_train = _confusion(labels, train_pred)
-    confusion_cv = _confusion(labels, list(cv_preds))
-    cv_acc = float(np.mean([a == b for a, b in zip(labels, cv_preds) if b is not None]))
-
-    # Feature importance (best-effort)
-    fi = _extract_feature_importance(model, X_t.shape[1])
-
-    # Permutation test on CV accuracy
-    perm_p = None
-    perm_null: List[float] = []
-    if permutation_test and permutation_test > 0:
-        rng = np.random.default_rng(random_state)
-        splits = list(_splitter().split(X_t, y_idx))  # reuse the same folds
-        for _ in range(int(permutation_test)):
-            y_perm = rng.permutation(y_idx)
-            accs = []
-            for train, test in splits:
-                m = _build_classifier(method, params, random_state)
-                m.fit(X_t[train], y_perm[train])
-                pr = m.predict(X_t[test])
-                accs.append(float(np.mean(pr == y_perm[test])))
-            perm_null.append(float(np.mean(accs)))
-        perm_null_arr = np.asarray(perm_null, dtype=np.float32)
-        perm_p = float((perm_null_arr >= cv_acc).mean())
-
-    return {
-        "method": method,
-        "classes": classes,
-        "train_accuracy": train_acc,
-        "cv_accuracy": cv_acc,
-        "confusion_train": confusion_train,
-        "confusion_cv": confusion_cv,
-        "feature_importance": fi,
-        "permutation_p_value": perm_p,
-        "permutation_null": perm_null,
-        "scaling": scaling,
-        "cv_folds": int(cv_folds),
-        "cv_stratified": bool(cv_stratified),
-        "cv_repeats": int(cv_repeats),
-        "random_state": int(random_state),
+    report("Learning from all the spectra")
+    final = learn(slice(None), y)
+    seen = final.predict(X)
+    result: Dict[str, Any] = {
+        "classes": list(classes), "sizes": sizes,
+        "cv_accuracy": accuracy, "train_accuracy": float(np.mean(seen == y)),
+        "largest_share": max(sizes) / len(y),
+        "confusion_cv": confusion(predicted), "confusion_train": confusion(seen[None]),
+        "permutation_null": null,
+        # The true classes are one of the possible orders: p is never 0.
+        "permutation_p_value": (sum(value >= accuracy for value in null) + 1) / (permutations + 1) if null else None,
+        "notes": [],
     }
-
-
-# ---------------------------------------------------------------------------
-# One-hot helpers
-# ---------------------------------------------------------------------------
-
-
-def _one_hot(labels: Sequence[str], classes: Sequence[str]) -> np.ndarray:
-    idx = {c: i for i, c in enumerate(classes)}
-    Y = np.zeros((len(labels), len(classes)), dtype=np.float32)
-    for r, lbl in enumerate(labels):
-        Y[r, idx[lbl]] = 1.0
-    return Y
-
-
-# ---------------------------------------------------------------------------
-# VIP scores
-# ---------------------------------------------------------------------------
-
-
-def compute_vip(pls_model) -> np.ndarray:
-    """Variable Importance in Projection for a fitted PLSRegression."""
-    T = pls_model.x_scores_          # (n, A)
-    W = pls_model.x_weights_         # (p, A)
-    Q = pls_model.y_loadings_        # (q, A)
-
-    p = W.shape[0]
-    # SS per component: diag( (T^T T) (Q^T Q) )
-    tTt = np.sum(T ** 2, axis=0)      # (A,)
-    qTq = np.sum(Q ** 2, axis=0)      # (A,)
-    ss = tTt * qTq                    # (A,)
-    total_ss = float(np.sum(ss)) or 1e-12
-    w_norm = W / (np.linalg.norm(W, axis=0, keepdims=True) + 1e-12)
-    # VIP_j = sqrt( p * sum_a (w_norm[j,a]^2 * ss[a]) / total_ss )
-    vip = np.sqrt(p * (w_norm ** 2 @ ss) / total_ss)
-    return vip.astype(np.float32)
-
-
-# ---------------------------------------------------------------------------
-# Core runner
-# ---------------------------------------------------------------------------
-
-
-def run_plsda(
-    X: np.ndarray,
-    labels: Sequence[str],
-    *,
-    n_components: int,
-    scaling: str = "autoscale",
-    cv_folds: int = 5,
-    cv_stratified: bool = True,
-    cv_repeats: int = 1,
-    permutation_test: Optional[int] = None,
-    random_state: int = 42,
-) -> Dict[str, Any]:
-    require("sklearn")
-    from sklearn.cross_decomposition import PLSRegression
-    from sklearn.model_selection import (
-        StratifiedKFold,
-        KFold,
-        RepeatedStratifiedKFold,
-        RepeatedKFold,
-    )
-    from sklearn.preprocessing import StandardScaler
-
-    X = np.asarray(X, dtype=np.float32)
-    labels = list(labels)
-    if len(labels) != X.shape[0]:
-        raise ValueError(
-            f"Number of labels ({len(labels)}) does not match samples ({X.shape[0]})."
-        )
-    classes = validate_class_labels(labels, min_per_class=2)
-    # Count per class for CV validation
-    from collections import Counter
-    counts = Counter(labels)
-    validate_cv_folds([counts[c] for c in classes], cv_folds)
-    n, p = X.shape
-    k = validate_n_components(n, p, n_components, cap=min(50, len(classes) + 20))
-
-    # --- Preprocessing ---
-    if scaling == "autoscale":
-        scaler = StandardScaler()
-        X_t = scaler.fit_transform(X)
-    elif scaling == "mean_center":
-        X_t = X - X.mean(axis=0, keepdims=True)
+    if method == "plsda":
+        used = len(final.model.latent)
+        if not used:
+            raise MvaError("The classes have the same mean in every feature: PLS-DA cannot tell them apart.")
+        result.update(
+            scores=final.model.scores(), vip_scores=final.model.vip().tolist(),
+            score_names=[f"Latent variable {j + 1}" for j in range(used)],
+            rmsecv_per_k=np.sqrt(errors / (repeats * len(y) * len(classes))).tolist(),
+            notes=fewer_note("Latent variables", used, n_components, "nothing else in the features follows the classes"))
     else:
-        X_t = X.copy()
-
-    Y = _one_hot(labels, classes)
-    y_idx = np.array([classes.index(l) for l in labels], dtype=np.int64)
-
-    # --- Fit full model ---
-    full = PLSRegression(n_components=k, scale=False)
-    full.fit(X_t, Y)
-    scores = np.asarray(full.x_scores_, dtype=np.float32)
-    loadings = np.asarray(full.x_loadings_, dtype=np.float32)
-    vip = compute_vip(full)
-
-    # Training confusion
-    y_pred_train = classes.__getitem__
-    train_pred_idx = np.argmax(full.predict(X_t), axis=1)
-    train_pred = [classes[i] for i in train_pred_idx]
-
-    # --- CV ---
-    def _make_splitter():
-        if cv_stratified:
-            if cv_repeats > 1:
-                return RepeatedStratifiedKFold(
-                    n_splits=cv_folds, n_repeats=cv_repeats, random_state=random_state
-                )
-            return StratifiedKFold(
-                n_splits=cv_folds, shuffle=True, random_state=random_state
-            )
-        if cv_repeats > 1:
-            return RepeatedKFold(
-                n_splits=cv_folds, n_repeats=cv_repeats, random_state=random_state
-            )
-        return KFold(n_splits=cv_folds, shuffle=True, random_state=random_state)
-
-    splitter = _make_splitter()
-    cv_preds = np.empty(n, dtype=object)
-    # Metrics vs n_components
-    rmsecv_per_k: List[float] = []
-    for kk in range(1, k + 1):
-        errs = []
-        for train, test in splitter.split(X_t, y_idx):
-            m = PLSRegression(n_components=kk, scale=False)
-            m.fit(X_t[train], Y[train])
-            pred = m.predict(X_t[test])
-            errs.append(np.mean((pred - Y[test]) ** 2))
-            if kk == k:
-                pred_idx = np.argmax(pred, axis=1)
-                for ti, pi in zip(test, pred_idx):
-                    cv_preds[ti] = classes[pi]
-        rmsecv_per_k.append(float(np.sqrt(np.mean(errs))))
-
-    # Confusion matrices
-    def _confusion(truth: Sequence[str], pred: Sequence[str]) -> List[List[int]]:
-        idx = {c: i for i, c in enumerate(classes)}
-        cm = [[0 for _ in classes] for _ in classes]
-        for t, p_ in zip(truth, pred):
-            if p_ is None:
-                continue
-            cm[idx[t]][idx[p_]] += 1
-        return cm
-
-    confusion_train = _confusion(labels, train_pred)
-    confusion_cv = _confusion(labels, list(cv_preds))
-
-    cv_acc = float(np.mean([a == b for a, b in zip(labels, cv_preds) if b is not None]))
-    train_acc = float(np.mean([a == b for a, b in zip(labels, train_pred)]))
-
-    # --- Permutation test (on Q² approximated by CV accuracy) ---
-    perm_p = None
-    perm_null: List[float] = []
-    if permutation_test and permutation_test > 0:
-        rng = np.random.default_rng(random_state)
-        for _ in range(int(permutation_test)):
-            perm_labels = rng.permutation(labels)
-            perm_Y = _one_hot(list(perm_labels), classes)
-            # Simple CV accuracy over one split for speed
-            split = next(iter(_make_splitter().split(X_t, [classes.index(l) for l in perm_labels])))
-            train, test = split
-            m = PLSRegression(n_components=k, scale=False)
-            m.fit(X_t[train], perm_Y[train])
-            pred_idx = np.argmax(m.predict(X_t[test]), axis=1)
-            pred = [classes[i] for i in pred_idx]
-            acc = float(np.mean([classes[i] == p_ for i, p_ in zip(
-                [classes.index(l) for l in np.array(perm_labels)[test]], pred
-            )]))
-            perm_null.append(acc)
-        perm_null_arr = np.asarray(perm_null, dtype=np.float32)
-        # One-sided p-value: fraction of null >= observed
-        perm_p = float((perm_null_arr >= cv_acc).mean())
-
-    return {
-        "method": "plsda",
-        "classes": classes,
-        "n_components": int(k),
-        "scores": scores,
-        "loadings": loadings,
-        "vip_scores": vip,
-        "confusion_train": confusion_train,
-        "confusion_cv": confusion_cv,
-        "train_accuracy": train_acc,
-        "cv_accuracy": cv_acc,
-        "rmsecv_per_k": rmsecv_per_k,
-        "permutation_p_value": perm_p,
-        "permutation_null": perm_null,
-        "scaling": scaling,
-        "cv_folds": int(cv_folds),
-        "cv_stratified": bool(cv_stratified),
-        "cv_repeats": int(cv_repeats),
-        "random_state": int(random_state),
-    }
+        importance = _importance(final, X)
+        result["feature_importance"] = None if importance is None else importance.tolist()
+    if method == "logistic_regression" and np.max(final.model.n_iter_) >= params["max_iter"]:
+        result["notes"].append("Logistic regression was still improving when it stopped: allow more iterations.")
+    return result

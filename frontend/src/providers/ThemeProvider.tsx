@@ -32,14 +32,18 @@ export function ThemeProvider({
 
   useEffect(() => {
     const root = window.document.documentElement;
-    root.classList.remove("light", "dark");
-
-    const applied = theme === "system"
-      ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-      : theme;
-
-    root.classList.add(applied);
-    root.setAttribute("data-theme", applied);
+    const dark = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const applied = theme === "system" ? (dark.matches ? "dark" : "light") : theme;
+      root.classList.remove("light", "dark");
+      root.classList.add(applied);
+      root.setAttribute("data-theme", applied);
+    };
+    apply();
+    if (theme !== "system") return;
+    // Many computers go dark in the evening, while the program is open.
+    dark.addEventListener("change", apply);
+    return () => dark.removeEventListener("change", apply);
   }, [theme]);
 
   const value = {

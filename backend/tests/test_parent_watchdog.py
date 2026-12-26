@@ -120,3 +120,21 @@ def test_watchdog_disarmed_in_multiprocessing_worker(monkeypatch):
 def test_watchdog_disarmed_on_junk_parent_pid(monkeypatch, value):
     monkeypatch.setenv("NITIDA_PARENT_PID", value)
     assert parent_watchdog.start() is False
+
+
+@pytest.mark.parametrize("disk", ["works", "is gone"])
+def test_the_last_change_is_saved_before_the_backend_ends_itself(monkeypatch, disk):
+    from services import session
+
+    calls = []
+
+    def flush(timeout):
+        calls.append(("flush", timeout))
+        if disk == "is gone":
+            raise OSError("No such device")
+
+    monkeypatch.setattr(session, "get_session_manager", lambda: types.SimpleNamespace(flush=flush))
+    monkeypatch.setattr(os, "getpgrp", lambda: -1, raising=False)       # no group of our own to end
+    monkeypatch.setattr(os, "_exit", lambda code: calls.append(("exit", code)))
+    parent_watchdog._fire()
+    assert calls == [("flush", parent_watchdog.FLUSH_SECONDS), ("exit", parent_watchdog.EXIT_CODE)]

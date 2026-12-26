@@ -1,10 +1,10 @@
-import type { AxiosProgressEvent } from "axios";
-import { api, apiClient } from "./client";
-import type { DataInfoResponse, SpectrumResponse, DataFormat } from "@/types/api";
+import type { AxiosProgressEvent, AxiosRequestConfig } from "axios";
+import { api, apiClient, SESSION_HEADER } from "./client";
+import type { AppSettings, DataInfoResponse, SpectrumResponse, DataFormat } from "@/types/api";
 
 /**
- * How a Renishaw / WiRE "Frame N" frame-series export (text or CSV) is laid out.
- * Those files carry NO stage coordinates, so the layout cannot be read from them:
+ * How the spectra of a file without stage coordinates are laid out: a Renishaw / WiRE
+ * "Frame N" export (text or CSV), or a table with one spectrum per column.
  *  - "auto" (backend default): equal-length frames whose count is a perfect square
  *    of side ≥ 4 (≥ 16 frames) → a square map, row-major; anything else → a
  *    spectrum collection;
@@ -12,7 +12,7 @@ import type { DataInfoResponse, SpectrumResponse, DataFormat } from "@/types/api
  *  - "map": a map — `frame_map_width` columns (must divide the frame count), or a
  *    perfect square without it. The backend answers HTTP 400 with the usable
  *    widths when it does not fit.
- * Ignored by the backend for every file that is not a frame series.
+ * Ignored by the backend for every other file.
  */
 export type FrameLayout = "auto" | "collection" | "map";
 
@@ -23,7 +23,7 @@ export interface FrameSeriesOptions {
 }
 
 /**
- * The request fields for the frame-series override. "auto" is the backend default
+ * The request fields for this override. "auto" is the backend default
  * and is NOT sent — nothing at all is, so plain loads stay byte-identical to what
  * older backends expect. The width goes out only with "map", and only when it is
  * a usable integer (empty / invalid → square map).
@@ -48,6 +48,8 @@ export interface UploadOptions extends FrameSeriesOptions {
   onUploadProgress?: (event: AxiosProgressEvent) => void;
   /** AbortSignal to cancel an in-flight upload (e.g. user clicks "Cancel"). */
   signal?: AbortSignal;
+  /** The workspace that gets the file; by default the one on screen. */
+  session?: string;
 }
 
 export interface UploadResponse {
@@ -57,6 +59,8 @@ export interface UploadResponse {
   num_spectra: number;
   data_format?: DataFormat;
   data_mode?: string;
+  /** The settings that were waiting for this file and are now applied to it. */
+  applied_settings?: AppSettings | null;
 }
 
 export function uploadFile(file: File, options: UploadOptions): Promise<UploadResponse> {
@@ -70,10 +74,14 @@ export function uploadFile(file: File, options: UploadOptions): Promise<UploadRe
   }
   return apiClient
     .post<UploadResponse>("/data/upload", form, {
-      headers: { "Content-Type": "multipart/form-data" },
+      headers: {
+        "Content-Type": "multipart/form-data",
+        ...(options.session ? { [SESSION_HEADER]: options.session } : {}),
+      },
       onUploadProgress: options.onUploadProgress,
       signal: options.signal,
-    })
+      skipErrorToast: true, // shown where the file was chosen
+    } as AxiosRequestConfig)
     .then((r) => r.data);
 }
 
@@ -84,20 +92,22 @@ export interface LoadPathRequest extends FrameSeriesOptions {
   downsample?: number;
 }
 
-export function loadFromPath(body: LoadPathRequest) {
+export function loadFromPath(body: LoadPathRequest, session?: string) {
   const { frame_layout, frame_map_width, ...rest } = body;
-  return api.post<UploadResponse>("/data/load-path", {
-    ...rest,
-    ...frameSeriesFields({ frame_layout, frame_map_width }),
-  });
+  return api.post<UploadResponse>(
+    "/data/load-path",
+    { ...rest, ...frameSeriesFields({ frame_layout, frame_map_width }) },
+    { session, silent: true },
+  );
 }
 
 export function getDataInfo() {
   return api.get<DataInfoResponse>("/data/info");
 }
 
-export function clearData() {
-  return api.post<{ success: boolean }>("/data/clear", {});
+/** The same about another workspace than the one on screen. */
+export function getDataInfoOf(session: string) {
+  return api.get<DataInfoResponse>("/data/info", undefined, { session });
 }
 
 export function getSpectrum(x: number, y: number) {
@@ -109,5 +119,5 @@ export function getInitialSpectrum() {
 }
 
 export function setSample(x: number, y: number) {
-  return api.post<{ success: boolean; message: string }>("/data/set-sample", { x, y });
+  return api.post<{ success: boolean; message: string; x?: number; y?: number }>("/data/set-sample", { x, y });
 }

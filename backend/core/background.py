@@ -9,11 +9,14 @@ Provides 5 methods:
 - SNIP (Statistics-sensitive Non-linear Iterative Peak-clipping)
 """
 
-import numpy as np
+from functools import lru_cache
 from typing import List, Tuple, Optional
-from scipy.sparse import csc_matrix, eye, diags
-from scipy.sparse.linalg import spsolve
-from scipy.interpolate import splrep, splev
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+from scipy.linalg import solveh_banded
+from scipy.sparse import diags
+from scipy.special import expit
 from scipy.ndimage import minimum_filter1d
 
 
@@ -47,208 +50,189 @@ def polynomial_background(x: np.ndarray, y: np.ndarray, degree: int = 3,
     return background
 
 
-def arPLS_background(y: np.ndarray, lambda_val: float = 1000, ratio: float = 0.001,
+def arPLS_background(y: np.ndarray, lambda_val: float = 1e5, ratio: float = 0.001,
                      iterations: int = 10, x: Optional[np.ndarray] = None,
                      exclude_regions: Optional[List[Tuple[float, float]]] = None) -> np.ndarray:
-    """Asymmetrically reweighted Penalized Least Squares for background estimation."""
-    m = len(y)
-    w = np.ones(m)
+    """Asymmetrically reweighted penalized least squares (Baek et al., Analyst 140, 250, 2015).
 
-    if exclude_regions and x is not None:
-        for region_min, region_max in exclude_regions:
-            region_mask = (x >= region_min) & (x <= region_max)
-            w[region_mask] = 0.0
+    Points well above the current background (peaks) lose their weight, points around
+    or below it keep it. Stops when the weights change by less than ``ratio``.
+    """
+    y = np.asarray(y, dtype=float)
+    free = np.ones(len(y))
+    excluded = _excluded_mask(x, exclude_regions)
+    if excluded is not None:
+        free[excluded] = 0.0
+    w = free
+    penalty = _arpls_penalty(len(y), float(lambda_val))
 
-    E = eye(m, format='csc')
-    D = diags([1, -2, 1], [0, -1, -2], shape=(m, m)).tocsc()
-
-    for i in range(iterations):
-        W = diags(w, 0, shape=(m, m)).tocsc()
-        C = W + lambda_val * D.T @ D
-        z = spsolve(C, w * y)
+    for _ in range(max(1, iterations)):
+        # (W + lambda D'D) z = W y, symmetric positive definite with 5 diagonals.
+        system = penalty.copy()
+        system[2] += w
+        z = solveh_banded(system, w * y, overwrite_ab=True, check_finite=False)
 
         d = y - z
-        dn = d[(d < 0) & (w > 0)]
-        if len(dn) > 0:
-            thresh = ratio * np.abs(dn).mean()
-            new_w = np.exp(-np.abs(d) / thresh)
-            new_w[d >= 0] = 1.0
-            if exclude_regions and x is not None:
-                for region_min, region_max in exclude_regions:
-                    region_mask = (x >= region_min) & (x <= region_max)
-                    new_w[region_mask] = 0.0
-            w = new_w
-        else:
+        below = d[(d < 0) & (free > 0)]
+        if below.size < 2 or below.std() == 0:
             break
+        mean, std = below.mean(), below.std()
+        new_w = free * expit(-2.0 * (d - (2.0 * std - mean)) / std)
+        if new_w.sum() < 3 or np.linalg.norm(w - new_w) < ratio * np.linalg.norm(w):
+            break
+        w = new_w
 
     return z
+
+
+@lru_cache(maxsize=8)
+def _arpls_penalty(m: int, lambda_val: float) -> np.ndarray:
+    """``lambda * D'D`` in upper banded storage (rows: +2, +1 and main diagonal)."""
+    # m - 2 complete rows: a square matrix would also penalise the first value itself
+    # and pull the background to zero at the left edge.
+    D = diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(m - 2, m)).tocsc()
+    gram = (lambda_val * D.T @ D).tocsc()
+    bands = np.zeros((3, m))
+    bands[2] = gram.diagonal(0)
+    bands[1, 1:] = gram.diagonal(1)
+    bands[0, 2:] = gram.diagonal(2)
+    bands.setflags(write=False)
+    return bands
+
+
+def _excluded_mask(x: Optional[np.ndarray],
+                   regions: Optional[List[Tuple[float, float]]]) -> Optional[np.ndarray]:
+    """Points inside any excluded region, or None when there is nothing to exclude (or
+    nothing would be left)."""
+    if not regions or x is None:
+        return None
+    mask = np.zeros(len(x), dtype=bool)
+    for region_min, region_max in regions:
+        mask |= (x >= region_min) & (x <= region_max)
+    return mask if mask.any() and not mask.all() else None
+
+
+def _bridge(background: np.ndarray, excluded: np.ndarray) -> None:
+    """Put the excluded points of ``(X, ...)`` on the straight line between the points on
+    their two sides, level where the spectrum begins or ends with them."""
+    kept, holes = np.flatnonzero(~excluded), np.flatnonzero(excluded)
+    after = np.searchsorted(kept, holes)
+    left, right = kept[np.maximum(after - 1, 0)], kept[np.minimum(after, len(kept) - 1)]
+    share = np.clip((holes - left) / np.maximum(right - left, 1), 0.0, 1.0)
+    share = share.reshape(-1, *[1] * (background.ndim - 1))
+    background[holes] = background[left] * (1.0 - share) + background[right] * share
 
 
 def rolling_ball_background(y: np.ndarray, window_size: int = 50, iterations: int = 3,
                             x: Optional[np.ndarray] = None,
                             exclude_regions: Optional[List[Tuple[float, float]]] = None) -> np.ndarray:
     """Rolling ball algorithm for background estimation."""
-    temp_y = y.copy()
-
-    if exclude_regions and x is not None:
-        for region_min, region_max in exclude_regions:
-            region_mask = (x >= region_min) & (x <= region_max)
-            if np.any(region_mask):
-                left_idx = np.where(region_mask)[0][0] - 1 if np.where(region_mask)[0][0] > 0 else 0
-                right_idx = np.where(region_mask)[0][-1] + 1 if np.where(region_mask)[0][-1] < len(y) - 1 else len(y) - 1
-
-                if left_idx < right_idx:
-                    left_val = y[left_idx]
-                    right_val = y[right_idx]
-                    interp_vals = np.linspace(left_val, right_val, np.sum(region_mask))
-                    temp_y[region_mask] = interp_vals
-
-    background = temp_y.copy()
+    excluded = _excluded_mask(x, exclude_regions)
+    background = y if excluded is None else np.where(excluded, np.inf, y)
     for _ in range(iterations):
         background = minimum_filter1d(background, size=window_size)
+    if excluded is not None:
+        _bridge(background, excluded)
 
     return background
 
 
 def rubberband_background(x: np.ndarray, y: np.ndarray, num_points: int = 100,
                           exclude_regions: Optional[List[Tuple[float, float]]] = None) -> np.ndarray:
-    """Rubberband method for background estimation."""
-    if exclude_regions:
-        mask = np.ones_like(x, dtype=bool)
-        for region_min, region_max in exclude_regions:
-            region_mask = (x >= region_min) & (x <= region_max)
-            mask = mask & ~region_mask
+    """A rubber band stretched under the spectrum.
 
-        x_hull = x[mask]
-        y_hull = y[mask]
+    The lowest point of each of ``num_points`` equal ranges, then the lower convex hull
+    of those points joined by straight lines.
+    """
+    keep = np.arange(len(x))
+    excluded = _excluded_mask(x, exclude_regions)
+    if excluded is not None and (~excluded).sum() >= 3:
+        keep = keep[~excluded]
 
-        if len(x_hull) < 3:
-            x_hull = x
-            y_hull = y
-    else:
-        x_hull = x
-        y_hull = y
-
-    hull_indices = []
-    hull_indices.append(0)
-
-    points = np.column_stack((x_hull, -y_hull))
-    from scipy.spatial import ConvexHull
-    try:
-        hull = ConvexHull(points)
-        if exclude_regions:
-            hull_points = points[hull.vertices]
-            orig_hull_indices = []
-            for point in hull_points:
-                dists = np.sqrt((x - point[0])**2 + (-y - point[1])**2)
-                orig_hull_indices.append(np.argmin(dists))
-            hull_indices.extend(orig_hull_indices)
-        else:
-            hull_indices.extend(hull.vertices)
-    except Exception:
-        step = max(1, len(x) // 10)
-        hull_indices.extend(list(range(0, len(x), step)))
-
-    hull_indices = sorted(set(hull_indices))
-    if len(x) - 1 not in hull_indices:
-        hull_indices.append(len(x) - 1)
-
-    hull_x = x[hull_indices]
-    hull_y = y[hull_indices]
-
-    spline = splrep(hull_x, hull_y, k=3 if len(hull_indices) > 3 else 1)
-    background = splev(x, spline)
-
-    return background
+    ranges = np.array_split(keep, min(max(2, int(num_points)), len(keep)))
+    lowest = [int(part[np.argmin(y[part])]) for part in ranges]
+    hull: List[int] = []
+    for i in sorted({int(keep[0]), *lowest, int(keep[-1])}):
+        # Drop every point that lies on or above the line joining its neighbours.
+        while len(hull) > 1 and (
+            (y[hull[-1]] - y[hull[-2]]) * (x[i] - x[hull[-2]])
+            >= (y[i] - y[hull[-2]]) * (x[hull[-1]] - x[hull[-2]])
+        ):
+            hull.pop()
+        hull.append(i)
+    return np.interp(x, x[hull], y[hull])
 
 
-def SNIP_background(y: np.ndarray, iterations: int = 100,
+def SNIP_background(y: np.ndarray, iterations: int = 30,
                     smoothing: bool = True, window_size: int = 5,
                     x: Optional[np.ndarray] = None,
                     exclude_regions: Optional[List[Tuple[float, float]]] = None) -> np.ndarray:
-    """Statistics-sensitive Non-linear Iterative Peak-clipping (SNIP) algorithm."""
-    temp_y = y.copy()
+    """Statistics-sensitive Non-linear Iterative Peak-clipping (SNIP) algorithm.
 
-    if exclude_regions and x is not None:
-        for region_min, region_max in exclude_regions:
-            region_mask = (x >= region_min) & (x <= region_max)
-            if np.any(region_mask):
-                region_indices = np.where(region_mask)[0]
-                if len(region_indices) > 0:
-                    left_idx = region_indices[0] - 1 if region_indices[0] > 0 else 0
-                    right_idx = region_indices[-1] + 1 if region_indices[-1] < len(y) - 1 else len(y) - 1
+    ``y`` is one spectrum ``(X,)`` or many on the same axis ``(B, X)``.
 
-                    if left_idx < right_idx:
-                        left_val = y[left_idx]
-                        right_val = y[right_idx]
-                        interp_vals = np.linspace(left_val, right_val, len(region_indices))
-                        temp_y[region_mask] = interp_vals
+    Clipping runs in place from left to right, so a point sees its left neighbour
+    already clipped in the same pass and its right neighbour not yet. With a
+    half-window ``w`` the points ``j .. j+w-1`` only look at ``j-w .. j-1`` (done)
+    and ``j+w .. j+2w-1`` (untouched): they do not depend on each other and can be
+    clipped together, for every spectrum at once, with the exact same result as
+    going point by point.
 
-    background = temp_y.copy()
+    An excluded region is crossed by a straight line that follows the background of its
+    two sides down, pass after pass: its own values, peaks included, never matter.
+    """
+    y = np.asarray(y, dtype=float)
+    spectra = np.atleast_2d(y)
+    n = spectra.shape[1]
+    excluded = _excluded_mask(x, exclude_regions)
 
-    for i in range(1, iterations + 1):
-        window = i
-        for j in range(window, len(background) - window):
-            if exclude_regions and x is not None:
-                in_excluded_region = False
-                for region_min, region_max in exclude_regions:
-                    if region_min <= x[j] <= region_max:
-                        in_excluded_region = True
-                        break
-                if in_excluded_region:
-                    continue
+    work = spectra.T.copy()                      # (X, B): a clipping block is contiguous
+    if excluded is not None:
+        _bridge(work, excluded)
 
-            avg_neighbors = (background[j - window] + background[j + window]) / 2.0
-            if background[j] > avg_neighbors:
-                background[j] = avg_neighbors
+    for w in range(1, iterations + 1):
+        for a in range(w, n - w, w):
+            b = min(a + w, n - w)
+            block = work[a:b]
+            mean = (work[a - w:b - w] + work[a + w:b + w]) / 2.0
+            np.copyto(block, mean, where=block > mean)
+        if excluded is not None:
+            _bridge(work, excluded)
 
+    background = work.T.copy()
     if smoothing and window_size > 1:
-        smoothed = np.zeros_like(background)
-        for i in range(len(background)):
-            if exclude_regions and x is not None:
-                in_excluded_region = False
-                for region_min, region_max in exclude_regions:
-                    if region_min <= x[i] <= region_max:
-                        in_excluded_region = True
-                        break
-                if in_excluded_region:
-                    smoothed[i] = background[i]
-                    continue
+        background = _smooth(background, window_size // 2)
+    return background[0] if y.ndim == 1 else background
 
-            start = max(0, i - window_size // 2)
-            end = min(len(background), i + window_size // 2 + 1)
 
-            if exclude_regions and x is not None:
-                window_indices = np.arange(start, end)
-                window_mask = np.ones(len(window_indices), dtype=bool)
-                for region_min, region_max in exclude_regions:
-                    for idx, j in enumerate(window_indices):
-                        if j < len(x) and region_min <= x[j] <= region_max:
-                            window_mask[idx] = False
-
-                if np.any(window_mask):
-                    window_values = background[window_indices[window_mask]]
-                    smoothed[i] = np.mean(window_values)
-                else:
-                    smoothed[i] = background[i]
-            else:
-                smoothed[i] = np.mean(background[start:end])
-
-        background = smoothed
-
-    return background
+def _smooth(spectra: np.ndarray, half: int) -> np.ndarray:
+    """Centred moving average over ``2 * half + 1`` points, shorter at the ends."""
+    n = spectra.shape[1]
+    out = spectra.copy()
+    if n > 2 * half:
+        windows = sliding_window_view(spectra, 2 * half + 1, axis=1)
+        out[:, half:n - half] = windows.mean(axis=-1)
+        ends = [*range(half), *range(n - half, n)]
+    else:
+        ends = range(n)
+    for i in ends:
+        out[:, i] = spectra[:, max(0, i - half):min(n, i + half + 1)].mean(axis=1)
+    return out
 
 
 def subtract_background(raman_shift: np.ndarray, intensity: np.ndarray,
                         method: str = 'polynomial',
                         exclude_regions: Optional[List[Tuple[float, float]]] = None,
                         **params) -> Tuple[np.ndarray, np.ndarray]:
-    """Subtract background from a spectrum using the specified method."""
+    """Subtract background from a spectrum using the specified method.
+
+    SNIP also takes many spectra on the same axis, ``intensity`` of shape ``(B, X)``.
+    """
     if method == 'polynomial':
         degree = params.get('degree', 3)
         background = polynomial_background(raman_shift, intensity, degree, exclude_regions)
     elif method == 'arPLS':
-        lambda_val = params.get('lambda_val', 1000)
+        lambda_val = params.get('lambda_val', 1e5)
         ratio = params.get('ratio', 0.001)
         iterations = params.get('iterations', 10)
         background = arPLS_background(intensity, lambda_val, ratio, iterations, raman_shift, exclude_regions)
@@ -260,12 +244,12 @@ def subtract_background(raman_shift: np.ndarray, intensity: np.ndarray,
         num_points = params.get('num_points', 100)
         background = rubberband_background(raman_shift, intensity, num_points, exclude_regions)
     elif method == 'SNIP':
-        iterations = params.get('iterations', 100)
+        iterations = params.get('iterations', 30)
         smoothing = params.get('smoothing', True)
         window_size = params.get('window_size', 5)
         background = SNIP_background(intensity, iterations, smoothing, window_size, raman_shift, exclude_regions)
     else:
-        background = np.zeros_like(intensity)
+        raise ValueError(f"Unknown background method: {method}")
 
     subtracted = intensity - background
 

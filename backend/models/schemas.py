@@ -2,8 +2,8 @@
 Pydantic models for Nitida API requests and responses.
 """
 
-from pydantic import BaseModel, Field, field_validator
-from typing import List, Dict, Any, Literal, Optional, Tuple
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
 from enum import Enum
 
 
@@ -42,12 +42,6 @@ class ExportFormat(str, Enum):
     json = "json"
 
 
-class FigureFormat(str, Enum):
-    png = "png"
-    svg = "svg"
-    html = "html"
-
-
 # ---- Request Models ----
 
 class LoadPathRequest(BaseModel):
@@ -55,10 +49,10 @@ class LoadPathRequest(BaseModel):
     data_format: DataFormat = DataFormat.auto
     max_lines: Optional[int] = None
     downsample: Optional[int] = None
-    # Layout override for coordinate-less "Frame N" series (Renishaw text
-    # export); ignored for every other file type. "auto": perfect-square
-    # frame count (>= 4x4) → map, else collection. "map" + frame_map_width=W
-    # → W columns x (frames / W) rows.
+    # Layout override for spectra without coordinates ("Frame N" series of
+    # Renishaw, tables with one spectrum per column); ignored for every other
+    # file. "auto": perfect-square frame count (>= 4x4) → map, else
+    # collection. "map" + frame_map_width=W → W columns x (spectra / W) rows.
     frame_layout: Literal["auto", "collection", "map"] = "auto"
     frame_map_width: Optional[int] = Field(default=None, ge=1)
 
@@ -72,26 +66,33 @@ class LoadPathRequest(BaseModel):
         return v
 
 
-class SpectrumRequest(BaseModel):
-    x: float
-    y: float
-
-
 class SetSampleRequest(BaseModel):
     x: float
     y: float
 
 
 class BackgroundParams(BaseModel):
+    """The limits are what the methods can work with; the sliders of the page stay well inside."""
+    model_config = ConfigDict(allow_inf_nan=False)
     method: BackgroundMethod = BackgroundMethod.polynomial
-    degree: int = 3
-    lambda_val: float = 1000
-    ratio: float = 0.001
-    iterations: int = 10
-    window_size: int = 50
-    num_points: int = 100
+    degree: int = Field(default=3, ge=0, le=15)
+    lambda_val: float = Field(default=1e5, ge=1, le=1e12)
+    ratio: float = Field(default=0.001, gt=0, lt=1)
+    iterations: int = Field(default=10, ge=1, le=2000)
+    window_size: int = Field(default=50, ge=1, le=10_000)
+    num_points: int = Field(default=100, ge=2, le=100_000)
     smoothing: bool = True
     non_negative: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _own_start_values(cls, values: Any) -> Any:
+        """These two mean something else to each method: 10 iterations are plenty for arPLS, with so
+        few SNIP takes a part of every peak away, and with 100 it leaves the humps of the background."""
+        if not isinstance(values, dict):
+            return values
+        start = {"rolling_ball": {"iterations": 3}, "SNIP": {"iterations": 30, "window_size": 5}}
+        return {**start.get(str(values.get("method")), {}), **values}
 
 
 class BackgroundRequest(BaseModel):
@@ -103,65 +104,51 @@ class BackgroundRequest(BaseModel):
 
 
 class PeakDetectionRequest(BaseModel):
-    prominence: float = 0.1
-    width: int = 3
-    adaptive: bool = True
-    snr_threshold: float = 3.0
+    prominence: float = Field(default=0.05, ge=0, le=1)   # smallest peak, as a fraction of the tallest
+    width: float = Field(default=0, ge=0)                 # smallest FWHM (cm^-1)
+    num_peaks: Optional[int] = Field(default=None, ge=1, le=30)   # exactly this many; None = all of them
+    peak_shape: PeakShape = PeakShape.lorentzian
 
 
 class PeakInfo(BaseModel):
+    """A peak to start from; ``width`` is its FWHM (cm^-1), the height is only informative."""
     position: float
     height: Optional[float] = None
     width: Optional[float] = None
     assignment: Optional[str] = None
 
 
-class FitRequest(BaseModel):
+class PeakModel(BaseModel):
+    """What to fit. The Fit page, the map and the refit of a pixel all send this."""
     num_peaks: int
     method: FitMethod = FitMethod.lmfit
     peak_shape: PeakShape = PeakShape.lorentzian
-    initial_params: Optional[List[float]] = None
+    # Where the peaks start: a list (preferred) or a stored popt (4N + 1 numbers).
+    # With neither, they are detected.
     peaks: Optional[List[PeakInfo]] = None
+    initial_params: Optional[List[float]] = None
+    # {"0": {"amplitude": [min, max], "position": [min, max], "width": [min, max]}}, width = FWHM;
+    # null instead of a number leaves that end open
     use_rigid_constraints: bool = False
     rigid_constraints: Optional[Dict[str, Any]] = None
-    max_iterations: int = 5
+    # How far (+- cm^-1) a peak without position limits may move; None = automatic
+    max_shift: Optional[float] = Field(default=None, ge=0)
 
 
-class CropRequest(BaseModel):
-    min_shift: float
-    max_shift: float
+class FitRequest(PeakModel):
+    pass
 
 
-class MapAnalysisRequest(BaseModel):
-    num_peaks: int
-    method: FitMethod = FitMethod.lmfit
-    peak_shape: PeakShape = PeakShape.lorentzian
-    initial_params: Optional[List[float]] = None
-    use_reference_point: bool = True
+class MapAnalysisRequest(PeakModel):
+    """Without ``peaks`` or ``initial_params`` the map repeats the fit of the Fit page.
+    The background, excluded regions and crop are the applied ones unless given here."""
+    num_peaks: Optional[int] = None
+    use_reference_point: bool = True      # also try each neighbour's solution
+    rows: List[str] = []                  # the rows of the peak table, for the page: names given later belong to them
     background_params: Optional[BackgroundParams] = None
-    excluded_regions: List[List[float]] = []
+    excluded_regions: Optional[List[List[float]]] = None
     crop_min: Optional[float] = None
     crop_max: Optional[float] = None
-    use_rigid_constraints: bool = False
-    rigid_constraints: Optional[Dict[str, Any]] = None
-
-
-class HeatmapRequest(BaseModel):
-    parameter: str
-    colorscale: str = "Viridis"
-    title: Optional[str] = None
-    x_label: Optional[str] = None
-    y_label: Optional[str] = None
-    z_label: Optional[str] = None
-    z_min: Optional[float] = None
-    z_max: Optional[float] = None
-    aspect_ratio: Optional[str] = None
-
-
-class ProfileCutRequest(BaseModel):
-    points: List[List[float]]  # [[x1,y1], [x2,y2], ...]
-    parameter: str
-    num_samples: int = 100
 
 
 class CustomParameterRequest(BaseModel):
@@ -169,22 +156,9 @@ class CustomParameterRequest(BaseModel):
     name: Optional[str] = None
 
 
-class RefitPointRequest(BaseModel):
+class RefitPointRequest(PeakModel):
     x: float
     y: float
-    num_peaks: int
-    method: FitMethod = FitMethod.lmfit
-    peak_shape: PeakShape = PeakShape.lorentzian
-    initial_params: Optional[List[float]] = None
-    use_rigid_constraints: bool = False
-    rigid_constraints: Optional[Dict[str, Any]] = None
-
-
-class Surface3DRequest(BaseModel):
-    parameter: str
-    colorscale: str = "Viridis"
-    title: Optional[str] = None
-    z_label: Optional[str] = None
 
 
 # ---- Visualization plot requests (new router) ----
@@ -197,29 +171,11 @@ class FontSizes(BaseModel):
     colorbar: int = 14
 
 
-class LabelsConfig(BaseModel):
-    title: Optional[str] = None
-    x_label: Optional[str] = None
-    y_label: Optional[str] = None
-    z_label: Optional[str] = None
-    colorbar_label: Optional[str] = None
-
-
 class SpectrumPlotRequest(BaseModel):
     x: Optional[float] = None
     y: Optional[float] = None
     show_processed: bool = False
-    title: Optional[str] = None
-    x_label: Optional[str] = None
-    y_label: Optional[str] = None
-    fonts: Optional[FontSizes] = None
-
-
-class BackgroundPlotRequest(BaseModel):
-    params: BackgroundParams
-    excluded_regions: List[List[float]] = []
-    spectrum_x: Optional[float] = None
-    spectrum_y: Optional[float] = None
+    whole_range: bool = False       # with what the crop leaves out
 
 
 class FitPlotRequest(BaseModel):
@@ -237,6 +193,8 @@ class FitPlotRequest(BaseModel):
 
 class HeatmapPlotRequest(BaseModel):
     parameter: str
+    # Leave out the pixels where the peak cannot be told from the noise.
+    hide_noise: bool = False
     colorscale: str = "Viridis"
     min_val: Optional[float] = None
     max_val: Optional[float] = None
@@ -246,14 +204,13 @@ class HeatmapPlotRequest(BaseModel):
     y_label: Optional[str] = None
     colorbar_label: Optional[str] = None
     fonts: Optional[FontSizes] = None
-    show_grid: bool = True
     show_values: bool = True
-    high_res: bool = False
     free_zoom: bool = False
 
 
 class Surface3DPlotRequest(BaseModel):
     parameter: str
+    hide_noise: bool = False
     colorscale: str = "Viridis"
     camera_preset: str = "Publication (45°)"
     camera_eye: Optional[Dict[str, float]] = None
@@ -275,35 +232,26 @@ class Surface3DPlotRequest(BaseModel):
 
 class ProfileCutPlotRequest(BaseModel):
     parameter: str
-    # New API: mode-driven cuts using real coordinates.
-    #   "vertical"  — cut along Y at fixed X=coord (plot x-axis: Y, μm)
-    #   "horizontal" — cut along X at fixed Y=coord (plot x-axis: X, μm)
-    #   "mean_x"    — for each Y, mean over all X (plot x-axis: Y, μm)
-    #   "mean_y"    — for each X, mean over all Y (plot x-axis: X, μm)
-    mode: Optional[str] = None
+    hide_noise: bool = False
+    #   vertical    the pixels along Y nearest to X = coord
+    #   horizontal  the pixels along X nearest to Y = coord
+    #   mean_x      for each Y, the mean over X
+    #   mean_y      for each X, the mean over Y
+    mode: Literal["vertical", "horizontal", "mean_x", "mean_y"]
     coord: Optional[float] = None
-    # Legacy API: free-form path through points. Kept for backward compat.
-    points: Optional[List[List[float]]] = None
-    num_samples: int = 100
-    title: Optional[str] = None
-    x_label: Optional[str] = None
     y_label: Optional[str] = None
-
-    # --- Region of interest / noise exclusion ----------------------------
-    # Restrict the mean (mean_x / mean_y) to a rectangular sub-region of the
-    # map and/or clip outlier values. All fields are optional: leaving them
-    # None preserves today's behaviour (average the full map).
-    x_range: Optional[List[float]] = None       # [x_min, x_max] in μm
-    y_range: Optional[List[float]] = None       # [y_min, y_max] in μm
-    value_min: Optional[float] = None           # drop pixels below this value
-    value_max: Optional[float] = None           # drop pixels above this value
+    # Which pixels a mean is made of; None = all.
+    x_range: Optional[Tuple[float, float]] = None       # μm
+    y_range: Optional[Tuple[float, float]] = None       # μm
+    value_min: Optional[float] = None
+    value_max: Optional[float] = None
 
 
 class FittedSpectrumRequest(BaseModel):
     x: float
     y: float
     num_peaks: int
-    popt_override: Optional[List[float]] = None
+    popt_override: Optional[List[Optional[float]]] = None
     mode: str = "fitted"  # "original" | "processed" | "fitted"
 
 
@@ -315,52 +263,103 @@ class ExportDataRequest(BaseModel):
 
 
 class ExportFigureRequest(BaseModel):
-    plot_type: str  # "spectrum" | "fit" | "publication_fit" | "heatmap" | "surface" | "profile"
-    format: FigureFormat = FigureFormat.png
-    width: int = 1200
-    height: int = 800
-    scale: float = 2.0
-    request_body: Dict[str, Any] = {}
+    data: List[Dict[str, Any]]
+    layout: Dict[str, Any] = {}
+    config: Optional[Dict[str, Any]] = None
 
 
-class SettingsImportRequest(BaseModel):
-    settings: Dict[str, Any]
+class PeakRow(BaseModel):
+    """One row of the peak table. ``width`` and the width limits are FWHM (cm^-1)."""
+    model_config = ConfigDict(allow_inf_nan=False)
+    position: float
+    width: float = Field(default=10.0, gt=0)
+    amplitude: Optional[float] = None      # only to draw the start: the fit computes it
+    enabled: bool = True
+    label: Optional[str] = None
+    # An end that is None is automatic (it follows the start).
+    limits: Optional[Dict[Literal["amplitude", "position", "width"],
+                          Tuple[Optional[float], Optional[float]]]] = None
 
 
-class PresetRequest(BaseModel):
-    preset_name: str
+class DetectionSettings(BaseModel):
+    prominence: float = Field(default=0.05, ge=0, le=1)
+    width: float = Field(default=0, ge=0)
 
 
-class AIChatRequest(BaseModel):
-    message: str
-    attach_spectrum: bool = False
-    attach_heatmap: bool = False
-    heatmap_parameter: str = "r_squared"
-    attach_peaks: bool = False
-    material_name: Optional[str] = None
+class FitSettings(BaseModel):
+    """The fit configuration of the interface, as it is stored in a settings file."""
+    method: FitMethod = FitMethod.lmfit
+    peak_shape: PeakShape = PeakShape.lorentzian
+    num_peaks: Optional[int] = Field(default=None, ge=1, le=30)
+    max_shift: Optional[float] = Field(default=None, ge=0)
+    use_rigid_constraints: bool = False
+    detection: DetectionSettings = DetectionSettings()
+    peaks: List[PeakRow] = []
+
+
+class CurrentSettingsRequest(BaseModel):
+    fit: Optional[FitSettings] = None      # None: the last fit
+    name: Optional[str] = None
+
+
+class ApplySettingsRequest(BaseModel):
+    settings: Any      # any JSON file: what is wrong in it is said by settings_manager
+
+
+class AssistantScreen(BaseModel):
+    """What only the page knows: the material, and the names the peaks have on it."""
+    material: str = Field("", max_length=200)
+    fit_names: List[str] = Field([], max_length=30)
+    map_names: List[str] = Field([], max_length=30)
+    papers: bool = False                # they may be searched on the internet
+
+
+class AssistantAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    screen: AssistantScreen = AssistantScreen()
+
+
+class AssistantAbout(BaseModel):
+    """What a button is about: see ``ai.question.About``."""
+    peaks: List[Annotated[int, Field(ge=0)]] = Field([], max_length=30)
+    place: Optional[float] = None
+    quantity: Literal["", "pos", "fwhm", "amp", "area", "distance", "ratio"] = ""
+    parameter: str = Field("", max_length=300)
+    materials: List[str] = Field([], max_length=10)
+    words: str = Field("", max_length=300)
+
+
+class AssistantRunRequest(BaseModel):
+    """A button: a function by its name, with what it is about or the question it was chosen for."""
+    function: str
+    question: str = Field("", max_length=2000)
+    about: Optional[AssistantAbout] = None
+    others: List[str] = Field([], max_length=3)
+    instead_of: str = ""                # the result it takes the place of
+    screen: AssistantScreen = AssistantScreen()
 
 
 # ---- Response Models ----
 
-class SessionResponse(BaseModel):
-    session_id: str
-
-
 class DataInfoResponse(BaseModel):
     loaded: bool
+    file: Optional[str] = None
     num_points: Optional[int] = None
     num_spectra: Optional[int] = None
+    grid: Optional[List[int]] = None  # columns and rows of a map
     x_range: Optional[List[float]] = None
     y_range: Optional[List[float]] = None
     shift_range: Optional[List[float]] = None
     data_format: Optional[str] = None
     data_mode: Optional[str] = None  # "map" | "single" | "collection"
     sample_coords: Optional[List[float]] = None
+    spectrum_names: Optional[List[str]] = None      # of a table with one spectrum per column
     background_subtracted: bool = False
     has_crop: bool = False
     has_fit: bool = False
     has_map_results: bool = False
     mva_version: int = 0
+    mva_results: List[str] = []  # what the Multivariate page can ask for
 
 
 class SpectrumResponse(BaseModel):
@@ -395,16 +394,31 @@ class FitResultResponse(BaseModel):
     components: List[List[float]] = []
     residuals: List[float] = []
     message: Optional[str] = None
+    warnings: List[str] = []
+    # How it was obtained: the request, the starting peaks and where they came from.
+    spec: Optional[Dict[str, Any]] = None
+    start: List[Dict[str, Any]] = []
+    start_source: Optional[str] = None
+    # The sample, background or crop changed after this fit.
+    stale: bool = False
+    # Method, shape, sample point and time of the fit. Every selector of the page can
+    # change without a new fit, so whatever labels the results must read this.
+    fit_context: Optional[Dict[str, Any]] = None
 
 
 class MapStatusResponse(BaseModel):
-    status: str  # "running", "completed", "error"
+    job_id: Optional[str] = None
+    status: str  # "idle", "running", "completed", "cancelled", "error"
     progress: float = 0.0
     message: Optional[str] = None
 
 
 class MapResultsResponse(BaseModel):
     available_parameters: List[str]
+    # How a formula refers to each of them, see core.expressions.identifier.
+    formula_names: List[str]
+    # The parameters the user made, with their formulas.
+    own_formulas: Dict[str, str] = {}
     num_points: int
     x_values: List[float]
     y_values: List[float]
@@ -412,301 +426,239 @@ class MapResultsResponse(BaseModel):
     # (refits, custom-parameter additions, etc.). Used by the frontend as a
     # cache-buster so heatmap / surface plots always refetch after a mutation.
     map_results_version: int = 0
-
-
-class HeatmapDataResponse(BaseModel):
-    x: List[float]
-    y: List[float]
-    z: List[List[Optional[float]]]
-    parameter: str
-    colorscale: str
-    title: str
-    x_label: str
-    y_label: str
-    z_label: str
-    z_min: Optional[float] = None
-    z_max: Optional[float] = None
-
-
-class ProfileCutResponse(BaseModel):
-    distances: List[float]
-    values: List[float]
-    coordinates: List[List[float]]
+    info: Optional[Dict[str, Any]] = None    # see core.map_analysis.MapFit.info
+    refitted_pixels: int = 0
+    # Background, crop or cosmic rays were changed after this map was made.
+    stale: bool = False
 
 
 class SettingsResponse(BaseModel):
     success: bool
     message: str
-    settings: Optional[Dict[str, Any]] = None
-
-
-class PresetListResponse(BaseModel):
-    presets: Dict[str, Any]
-
-
-class AIResultResponse(BaseModel):
-    analysis: Optional[str] = None
-    peaks: List[Dict[str, Any]] = []
-    publications: List[Dict[str, Any]] = []
-    success: bool = True
-    message: Optional[str] = None
-
-
-class SystemStatusResponse(BaseModel):
-    lmfit_available: bool
-    ai_available: bool
-    cpu_cores: int
-    session_id: str
-
-
-class AIStatusResponse(BaseModel):
-    ollama_available: bool = False            # server reachable on :11434
-    ollama_installed: bool = False            # python SDK (ollama pip package) importable
-    ollama_binary_installed: bool = False     # Ollama app/binary present on this OS
-    model_loaded: bool = False                # model warm-loaded into Ollama RAM
-    model_name: str = ""
-    model_pulled: bool = False                # model file on disk
-    chat_history_length: int = 0
-    platform: str = ""                        # "darwin" | "win32" | "linux"
-    download_url: str = ""                    # best-guess URL to fetch Ollama installer for this OS
-
-
-class AISourceResponse(BaseModel):
-    title: str = ""
-    authors: str = ""
-    year: str = ""
-    doi: Optional[str] = None
-    url: Optional[str] = None
-    has_abstract: bool = False
-
-
-class FigureJSONResponse(BaseModel):
-    data: List[Any] = []
-    layout: Dict[str, Any] = {}
-    config: Dict[str, Any] = {}
+    settings: Dict[str, Any]
+    fit: Dict[str, Any]    # the entries of FitSettings that the file has: what the Fit page must become
+    notes: List[str] = []
 
 
 # ---------------------------------------------------------------------------
-# Multivariate analysis (new /api/mva/* endpoints)
+# Multivariate analysis (/api/mva/*)
+#
+# Limits of the numbers are not given here: they depend on the data, and the core
+# explains them in a sentence.
 # ---------------------------------------------------------------------------
 
 
-class MvaCapabilitiesResponse(BaseModel):
-    sklearn: Optional[str] = None
-    umap: bool = False
-    pymcr: bool = False
-    hdbscan: bool = False
-    msgpack: bool = False
-    asteval: bool = False
-    # Import-error messages keyed by package name; populated when a library
-    # failed to import (typical inside a Nuitka bundle: missing data file,
-    # broken .so, etc.). Empty in a healthy dev venv.
-    errors: Dict[str, str] = {}
+class MvaBody(BaseModel):
+    # An option with a wrong name is an error, not an option that is silently not used.
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
-class MvaShiftGridHint(BaseModel):
-    mode: str = "auto"          # "auto" | "explicit"
-    grid_min: Optional[float] = None
-    grid_max: Optional[float] = None
-    grid_n: Optional[int] = None
-
-
-class MvaCustomBin(BaseModel):
-    id: str
+class MvaCustomBand(MvaBody):
     min: float
     max: float
     name: Optional[str] = None
 
 
-class MvaKeypoint(BaseModel):
+class MvaKeypoint(MvaBody):
     shift: float
     tolerance: float = 5.0
 
 
-class MvaDerivedFeature(BaseModel):
-    id: str
+class MvaBandsOptions(MvaBody):
+    submode: Literal["uniform", "custom", "keypoints"] = "uniform"
+    aggregator: Literal["mean", "median", "sum", "integral", "max"] = "mean"
+    uniform_start: Optional[float] = None       # None: where the spectra start, and where they stop
+    uniform_stop: Optional[float] = None
+    uniform_size: Optional[float] = None
+    custom: List[MvaCustomBand] = []
+    keypoints: List[MvaKeypoint] = []
+
+
+class MvaDerivedFeature(MvaBody):
     name: str
     expression: str
 
 
-class MvaFullSpectraOptions(BaseModel):
-    shift_grid: Optional[MvaShiftGridHint] = None
+class MvaPeakParamsOptions(MvaBody):
+    parameters: List[str] = []
+    derived: List[MvaDerivedFeature] = []
+    labels: Dict[str, str] = {}               # parameter -> how the screen calls it
 
 
-class MvaBandsOptions(BaseModel):
-    submode: str                # "uniform" | "custom" | "keypoints"
-    aggregator: str = "mean"    # mean|median|sum|integral|max
-    uniform_start: Optional[float] = None
-    uniform_stop: Optional[float] = None
-    uniform_width: Optional[float] = None
-    custom: Optional[List[MvaCustomBin]] = None
-    keypoints: Optional[List[MvaKeypoint]] = None
+class FeatureMatrixRequest(MvaBody):
+    mode: Literal["full_spectra", "bands", "peak_params"]
+    bands: MvaBandsOptions = MvaBandsOptions()
+    peak_params: MvaPeakParamsOptions = MvaPeakParamsOptions()
 
 
-class MvaPeakParamsOptions(BaseModel):
-    parameters: List[str]
-    derived: Optional[List[MvaDerivedFeature]] = None
-
-
-class FeatureMatrixRequest(BaseModel):
-    mode: str                   # "full_spectra" | "bands" | "peak_params"
-    full_spectra: Optional[MvaFullSpectraOptions] = None
-    bands: Optional[MvaBandsOptions] = None
-    peak_params: Optional[MvaPeakParamsOptions] = None
+class MvaLeftOut(BaseModel):
+    reason: str
+    count: int
 
 
 class FeatureMatrixSummary(BaseModel):
     feature_matrix_id: str
-    signature: str
     n_rows: int
     n_cols: int
-    nan_row_count: int
-    feature_axis: List[Any]
-    feature_kind: str                         # "shift" | "band" | "param"
-    preprocess_signature: str
-    data_mode: str
-    has_xy: bool
+    has_xy: bool                              # the rows have a place on a map
+    n_left_out: int
+    left_out: List[MvaLeftOut]
+    notes: List[str]
 
 
-class MvaPreprocessing(BaseModel):
-    scaling: str = "none"
-    row_norm: str = "none"
-    nan_policy: str = "drop_row"
-    enforce_nonneg: bool = False
+class MvaPreprocessing(MvaBody):
+    row_norm: Literal["none", "total_area", "max", "vector", "snv", "msc"] = "none"
+    scaling: Literal["none", "autoscale", "pareto"] = "none"
 
 
-class PCARequest(BaseModel):
+class MvaRequest(MvaBody):
     feature_matrix_id: str
     preprocessing: MvaPreprocessing = MvaPreprocessing()
+
+
+class PCARequest(MvaRequest):
     n_components: int = 5
-    svd_solver: str = "auto"
-    random_state: int = 42
 
 
-class DecompositionRequest(BaseModel):
-    feature_matrix_id: str
-    method: str                 # "nmf" | "vca" | "mcr"
-    preprocessing: MvaPreprocessing = MvaPreprocessing()
+class DecompositionRequest(MvaRequest):
+    method: Literal["nmf", "vca", "mcr"]
     n_components: int = 3
-    nmf_init: str = "nndsvd"
-    nmf_solver: str = "cd"
-    nmf_beta_loss: str = "frobenius"
+    nmf_init: Literal["nndsvd", "random"] = "nndsvd"
+    nmf_beta_loss: Literal["frobenius", "kullback-leibler"] = "frobenius"
     nmf_max_iter: int = 500
-    nmf_alpha_W: float = 0.0
-    nmf_alpha_H: float = 0.0
-    nmf_l1_ratio: float = 0.0
-    vca_snr_input: Optional[float] = None
     mcr_max_iter: int = 100
     mcr_tol_err: float = 1e-6
-    random_state: int = 42
 
 
-class EmbeddingRequest(BaseModel):
-    feature_matrix_id: str
-    method: str                 # "umap" | "tsne"
-    preprocessing: MvaPreprocessing = MvaPreprocessing()
+class EmbeddingRequest(MvaRequest):
+    method: Literal["umap", "tsne"]
+    n_components: Literal[2, 3] = 2
     umap_n_neighbors: int = 15
     umap_min_dist: float = 0.1
-    umap_metric: str = "euclidean"
-    umap_n_components: int = 2
     tsne_perplexity: float = 30.0
-    tsne_learning_rate: Any = "auto"
-    tsne_init: str = "pca"
-    tsne_n_components: int = 2
-    pca_preprocess: bool = True
-    n_pcs: int = 50
-    random_state: int = 42
+    tsne_init: Literal["pca", "random"] = "pca"
 
 
-class ClusteringRequest(BaseModel):
-    source_kind: str = "X"      # "X" | "pca" | "umap" | "tsne"
+class MvaSourceRequest(MvaRequest):
+    # The scores of this result instead of the features, which it then brings along.
     source_model_id: Optional[str] = None
-    n_dims: Optional[int] = None
-    feature_matrix_id: str
-    preprocessing: MvaPreprocessing = MvaPreprocessing()
-    algorithm: str              # "kmeans" | "gmm" | "agglomerative" | "hdbscan" | "spectral"
-    k: Optional[int] = None
-    kmeans_n_init: int = 10
-    gmm_covariance_type: str = "full"
-    agglomerative_linkage: str = "ward"
-    agglomerative_metric: str = "euclidean"
-    hdbscan_min_cluster_size: int = 15
-    hdbscan_min_samples: Optional[int] = None
-    hdbscan_metric: str = "euclidean"
-    spectral_affinity: str = "nearest_neighbors"
-    spectral_n_neighbors: int = 10
+    feature_matrix_id: Optional[str] = None
+
+
+class ClusteringRequest(MvaSourceRequest):
+    algorithm: Literal["kmeans", "gmm", "agglomerative", "hdbscan", "spectral"]
+    k: int = 3
     k_sweep_enabled: bool = False
     k_min: int = 2
     k_max: int = 10
-    random_state: int = 42
+    gmm_covariance_type: Literal["full", "tied", "diag", "spherical"] = "full"
+    agglomerative_linkage: Literal["ward", "average", "complete", "single"] = "ward"
+    hdbscan_min_cluster_size: int = 15
+    hdbscan_min_samples: Optional[int] = None
+    hdbscan_metric: Literal["euclidean", "manhattan"] = "euclidean"
 
 
-class CorrelationTarget(BaseModel):
-    id: str
+class CorrelationTarget(MvaBody):
     name: str
-    kind: str                   # "raw_column" | "expression"
-    value: str
+    value: str                                # a map parameter, or an expression of them
 
 
-class CorrelationRequest(BaseModel):
-    feature_matrix_id: str
-    preprocessing: MvaPreprocessing = MvaPreprocessing()
-    feature_source_kind: str = "X"   # "X" | "pca" | "X_subset"
-    feature_source_model_id: Optional[str] = None
-    feature_cols: Optional[List[Any]] = None
+class CorrelationRequest(MvaSourceRequest):
     targets: List[CorrelationTarget] = []
-    method: str = "pearson"          # pearson|spearman|kendall|mutual_info
-    fdr_correction: str = "none"     # "none" | "bh"
+    method: Literal["pearson", "spearman", "kendall"] = "pearson"
+    fdr_correction: Literal["none", "bh"] = "none"
 
 
-class PLSDAClass(BaseModel):
-    id: str
+class PLSDAClass(MvaBody):
     name: str
     color: Optional[str] = None
-    row_ids: List[int]
+    row_ids: List[int]                        # pixel numbers
 
 
-class PLSDARequest(BaseModel):
-    feature_matrix_id: str
-    preprocessing: MvaPreprocessing = MvaPreprocessing(scaling="autoscale")
+class SvmParams(MvaBody):
+    kernel: Literal["rbf", "linear", "poly", "sigmoid"] = "rbf"
+    C: float = 1.0
+
+
+class RandomForestParams(MvaBody):
+    n_estimators: int = 200
+    max_depth: Optional[int] = None
+    min_samples_leaf: int = 1
+
+
+class LogisticRegressionParams(MvaBody):
+    C: float = 1.0
+    penalty: Literal["l2", "l1"] = "l2"
+    max_iter: int = 500
+
+
+class KnnParams(MvaBody):
+    n_neighbors: int = 5
+    weights: Literal["uniform", "distance"] = "uniform"
+    metric: Literal["euclidean", "manhattan", "cosine"] = "euclidean"
+
+
+class GradientBoostingParams(MvaBody):
+    n_estimators: int = 100
+    learning_rate: float = 0.1
+    max_depth: int = 3
+
+
+class PLSDARequest(MvaRequest):
     classes: List[PLSDAClass]
-    # Supervised method dispatch — everything else is method-specific kwargs.
-    method: str = "plsda"   # plsda | svm | random_forest | logistic_regression | knn | gradient_boosting
-    n_components: int = 3           # PLS-DA latent variables
-    classifier_params: Dict[str, Any] = {}
+    method: Literal["plsda", "svm", "random_forest", "logistic_regression", "knn", "gradient_boosting"] = "plsda"
+    n_components: int = 3                     # latent variables of PLS-DA
+    svm: SvmParams = SvmParams()
+    random_forest: RandomForestParams = RandomForestParams()
+    logistic_regression: LogisticRegressionParams = LogisticRegressionParams()
+    knn: KnnParams = KnnParams()
+    gradient_boosting: GradientBoostingParams = GradientBoostingParams()
     cv_folds: int = 5
-    cv_stratified: bool = True
     cv_repeats: int = 1
-    permutation_test: Optional[int] = None
-    random_state: int = 42
+    permutation_test: int = 0                 # how many permutations; 0 = no test
 
 
 class MvaJobResponse(BaseModel):
-    job_id: str
+    job_id: str                               # its result has the same number
 
 
 class MvaJobStatus(BaseModel):
-    job_id: str
-    status: str                 # "pending" | "running" | "completed" | "error"
-    progress: float = 0.0
-    message: Optional[str] = None
-    result: Optional[Dict[str, Any]] = None
+    status: Literal["running", "completed", "cancelled", "error"]
+    message: str                              # what is being done right now
     error: Optional[str] = None
 
 
+class MvaFact(BaseModel):
+    label: str
+    value: str
+
+
 class MvaModelSummary(BaseModel):
-    model_id: str
-    method: str
-    feature_matrix_sig: str
-    model_sig: str
-    created_at: float
+    views: List[str]                          # what GET /figure can draw
+    facts: List[MvaFact]
+    notes: List[str]
 
 
-class ReferenceSpectrumResponse(BaseModel):
+MvaTable = List[List[Optional[float]]]          # a row per feature, a column per target; None: no value
+
+
+class MvaCorrelation(BaseModel):
+    feature_names: List[str]
+    target_names: List[str]
+    feature_axis: Optional[List[float]]       # the Raman shifts, when the features are the points of the spectra
+    correlation: MvaTable
+    p_values: MvaTable
+    q_values: Optional[MvaTable]
+    n: List[int]                              # spectra with a value, for every target
+
+
+class MvaPointValue(BaseModel):
+    name: str
+    value: Union[float, str]
+
+
+class MvaPoint(BaseModel):
     shifts: List[float]
     intensities: List[float]
-    kind: str
-
-
-class MvaInvalidationStatus(BaseModel):
-    mva_version: int
+    values: List[MvaPointValue]
+    left_out: Optional[str] = None            # why the spectrum has no part in the result

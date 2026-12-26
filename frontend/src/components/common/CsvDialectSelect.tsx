@@ -50,7 +50,7 @@ export function CsvDialectSelect({ compact = false }: { compact?: boolean }) {
       <Label className="text-xs">CSV separator — this file uses “{resolved}”</Label>
       {select}
       <p className="text-xs text-muted-foreground">
-        Excel splits a CSV on the separator your Windows is set to; with the wrong one the
+        Excel splits a CSV on the separator your computer is set to; with the wrong one the
         whole table lands in a single column. The decimal mark follows the separator, so
         the numbers stay numbers. It applies to the fit-results CSV too. XLSX is
         unaffected — it needs no separator at all.

@@ -1,9 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+
+const { version } = JSON.parse(readFileSync(path.resolve(__dirname, "package.json"), "utf-8"));
 
 export default defineConfig({
   plugins: [react()],
+  define: { "import.meta.env.VITE_APP_VERSION": JSON.stringify(version) },
   // Relative base so built assets load over Tauri's `tauri://` protocol
   // (and still work when the web build is served from a sub-path).
   base: "./",

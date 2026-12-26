@@ -3,7 +3,7 @@
 Maps take a different path from single spectra: stage positions must become a
 clean pixel grid, the long DataFrame must survive the map pipeline's
 pivot(index='y', columns='x'), and point-spectrum retrieval must work with
-the frontend's 0.5-tolerance coordinate matching. These tests exercise that
+the frontend's slightly-off coordinates. These tests exercise that
 whole chain — including the full HTTP upload flow — for the vendor-format
 map layouts (WITec .mat, HDF5 cubes, Renishaw WDF map/line branches) and for
 the coordinate-less Renishaw "Frame N" text series, whose grid is inferred
@@ -21,7 +21,7 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
 from io_utils import binary_loader as bl  # noqa: E402
-from api.routes_data import get_spectrum_from_point  # noqa: E402
+from core.spectra import SpectraIndex  # noqa: E402
 
 CANON = ["x", "y", "Raman_shift", "Intensity"]
 
@@ -65,22 +65,24 @@ def test_witec_map_pivot_compatibility(tmp_path):
 
 
 def test_map_point_spectrum_retrieval(tmp_path):
-    """get_spectrum_from_point must find each pixel's spectrum, including with
-    the frontend's slightly-off float coordinates (atol 0.5 matching)."""
+    """Every pixel's spectrum is found, including with the frontend's slightly-off
+    float coordinates."""
     blob, shift = _witec_mat_bytes(w=4, h=3, n=25)
     p = tmp_path / "map.mat"
     p.write_bytes(blob)
     df, mode, label, meta = bl.try_load(str(p), "map.mat")
     assert mode == "map"
 
-    exact = get_spectrum_from_point(df, 2, 1)
-    assert len(exact) == 25
-    assert (exact["Raman_shift"].to_numpy() == np.sort(exact["Raman_shift"].to_numpy())).all()
+    index = SpectraIndex(df)
+    pixel = index.nearest(2, 1)
+    assert index.coords(pixel) == (2.0, 1.0)
+    axis, intensity = index.spectrum(pixel)
+    assert len(axis) == len(intensity) == 25 and (np.diff(axis) > 0).all()
+    row = df[(df["x"] == 2) & (df["y"] == 1)].sort_values("Raman_shift")
+    np.testing.assert_array_equal(intensity, row["Intensity"].to_numpy(dtype=float))
 
     # frontend click drift: Plotly heatmap coords come back as floats
-    drifted = get_spectrum_from_point(df, 2.3, 0.7)
-    assert len(drifted) == 25
-    assert (drifted["x"].iloc[0], drifted["y"].iloc[0]) == (2.0, 1.0)
+    assert index.nearest(2.3, 0.7) == pixel
 
 
 def test_map_every_pixel_has_full_spectrum(tmp_path):
@@ -319,10 +321,10 @@ def test_frame_series_user_width_map_pivot_compatibility(tmp_path):
     np.testing.assert_allclose(pivot.to_numpy(), np.arange(28).reshape(4, 7) + 0.5)
 
     # frontend click drift resolves to the right pixel: (5, 2) = frame 19
-    drifted = get_spectrum_from_point(df, 5.3, 1.6)
-    assert len(drifted) == 20
-    assert (drifted["x"].iloc[0], drifted["y"].iloc[0]) == (5.0, 2.0)
-    np.testing.assert_allclose(drifted["Intensity"].to_numpy(dtype=float), 19.5)
+    index = SpectraIndex(df)
+    drifted = index.nearest(5.3, 1.6)
+    assert index.coords(drifted) == (5.0, 2.0)
+    np.testing.assert_allclose(index.spectrum(drifted)[1], np.full(20, 19.5))
 
 
 def test_frame_series_collection_layouts_are_not_maps(tmp_path):

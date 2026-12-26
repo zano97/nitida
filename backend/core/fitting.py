@@ -1,1626 +1,945 @@
 """
-Fitting functions for Raman spectroscopy peak deconvolution.
+Peak fitting: what is fitted, within which limits, and the single-spectrum fit.
 
-Supports three peak shapes — Lorentzian, Gaussian, and pseudo-Voigt — through
-both scipy curve_fit and lmfit, with multiple optimization strategies and
-robust parameter handling.
+Three peak shapes: Lorentzian, Gaussian and pseudo-Voigt. Stored results use the
+``popt`` layout, 4 numbers per peak plus one global baseline (``4N + 1``):
 
-Parameter layout (``popt``) — 4 slots per peak + 1 global baseline = ``4N + 1``:
+    [amplitude, centre, width, extra] x N + [baseline]
 
-    [amp, center, width, extra] × N + [global_baseline]
+    shape       width             extra
+    lorentzian  gamma (HWHM)      0
+    gaussian    sigma             0
+    voigt       FWHM              eta, the Lorentzian fraction (0..1)
 
-where the meaning of `width` and `extra` depends on ``peak_shape``:
+Amplitudes are peak heights. Everything a USER sees or types is a FWHM, whatever
+the shape: use ``compute_fwhm`` / ``eta_for_shape`` to read a stored result.
 
-    ┌─────────────┬───────────┬──────────┬────────────────────────┐
-    │ shape       │ width (c) │ extra(d) │ amplitude semantics    │
-    ├─────────────┼───────────┼──────────┼────────────────────────┤
-    │ lorentzian  │ γ (HWHM)  │ 0 (—)    │ peak height            │
-    │ gaussian    │ σ         │ 0 (—)    │ peak height            │
-    │ voigt       │ FWHM      │ η ∈ 0..1 │ peak height (η=1 → L)  │
-    └─────────────┴───────────┴──────────┴────────────────────────┘
-
-All three shapes use the same 4-wide slot so ``popt_json`` in saved map
-results stays the same length across shapes. The 4th slot was already
-vestigial for Lorentzian / Gaussian (individual baseline was almost always
-zero); for pseudo-Voigt it carries a physically meaningful parameter.
+A fit has two parts. ``Problem`` decides the limits of every parameter: they are
+the user's own ("rigid constraints") or automatic ones that keep each peak near
+the position it was given, on its own side of its neighbours. The solvers then
+work strictly inside those limits (see ``core/peak_engine.py``).
 """
 
+from __future__ import annotations
+
+import importlib.util
+import logging
+import math
+import warnings
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+
 import numpy as np
-import time
-from typing import List, Dict, Any, Tuple, Optional, Union
-from scipy.optimize import curve_fit
-from scipy.signal import find_peaks, savgol_filter, argrelextrema
 
-from .peak_detection import detect_peaks, match_literature_peaks
+from core import peak_engine as engine
+from core.background import SNIP_background
 
-try:
-    from lmfit import Model, Parameters, CompositeModel
-    LMFIT_AVAILABLE = True
-except ImportError:
-    LMFIT_AVAILABLE = False
+logger = logging.getLogger(__name__)
+
+# lmfit takes a fifth of a second to import (it pulls matplotlib): only when used.
+LMFIT_AVAILABLE = importlib.util.find_spec("lmfit") is not None
 
 
-# -------------------- Peak-shape primitives (all peak-height) --------------------
+# ---------------------------------------------------------------------------
+# Peak shapes
+# ---------------------------------------------------------------------------
 
 def lorentzian(x: np.ndarray, a: float, b: float, c: float, d: float = 0.0) -> np.ndarray:
-    """Lorentzian, peak-height amplitude. ``c`` is HWHM γ. ``d`` is vestigial baseline."""
+    """Lorentzian of height ``a``; ``c`` is the HWHM."""
     return a / (1 + ((x - b) / c) ** 2) + d
 
 
 def gaussian(x: np.ndarray, a: float, b: float, c: float, d: float = 0.0) -> np.ndarray:
-    """Gaussian, peak-height amplitude. ``c`` is σ. ``d`` is vestigial baseline."""
-    # Clamp sigma away from zero to avoid divide-by-zero under fitter perturbations
+    """Gaussian of height ``a``; ``c`` is sigma."""
     c_safe = c if abs(c) > 1e-12 else 1e-12
     return a * np.exp(-((x - b) ** 2) / (2.0 * c_safe ** 2)) + d
 
 
 def pseudo_voigt(x: np.ndarray, a: float, b: float, fwhm: float, eta: float) -> np.ndarray:
-    """Pseudo-Voigt η·L + (1-η)·G with shared FWHM and peak-height amplitude.
-
-    At x = b both L and G evaluate to `a`, so the total peak height is `a`
-    regardless of η (clean for single-spectrum and map readouts).
-    """
+    """``eta * L + (1 - eta) * G`` with one FWHM; the height is ``a`` for any eta."""
     w = fwhm if abs(fwhm) > 1e-12 else 1e-12
-    eta_c = float(np.clip(eta, 0.0, 1.0))
-    gamma = w / 2.0
+    eta = float(np.clip(eta, 0.0, 1.0))
     sigma = w / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    L = a / (1.0 + ((x - b) / gamma) ** 2)
-    G = a * np.exp(-((x - b) ** 2) / (2.0 * sigma ** 2))
-    return eta_c * L + (1.0 - eta_c) * G
+    return eta * lorentzian(x, a, b, w / 2.0) + (1.0 - eta) * gaussian(x, a, b, sigma)
 
 
 def _single_peak(x: np.ndarray, peak_shape: str,
                  amp: float, center: float, c: float, d: float) -> np.ndarray:
-    """Return the pure peak shape (no global baseline) for the given shape."""
-    shape = (peak_shape or "lorentzian").lower()
+    """One peak without the global baseline, from its four popt numbers."""
+    shape = engine.normalize_shape(peak_shape)
     if shape == "gaussian":
-        return gaussian(x, amp, center, c, 0.0)
-    if shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
+        return gaussian(x, amp, center, c)
+    if shape == "voigt":
         return pseudo_voigt(x, amp, center, c, d)
-    # Default: lorentzian
-    return lorentzian(x, amp, center, c, 0.0)
+    return lorentzian(x, amp, center, c)
 
 
 def multi_peak(x: np.ndarray, peak_shape: str, *params) -> np.ndarray:
-    """Multi-peak evaluator dispatching on ``peak_shape``.
-
-    ``params`` has length ``4N + 1`` — see module docstring for slot semantics.
-    """
-    num_peaks = (len(params) - 1) // 4
-    baseline = float(params[-1])
-    result = np.zeros_like(x, dtype=float) + baseline
-    for i in range(num_peaks):
-        a = float(params[i * 4])
-        b = float(params[i * 4 + 1])
-        c = float(params[i * 4 + 2])
-        d = float(params[i * 4 + 3])
-        result = result + _single_peak(x, peak_shape, a, b, c, d)
+    """Sum of the peaks of a popt (``4N + 1`` numbers) plus its baseline."""
+    result = np.zeros_like(x, dtype=float) + float(params[-1])
+    for i in range((len(params) - 1) // 4):
+        result = result + _single_peak(x, peak_shape, *(float(v) for v in params[4 * i:4 * i + 4]))
     return result
 
 
 def compute_fwhm(peak_shape: str, c: float, d: float = 0.0) -> float:
-    """Return the FWHM (cm^-1) given the 3rd/4th popt slots for a given shape."""
-    shape = (peak_shape or "lorentzian").lower()
-    if shape == "gaussian":
-        return float(2.0 * abs(c) * np.sqrt(2.0 * np.log(2.0)))
-    if shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
-        return float(abs(c))  # for pseudo-Voigt we fit FWHM directly in slot c
-    return float(2.0 * abs(c))  # lorentzian: c is HWHM
+    """FWHM (cm^-1) from the width slot of a popt."""
+    return float(engine.slot_to_fwhm(peak_shape, float(c)))
 
 
 def eta_for_shape(peak_shape: str, d_slot: float) -> float:
-    """Return the lorentzian fraction η implied by the shape + 4th slot.
-
-    - Lorentzian → 1.0
-    - Gaussian   → 0.0
-    - Voigt      → slot value clipped to [0,1]
-    """
-    shape = (peak_shape or "lorentzian").lower()
-    if shape == "gaussian":
-        return 0.0
-    if shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
+    """Lorentzian fraction: 1 for a Lorentzian, 0 for a Gaussian, fitted for a Voigt."""
+    shape = engine.normalize_shape(peak_shape)
+    if shape == "voigt":
         return float(np.clip(d_slot, 0.0, 1.0))
-    return 1.0
+    return 1.0 if shape == "lorentzian" else 0.0
 
 
-def width_seed_from_detected(peak_shape: str, detected_width: float) -> float:
-    """Turn a `detect_peaks`-style width (≈ FWHM-ish) into the initial 3rd-slot
-    value for the requested shape so the fitter starts on the right scale."""
-    w = max(float(detected_width), 0.5)
-    shape = (peak_shape or "lorentzian").lower()
-    if shape == "gaussian":
-        return w / (2.0 * np.sqrt(2.0 * np.log(2.0)))  # σ
-    if shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
-        return w  # we fit FWHM directly
-    return w / 2.0  # lorentzian HWHM
+def peak_area(peak_shape: str, amplitude: float, fwhm: float, eta: float) -> float:
+    """Integral of one peak over all shifts."""
+    lorentz = math.pi * fwhm / 2.0
+    gauss = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0))) * math.sqrt(2.0 * math.pi)
+    return amplitude * (eta * lorentz + (1.0 - eta) * gauss)
 
 
-def width_bounds_for_shape(peak_shape: str, shift_range: float, detected_c: Optional[float] = None) -> Tuple[float, float]:
-    """Return (lower, upper) bounds for the 3rd-slot width parameter."""
-    shape = (peak_shape or "lorentzian").lower()
-    if shape == "gaussian":
-        # σ bounds — σ = FWHM / (2·√(2·ln2)), cap at equivalent of FWHM ≈ 100
-        lo, hi = 0.05, min(50.0 / (2.0 * np.sqrt(2.0 * np.log(2.0))),
-                           max(5.0, shift_range / 3.0 / (2.0 * np.sqrt(2.0 * np.log(2.0)))))
-    elif shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
-        # FWHM bounds
-        lo, hi = 0.2, min(100.0, max(10.0, shift_range / 3.0))
-    else:
-        # Lorentzian γ (HWHM) bounds — cap at 50 (FWHM up to 100 cm⁻¹).
-        # This is the original value that prevents the solver from settling on
-        # unphysically wide peaks spanning the entire spectrum.
-        lo, hi = 0.2, min(50.0, max(5.0, shift_range / 3.0))
-    if detected_c is not None and detected_c > 0:
-        lo = max(lo, detected_c * 0.2)
-        hi = min(hi, detected_c * 5.0)
-    return float(lo), float(hi)
+# ---------------------------------------------------------------------------
+# What the user asks for
+# ---------------------------------------------------------------------------
+
+class FitError(ValueError):
+    """The request cannot be fitted; the message is written for the user."""
 
 
-# -------------------- Backward-compatibility wrappers --------------------
-
-def multi_lorentzian(x: np.ndarray, *params) -> np.ndarray:
-    """Multi-peak Lorentzian evaluator (back-compat wrapper around ``multi_peak``)."""
-    return multi_peak(x, "lorentzian", *params)
+class OutsideRange(FitError):
+    """Peaks where nothing is fitted: no spectrum of this range can have them."""
 
 
-# -------------------- lmfit Integration --------------------
-
-def lmfit_lorentzian(x, amplitude, center, sigma, baseline=0):
-    """Lorentzian for lmfit. Amplitude = peak height, sigma = HWHM γ."""
-    return amplitude / (1 + ((x - center) / sigma) ** 2) + baseline
-
-
-def lmfit_gaussian(x, amplitude, center, sigma, baseline=0):
-    """Gaussian for lmfit. Amplitude = peak height, sigma = standard deviation."""
-    c = sigma if abs(sigma) > 1e-12 else 1e-12
-    return amplitude * np.exp(-((x - center) ** 2) / (2.0 * c ** 2)) + baseline
+class Seed(NamedTuple):
+    """Where a peak starts. The height is not needed: it is computed."""
+    position: float
+    fwhm: float
+    eta: float = 0.5
 
 
-def lmfit_pseudo_voigt(x, amplitude, center, sigma, fraction):
-    """Pseudo-Voigt for lmfit. Amplitude = peak height at center, sigma = FWHM, fraction = η ∈ [0,1].
+MAX_PEAKS = 30
+Limit = Tuple[Optional[float], Optional[float]]     # (min, max); None: that end is open
+_LIMIT_NAMES = {"amplitude": "amplitude", "position": "position", "width": "FWHM"}
 
-    No per-peak baseline — pseudo-Voigt uses its 4 slots for (amp, center, fwhm, η).
-    Per-peak baseline is redundant with the global_baseline in the composite model.
+
+class FitSpec(NamedTuple):
+    num_peaks: int
+    shape: str = "lorentzian"
+    method: str = "lmfit"                       # "lmfit" (enhanced) | "curve_fit" (standard)
+    seeds: Tuple[Seed, ...] = ()                # empty: find the peaks in the spectrum
+    limits: Tuple[Dict[str, Limit], ...] = ()   # the user's own, per peak
+    max_shift: Optional[float] = None           # +- cm^-1 around the start; None = automatic
+    labels: Tuple[Optional[str], ...] = ()
+
+    @property
+    def enhanced(self) -> bool:
+        return self.method == "lmfit" and LMFIT_AVAILABLE
+
+    def user_limit(self, peak: int, name: str, low: float, high: float) -> Optional[Tuple[float, float]]:
+        """The user's own limits, ``low`` / ``high`` standing in for an open end."""
+        own = self.limits[peak].get(name) if peak < len(self.limits) else None
+        if own is None:
+            return None
+        return low if own[0] is None else own[0], high if own[1] is None else own[1]
+
+    def to_json(self) -> Dict[str, Any]:
+        return {
+            "num_peaks": self.num_peaks,
+            "peak_shape": self.shape,
+            "method": self.method,
+            "peaks": [{"position": s.position, "width": s.fwhm} for s in self.seeds],
+            "labels": list(self.labels),
+            "use_rigid_constraints": any(self.limits),
+            "rigid_constraints": {str(i): {k: list(v) for k, v in lim.items()}
+                                  for i, lim in enumerate(self.limits) if lim},
+            "max_shift": self.max_shift,
+        }
+
+
+def _number(value, what: str) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise FitError(f"{what} is not a number: {value!r}.") from None
+    if not math.isfinite(number):
+        raise FitError(f"{what} is not a number: {value!r}.")
+    return number
+
+
+def parse_limits(raw, num_peaks: int) -> Tuple[Dict[str, Limit], ...]:
+    """The user's limits, one dict per peak: ``{"position": (lo, hi), ...}``.
+
+    ``raw`` maps the peak number, counted from 0 (JSON makes it a string), to
+    ``{"amplitude" | "position" | "width": [min, max]}``; the width is a FWHM. A missing
+    entry leaves that quantity automatic, a ``null`` leaves that end open. Limits that
+    cannot be satisfied are refused here with a clear message: silently repairing them
+    is how "rigid" constraints ended up not being rigid.
     """
-    w = sigma if abs(sigma) > 1e-12 else 1e-12
-    eta_c = float(np.clip(fraction, 0.0, 1.0))
-    gamma = w / 2.0
-    sig = w / (2.0 * np.sqrt(2.0 * np.log(2.0)))
-    L = amplitude / (1.0 + ((x - center) / gamma) ** 2)
-    G = amplitude * np.exp(-((x - center) ** 2) / (2.0 * sig ** 2))
-    return eta_c * L + (1.0 - eta_c) * G
-
-
-def _model_func_for(peak_shape: str):
-    """Return the lmfit model function for the given shape."""
-    shape = (peak_shape or "lorentzian").lower()
-    if shape == "gaussian":
-        return lmfit_gaussian
-    if shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
-        return lmfit_pseudo_voigt
-    return lmfit_lorentzian
-
-
-def _extra_param_name_for(peak_shape: str) -> str:
-    """Name of the 4th per-peak lmfit parameter ('baseline' or 'fraction')."""
-    shape = (peak_shape or "lorentzian").lower()
-    if shape in ("voigt", "pseudo_voigt", "pseudovoigt"):
-        return "fraction"
-    return "baseline"
-
-
-def _normalize_rigid_constraints(rc):
-    """Accept rigid-constraints dicts with str OR int keys and return a dict with
-    integer keys.
-
-    The frontend sends JSON, so object keys are always strings ('0', '1', ...),
-    but the fitters look up constraints by peak index (int). Without this
-    normalization ``peak_idx in rigid_cons`` is always False and the
-    constraints are silently ignored.
-    """
-    if not rc:
-        return {}
-    normalized = {}
-    for key, val in rc.items():
+    out: List[Dict[str, Limit]] = [{} for _ in range(num_peaks)]
+    for key, entry in (raw or {}).items():
         try:
-            normalized[int(key)] = val
+            peak = int(key)
         except (TypeError, ValueError):
-            # Skip entries with non-numeric keys rather than crashing
             continue
-    return normalized
-
-
-def create_lmfit_model(num_peaks, peak_shape: str = "lorentzian"):
-    """Create an lmfit model for multiple peaks of the given shape.
-
-    All shapes share the per-peak parameters ``{prefix}amplitude``, ``{prefix}center``,
-    ``{prefix}sigma``. The 4th per-peak parameter is ``{prefix}baseline`` for
-    Lorentzian/Gaussian and ``{prefix}fraction`` (mixing η ∈ [0,1]) for pseudo-Voigt.
-    """
-    model_func = _model_func_for(peak_shape)
-    extra_name = _extra_param_name_for(peak_shape)
-    shape = (peak_shape or "lorentzian").lower()
-    is_voigt = shape in ("voigt", "pseudo_voigt", "pseudovoigt")
-
-    def _add_peak_params(params, prefix, center_val):
-        params.add(f'{prefix}amplitude', value=100.0, min=0)
-        params.add(f'{prefix}center', value=center_val, min=0)
-        params.add(f'{prefix}sigma', value=5.0, min=0.1, max=100)
-        if is_voigt:
-            # Mixing fraction: start at 0.5, constrained to [0, 1].
-            params.add(f'{prefix}fraction', value=0.5, min=0.0, max=1.0)
-        else:
-            params.add(f'{prefix}baseline', value=0, min=0)
-
-    single_model = Model(model_func, prefix='p1_')
-    params = Parameters()
-    _add_peak_params(params, 'p1_', 1000)
-
-    if num_peaks == 1:
-        params.add('global_baseline', value=0, min=0)
-        return single_model, params
-
-    model = single_model
-    for i in range(2, num_peaks + 1):
-        prefix = f'p{i}_'
-        peak_model = Model(model_func, prefix=prefix)
-        _add_peak_params(params, prefix, 1000 + (i - 1) * 100)
-        model = model + peak_model
-
-    params.add('global_baseline', value=0, min=0)
-    return model, params
-
-
-def initialize_lmfit_params(params, raman_shift, intensity, literature_peaks=None,
-                            shift_range=None, peak_sensitivity=0.05,
-                            peak_shape: str = "lorentzian"):
-    """Initialize lmfit Parameters object with better starting values and multiple attempts if needed.
-
-    Args:
-        params: lmfit Parameters object
-        raman_shift: Raman shift values
-        intensity: Intensity values
-        literature_peaks: Optional list of peaks from literature
-        shift_range: Optional range of Raman shifts to consider
-        peak_sensitivity: Sensitivity for peak detection (replaces st.session_state.get('peak_sensitivity', 0.05))
-
-    Returns:
-        Initialized Parameters object
-    """
-    extra_name = _extra_param_name_for(peak_shape)
-
-    def _set_extra(params_obj, prefix, shape):
-        """Set the 4th per-peak param to a sensible default for the shape."""
-        name = f"{prefix}{_extra_param_name_for(shape)}"
-        if name not in params_obj:
-            return
-        if _extra_param_name_for(shape) == "fraction":
-            params_obj[name].value = 0.5  # neutral mixing
-        else:
-            params_obj[name].value = 0
-
-    # First detect peaks in the actual spectrum with improved sensitivity
-    sensitivity = peak_sensitivity
-    detected_peaks = detect_peaks(raman_shift, intensity, prominence=sensitivity, adaptive=True)
-
-    # Determine the number of peaks from the parameters
-    num_peaks = len([p for p in params.keys() if p.endswith('_amplitude')])
-
-    # Set global baseline to minimum intensity
-    if 'global_baseline' in params:
-        params['global_baseline'].value = np.min(intensity)
-
-    # Filter literature peaks based on the available spectrum range if provided
-    filtered_lit_peaks = []
-    if literature_peaks:
-        if shift_range:
-            min_shift, max_shift = shift_range
-            filtered_lit_peaks = [
-                peak for peak in literature_peaks
-                if min_shift <= peak['position'] <= max_shift
-            ]
-        else:
-            min_shift, max_shift = np.min(raman_shift), np.max(raman_shift)
-            filtered_lit_peaks = [
-                peak for peak in literature_peaks
-                if min_shift <= peak['position'] <= max_shift
-            ]
-
-    # Baseline parameter adjustments
-    baseline = np.min(intensity)
-    max_intensity = np.max(intensity) - baseline
-
-    # Create multiple initialization strategies
-    strategies = []
-
-    # Strategy 1: Use detected peaks if enough are found
-    # BUT ONLY if we don't already have valid manual parameters
-    has_manual_params = any(
-        params[f'p{i}_center'].value != 1000 + (i - 1) * 100
-        for i in range(1, num_peaks + 1)
-    )
-
-    if not has_manual_params and len(detected_peaks) >= num_peaks:
-        strategy1 = params.copy()
-        for i in range(1, num_peaks + 1):
-            peak = detected_peaks[i - 1]
-            strategy1[f'p{i}_amplitude'].value = peak['height']
-            strategy1[f'p{i}_center'].value = peak['position']
-            strategy1[f'p{i}_sigma'].value = width_seed_from_detected(peak_shape, peak['width'])
-            _set_extra(strategy1, f'p{i}_', peak_shape)
-        strategies.append(("detected_peaks", strategy1))
-    elif has_manual_params:
-        # If we have manual parameters, use them as the primary strategy
-        strategies.append(("manual_params", params.copy()))
-
-    # Strategy 2: Use literature peaks if available
-    if filtered_lit_peaks and len(filtered_lit_peaks) >= num_peaks:
-        strategy2 = params.copy()
-        for i in range(1, num_peaks + 1):
-            peak = filtered_lit_peaks[i - 1]
-            # Estimate amplitude based on intensity descriptor or use default
-            intensity_factor = 0.5  # Default
-            if peak.get('intensity'):
-                intensity_factor = {
-                    'strong': 0.8, 'medium': 0.5, 'weak': 0.3,
-                    'intense': 1.0, 'sharp': 0.7, 'broad': 0.4
-                }.get(peak['intensity'].lower(), 0.5)
-
-            amplitude = max_intensity * intensity_factor
-            strategy2[f'p{i}_amplitude'].value = amplitude
-            strategy2[f'p{i}_center'].value = peak['position']
-            strategy2[f'p{i}_sigma'].value = width_seed_from_detected(peak_shape, 10.0)
-            _set_extra(strategy2, f'p{i}_', peak_shape)
-        strategies.append(("literature_peaks", strategy2))
-
-    # Strategy 3: Hybrid approach - find detected peaks near literature positions
-    if filtered_lit_peaks and detected_peaks:
-        strategy3 = params.copy()
-        for i in range(1, num_peaks + 1):
-            if i - 1 < len(filtered_lit_peaks):
-                lit_peak = filtered_lit_peaks[i - 1]
-                # Find closest detected peak
-                closest_peak = None
-                min_distance = float('inf')
-                for dp in detected_peaks:
-                    distance = abs(dp['position'] - lit_peak['position'])
-                    if distance < min_distance and distance < 20:  # Within 20 cm^-1
-                        min_distance = distance
-                        closest_peak = dp
-
-                if closest_peak:
-                    # Use detected peak with literature position as a guide
-                    strategy3[f'p{i}_amplitude'].value = closest_peak['height']
-                    strategy3[f'p{i}_center'].value = lit_peak['position']  # Use literature position
-                    strategy3[f'p{i}_sigma'].value = width_seed_from_detected(peak_shape, closest_peak['width'])
-                    _set_extra(strategy3, f'p{i}_', peak_shape)
-                else:
-                    # Fall back to literature peak with estimated amplitude
-                    intensity_factor = 0.5
-                    if lit_peak.get('intensity'):
-                        intensity_factor = {
-                            'strong': 0.8, 'medium': 0.5, 'weak': 0.3,
-                            'intense': 1.0, 'sharp': 0.7, 'broad': 0.4
-                        }.get(lit_peak['intensity'].lower(), 0.5)
-
-                    strategy3[f'p{i}_amplitude'].value = max_intensity * intensity_factor
-                    strategy3[f'p{i}_center'].value = lit_peak['position']
-                    strategy3[f'p{i}_sigma'].value = width_seed_from_detected(peak_shape, 10.0)
-                    _set_extra(strategy3, f'p{i}_', peak_shape)
-            elif i - 1 < len(detected_peaks):
-                # Use remaining detected peaks if we have more than literature peaks
-                dp = detected_peaks[i - 1]
-                strategy3[f'p{i}_amplitude'].value = dp['height']
-                strategy3[f'p{i}_center'].value = dp['position']
-                strategy3[f'p{i}_sigma'].value = width_seed_from_detected(peak_shape, dp['width'])
-                _set_extra(strategy3, f'p{i}_', peak_shape)
-        strategies.append(("hybrid", strategy3))
-
-    # Strategy 4: Fallback - evenly spaced peaks with scaled amplitudes
-    strategy4 = params.copy()
-    # Get spectrum range
-    min_shift, max_shift = np.min(raman_shift), np.max(raman_shift)
-    # Find local maxima in the spectrum
-    maxima_indices = argrelextrema(intensity, np.greater)[0]
-
-    for i in range(1, num_peaks + 1):
-        # Position evenly across spectrum or at major maxima if available
-        if len(maxima_indices) >= num_peaks:
-            # Choose largest maxima
-            max_idx = sorted(maxima_indices, key=lambda idx: intensity[idx], reverse=True)[i - 1]
-            pos = raman_shift[max_idx]
-            amp = intensity[max_idx] - baseline
-        else:
-            pos = min_shift + i * (max_shift - min_shift) / (num_peaks + 1)
-            amp = max_intensity * 0.5
-
-        strategy4[f'p{i}_amplitude'].value = amp
-        strategy4[f'p{i}_center'].value = pos
-        # The fallback width guess is an ad-hoc fraction of the total range.
-        # It represents a σ-like quantity already (not FWHM), so DON'T pass it
-        # through width_seed_from_detected which would halve it again for Lorentzian.
-        strategy4[f'p{i}_sigma'].value = (max_shift - min_shift) / (num_peaks * 5)
-        _set_extra(strategy4, f'p{i}_', peak_shape)
-    strategies.append(("evenly_spaced", strategy4))
-
-    # Return the most appropriate strategy based on available information
-    if detected_peaks and len(detected_peaks) >= num_peaks:
-        return strategies[0][1]  # Use detected peaks strategy
-    elif filtered_lit_peaks and detected_peaks:
-        return strategies[2][1]  # Use hybrid strategy
-    elif filtered_lit_peaks and len(filtered_lit_peaks) >= num_peaks:
-        return strategies[1][1]  # Use literature peaks strategy
-    else:
-        return strategies[3][1]  # Use fallback strategy
-
-
-# -------------------- Parameter Conversion --------------------
-
-def convert_lmfit_result_to_popt(result, num_peaks, peak_shape: str = "lorentzian"):
-    """Convert lmfit result / Parameters into the 4N+1 popt layout.
-
-    Slot 4 is ``baseline`` for Lorentzian/Gaussian and ``fraction`` (η) for Voigt.
-    """
-    # Handle both result objects and Parameters objects
-    params = result.params if hasattr(result, 'params') else result
-    extra_name = _extra_param_name_for(peak_shape)
-
-    popt = []
-    for i in range(1, num_peaks + 1):
-        prefix = f'p{i}_'
-        extra_key = f'{prefix}{extra_name}'
-        extra_val = params[extra_key].value if extra_key in params else 0.0
-        popt.extend([
-            params[f'{prefix}amplitude'].value,
-            params[f'{prefix}center'].value,
-            params[f'{prefix}sigma'].value,
-            extra_val,
-        ])
-
-    if 'global_baseline' in params:
-        popt.append(params['global_baseline'].value)
-    else:
-        popt.append(0.0)
-
-    return np.array(popt)
-
-
-def convert_popt_to_lmfit_params(popt, num_peaks, peak_shape: str = "lorentzian"):
-    """Seed an lmfit Parameters object from a 4N+1 popt layout."""
-    params = Parameters()
-    expected_params = num_peaks * 4 + 1
-    if len(popt) < expected_params:
-        popt = np.pad(popt, (0, expected_params - len(popt)), 'constant')
-
-    extra_name = _extra_param_name_for(peak_shape)
-    is_voigt = extra_name == 'fraction'
-
-    for i in range(1, num_peaks + 1):
-        idx = (i - 1) * 4
-        params.add(f'p{i}_amplitude', value=popt[idx], min=0)
-        params.add(f'p{i}_center', value=popt[idx + 1], min=0)
-        params.add(f'p{i}_sigma', value=popt[idx + 2], min=0.1, max=100)
-        if is_voigt:
-            frac = float(np.clip(popt[idx + 3], 0.0, 1.0))
-            params.add(f'p{i}_fraction', value=frac, min=0.0, max=1.0)
-        else:
-            params.add(f'p{i}_baseline', value=popt[idx + 3], min=0)
-
-    params.add('global_baseline', value=popt[-1], min=0)
-
-    return params
-
-
-# -------------------- Fit Quality Evaluation --------------------
-
-def evaluate_fit_quality(fit_result, raman_shift, intensity, expected_peaks, num_peaks,
-                         peak_shape: str = "lorentzian"):
-    """Evaluate the quality of a fit based on statistical measures and expected peaks."""
-    # Calculate predicted values
-    popt = convert_lmfit_result_to_popt(fit_result, num_peaks, peak_shape=peak_shape)
-    y_fit = multi_peak(raman_shift, peak_shape, *popt)
-
-    # Calculate R-squared and RMSE
-    ss_total = np.sum((intensity - np.mean(intensity)) ** 2)
-    ss_residual = np.sum((intensity - y_fit) ** 2)
-    r_squared = 1 - (ss_residual / ss_total) if ss_total > 0 else 0
-    rmse = np.sqrt(np.mean((intensity - y_fit) ** 2))
-
-    # Calculate baseline score - penalize high baselines
-    baseline_penalty = fit_result.params['global_baseline'].value / np.max(intensity) * 5
-
-    # Extract peak parameters
-    fitted_peaks = []
-    for i in range(num_peaks):
-        amp = fit_result.params[f'p{i + 1}_amplitude'].value
-        pos = fit_result.params[f'p{i + 1}_center'].value
-        width = fit_result.params[f'p{i + 1}_sigma'].value
-
-        # Only consider significant peaks
-        if amp > np.max(intensity) * 0.05:
-            fitted_peaks.append({
-                'position': pos,
-                'amplitude': amp,
-                'width': width
-            })
-
-    # Count missing expected peaks
-    missing_peaks = 0
-    for expected_peak in expected_peaks:
-        if not any(abs(expected_peak['position'] - fitted_peak['position']) < 10.0
-                   for fitted_peak in fitted_peaks):
-            missing_peaks += 1
-
-    # Calculate final score (lower is better)
-    score = (fit_result.redchi + (1 - r_squared) * 10 +
-             rmse / np.max(intensity) * 10 + missing_peaks * 5 + baseline_penalty)
-
-    return score
-
-
-# -------------------- Robust Multi-Peak Fitting --------------------
-
-def robust_multi_peak_fit(raman_shift, intensity, initial_params=None, num_peaks=None,
-                          max_iterations=5, use_rigid_constraints=False, rigid_constraints=None,
-                          peak_shape: str = "lorentzian"):
-    """
-    Perform a robust multi-peak fit using multiple optimization strategies.
-
-    This function attempts multiple fitting approaches to find the best fit:
-    1. If initial_params are provided, it tries those first
-    2. If that fails or no initial_params, it tries auto-detected peaks
-    3. It attempts multiple optimization methods (leastsq, least_squares, trust-constr)
-    4. It validates results against expected peaks to avoid getting stuck in local minima
-
-    Args:
-        raman_shift: Raman shift values (x-axis)
-        intensity: Intensity values (y-axis)
-        initial_params: Initial parameters (optional)
-        num_peaks: Number of peaks to fit (derived from initial_params if not provided)
-        max_iterations: Maximum number of optimization attempts
-        use_rigid_constraints: Whether to apply rigid constraints
-        rigid_constraints: Dictionary of constraints
-
-    Returns:
-        Tuple of (optimized parameters, fit information)
-    """
-    if LMFIT_AVAILABLE:
-        # Use lmfit if available - it's more robust
-        return robust_multi_peak_fit_lmfit(
-            raman_shift, intensity, initial_params, num_peaks,
-            max_iterations, use_rigid_constraints, rigid_constraints,
-            peak_shape=peak_shape,
-        )
-    else:
-        # Fall back to scipy curve_fit
-        return fit_multi_peaks(
-            raman_shift, intensity, initial_params, num_peaks,
-            use_rigid_constraints, rigid_constraints,
-            peak_shape=peak_shape,
-        )
-
-
-def robust_multi_peak_fit_lmfit(raman_shift, intensity, initial_params=None, num_peaks=None,
-                                max_iterations=5, use_rigid_constraints=False, rigid_constraints=None,
-                                peak_shape: str = "lorentzian"):
-    """Robust multi-peak fitting using lmfit with advanced multiple optimization strategies
-    and adaptive parameter adjustment."""
-    try:
-        # Calculate intensity statistics for better parameter estimation
-        intensity_max = np.max(intensity)
-        intensity_min = np.min(intensity)
-        intensity_mean = np.mean(intensity)
-        intensity_range = intensity_max - intensity_min
-
-        # If no initial parameters are provided, detect peaks intelligently
-        if initial_params is None or len(initial_params) == 0:
-            if num_peaks is None:
-                # Auto-detect the number of peaks with improved sensitivity
-                detected_peaks = detect_peaks(raman_shift, intensity, adaptive=True, prominence=0.03)
-                num_peaks = min(len(detected_peaks), 5) if detected_peaks else 1
-
-        if num_peaks == 0:
-            num_peaks = 1
-
-        # Create model and parameters
-        model, params = create_lmfit_model(num_peaks, peak_shape=peak_shape)
-        extra_name = _extra_param_name_for(peak_shape)
-        is_voigt = extra_name == "fraction"
-
-        # Initialize parameters
-        initial_lmfit_params = params.copy()
-
-        # If we have initial_params (e.g. from manual input), use them
-        if initial_params is not None and len(initial_params) > 0:
-            # Convert popt array to lmfit parameters
-            if isinstance(initial_params, (list, np.ndarray)):
-                # Rescue boundary seeds for Voigt η (solver gets stuck at 0 or 1).
-                ip_arr = np.asarray(initial_params, dtype=float).copy()
-                if is_voigt:
-                    for i in range(num_peaks):
-                        slot = i * 4 + 3
-                        if slot < len(ip_arr):
-                            eta = float(ip_arr[slot])
-                            if eta <= 1e-6 or eta >= 1 - 1e-6:
-                                ip_arr[slot] = 0.5
-                manual_params = convert_popt_to_lmfit_params(ip_arr, num_peaks, peak_shape=peak_shape)
-                # Update our params with these manual values
-                for name, param in manual_params.items():
-                    if name in params:
-                        params[name].value = param.value
-                        # Set tighter bounds for manual parameters to prevent drifting too far
-                        if 'center' in name:
-                            params[name].min = param.value - 20
-                            params[name].max = param.value + 20
-            elif hasattr(initial_params, 'valuesdict'):
-                # It's already a Parameters object
-                params = initial_params.copy()
-        else:
-            # Only use smart initialization if we don't have manual parameters
-            params = initialize_lmfit_params(params, raman_shift, intensity, peak_shape=peak_shape)
-
-        # Enhanced parameter constraints for stability.
-        # Normalize rigid_constraints keys (JSON sends strings, we look up ints).
-        rigid_cons = _normalize_rigid_constraints(rigid_constraints)
-        use_rigid = bool(use_rigid_constraints and rigid_cons)
-
-        # Track lmfit parameter names that were set by the user's rigid
-        # constraints so we NEVER loosen them in the fallback / relax step.
-        rigid_param_names: set = set()
-
-        for i in range(1, num_peaks + 1):
-            prefix = f'p{i}_'
-            peak_idx = i - 1  # 0-indexed for constraints dict
-            peak_rigid = rigid_cons.get(peak_idx) if use_rigid else None
-
-            # Amplitude constraints
-            if f'{prefix}amplitude' in params:
-                if peak_rigid and 'amplitude' in peak_rigid:
-                    amp_min, amp_max = peak_rigid['amplitude']
-                    params[f'{prefix}amplitude'].min = float(amp_min)
-                    params[f'{prefix}amplitude'].max = float(amp_max)
-                    rigid_param_names.add(f'{prefix}amplitude')
-                else:
-                    # Default constraints: must be positive and reasonable
-                    params[f'{prefix}amplitude'].min = intensity_range * 0.001
-                    params[f'{prefix}amplitude'].max = intensity_range * 5
-
-                # Ensure initial value is within bounds
-                current_val = params[f'{prefix}amplitude'].value
-                params[f'{prefix}amplitude'].value = np.clip(
-                    current_val,
-                    params[f'{prefix}amplitude'].min,
-                    params[f'{prefix}amplitude'].max
-                )
-
-            # Position constraints
-            if f'{prefix}center' in params:
-                if peak_rigid and 'position' in peak_rigid:
-                    pos_min, pos_max = peak_rigid['position']
-                    params[f'{prefix}center'].min = float(pos_min)
-                    params[f'{prefix}center'].max = float(pos_max)
-                    rigid_param_names.add(f'{prefix}center')
-                else:
-                    # Use initial position from sample spectrum to keep peaks near original positions
-                    # This prevents peak swapping during optimization
-                    current_center = params[f'{prefix}center'].value
-                    position_tolerance = 50.0  # +/-50 cm^-1
-                    params[f'{prefix}center'].min = current_center - position_tolerance
-                    params[f'{prefix}center'].max = current_center + position_tolerance
-
-            # Width constraints: physically reasonable (shape-aware)
-            if f'{prefix}sigma' in params:
-                if peak_rigid and 'width' in peak_rigid:
-                    # Rigid constraints are given as FWHM; convert to the width
-                    # parameter the shape actually fits (γ / σ / FWHM).
-                    width_min_fwhm, width_max_fwhm = peak_rigid['width']
-                    lo_s = width_seed_from_detected(peak_shape, width_min_fwhm)
-                    hi_s = width_seed_from_detected(peak_shape, width_max_fwhm)
-                    params[f'{prefix}sigma'].min = float(min(lo_s, hi_s))
-                    params[f'{prefix}sigma'].max = float(max(lo_s, hi_s))
-                    rigid_param_names.add(f'{prefix}sigma')
-                else:
-                    shift_span = float(np.max(raman_shift) - np.min(raman_shift))
-                    lo_s, hi_s = width_bounds_for_shape(peak_shape, shift_span)
-                    params[f'{prefix}sigma'].min = lo_s
-                    params[f'{prefix}sigma'].max = hi_s
-
-                # Ensure initial width is reasonable
-                current_width = params[f'{prefix}sigma'].value
-                params[f'{prefix}sigma'].value = np.clip(
-                    current_width,
-                    params[f'{prefix}sigma'].min,
-                    params[f'{prefix}sigma'].max
-                )
-
-            if is_voigt and f'{prefix}fraction' in params:
-                params[f'{prefix}fraction'].min = 0.0
-                params[f'{prefix}fraction'].max = 1.0
-            elif f'{prefix}baseline' in params:
-                # Allow negative baseline (common after background subtraction)
-                params[f'{prefix}baseline'].min = -intensity_range * 0.5
-                params[f'{prefix}baseline'].max = intensity_mean * 0.5 + intensity_range * 0.2
-
-        # Global baseline
-        if 'global_baseline' in params:
-            # Allow negative baseline especially for subtracted data
-            params['global_baseline'].min = min(0, intensity_min - intensity_range * 0.1)
-            params['global_baseline'].max = max(intensity_mean * 2, intensity_min + intensity_range)
-
-        # Advanced optimization strategies with progressive relaxation
-        optimization_configs = [
-            {'method': 'leastsq', 'max_nfev': 5000, 'ftol': 1e-7, 'xtol': 1e-7},
-            {'method': 'least_squares', 'max_nfev': 4000, 'ftol': 1e-6, 'xtol': 1e-6},
-            {'method': 'powell', 'max_nfev': 3000, 'ftol': 1e-5, 'xtol': 1e-5},
-            {'method': 'nelder', 'max_nfev': 3000},
-            {'method': 'differential_evolution', 'max_nfev': 2000},
-        ]
-
-        best_result = None
-        best_score = float('inf')
-
-        # Detect peaks for validation
-        expected_peaks = detect_peaks(raman_shift, intensity, prominence=0.03, adaptive=True)
-
-        # Try different optimization methods.
-        # Suppress lmfit's "keyword argument ftol/xtol does not match" warnings:
-        # we pass ftol/xtol to control the underlying solver, but lmfit's Model
-        # sees them as unknown kwargs and emits noisy UserWarnings on each call.
-        import warnings as _warn
-        for idx, config in enumerate(optimization_configs[:max_iterations]):
-            try:
-                method = config['method']
-                fit_kws = {k: v for k, v in config.items() if k != 'method'}
-
-                with _warn.catch_warnings():
-                    _warn.filterwarnings("ignore", message=".*keyword argument.*does not match.*")
-                    result = model.fit(intensity, params, x=raman_shift, method=method,
-                                   nan_policy='omit', **fit_kws)
-
-                if result.success or result.errorbars:
-                    # Calculate comprehensive quality score
-                    score = evaluate_fit_quality(
-                        result, raman_shift, intensity, expected_peaks, num_peaks,
-                        peak_shape=peak_shape,
-                    )
-
-                    # Additional validation: check for physical validity
-                    valid_fit = True
-                    for i in range(1, num_peaks + 1):
-                        prefix = f'p{i}_'
-                        amp = result.params[f'{prefix}amplitude'].value
-                        pos = result.params[f'{prefix}center'].value
-                        width = result.params[f'{prefix}sigma'].value
-
-                        # Validate parameters
-                        if amp <= 0 or amp > intensity_range * 10:
-                            valid_fit = False
-                            break
-                        if pos < np.min(raman_shift) - 100 or pos > np.max(raman_shift) + 100:
-                            valid_fit = False
-                            break
-                        if width < 0.1 or width > 200:
-                            valid_fit = False
-                            break
-
-                    if valid_fit and score < best_score:
-                        best_score = score
-                        best_result = result
-
-                        # If we have an excellent fit, stop early
-                        if score < 1.5 and result.redchi < 2.0:
-                            break
-
-            except Exception as e:
-                # Try next method
+        if not 0 <= peak < num_peaks or not isinstance(entry, dict):
+            continue
+        for name, label in _LIMIT_NAMES.items():
+            pair = entry.get(name)
+            if pair is None:
                 continue
-
-        # If all methods failed, try a simplified fit with relaxed constraints
-        # — but NEVER loosen parameters that the user locked via rigid_constraints.
-        if best_result is None:
-            try:
-                for i in range(1, num_peaks + 1):
-                    prefix = f'p{i}_'
-                    amp_key = f'{prefix}amplitude'
-                    sig_key = f'{prefix}sigma'
-                    if amp_key in params and amp_key not in rigid_param_names:
-                        params[amp_key].min = 0
-                        params[amp_key].max = intensity_range * 10
-                    if sig_key in params and sig_key not in rigid_param_names:
-                        params[sig_key].min = 0.1
-                        params[sig_key].max = 100
-
-                # Try one last fit with leastsq and relaxed settings
-                result = model.fit(intensity, params, x=raman_shift, method='leastsq',
-                                   nan_policy='omit', max_nfev=10000)
-
-                if result.success or len(result.params) > 0:
-                    best_result = result
-            except Exception:
-                pass
-
-        # Helper: clamp a popt array into the lmfit param min/max — guarantees
-        # rigid bounds are respected even on the error/fallback paths.
-        def _clamp_popt_to_params(popt_arr):
-            popt_arr = np.asarray(popt_arr, dtype=float).copy()
-            for i in range(num_peaks):
-                prefix = f'p{i + 1}_'
-                for slot_off, pname in (
-                    (0, f'{prefix}amplitude'),
-                    (1, f'{prefix}center'),
-                    (2, f'{prefix}sigma'),
-                ):
-                    idx = i * 4 + slot_off
-                    if idx < len(popt_arr) and pname in params:
-                        lo, hi = params[pname].min, params[pname].max
-                        if lo is not None and hi is not None and lo < hi:
-                            popt_arr[idx] = float(np.clip(popt_arr[idx], lo, hi))
-                # 4th slot: only clamp for voigt η (which lives in [0,1])
-                frac_key = f'{prefix}fraction'
-                if frac_key in params and i * 4 + 3 < len(popt_arr):
-                    popt_arr[i * 4 + 3] = float(np.clip(popt_arr[i * 4 + 3], 0.0, 1.0))
-            return popt_arr
-
-        # If still no result, return initial parameters (clamped into bounds)
-        if best_result is None:
-            expected_params = num_peaks * 4 + 1
-            if initial_params is None or len(initial_params) < expected_params:
-                init_array = []
-                for i in range(num_peaks):
-                    pos = (np.min(raman_shift) +
-                           (i + 1) * (np.max(raman_shift) - np.min(raman_shift)) / (num_peaks + 1))
-                    init_array.extend([intensity_range * 0.5, pos, 5.0, 0.0])
-                init_array.append(intensity_min)
-                init_array = _clamp_popt_to_params(np.array(init_array))
-                return init_array, {
-                    'success': False,
-                    'message': 'All fitting methods failed',
-                    'r_squared': 0.0
-                }
-            else:
-                return _clamp_popt_to_params(np.asarray(initial_params, dtype=float)), {
-                    'success': False,
-                    'message': 'All fitting methods failed',
-                    'r_squared': 0.0
-                }
-
-        # Convert result back to popt format
-        popt = convert_lmfit_result_to_popt(best_result, num_peaks, peak_shape=peak_shape)
-
-        # Calculate R-squared for additional quality metric
-        fit_intensity = multi_peak(raman_shift, peak_shape, *popt)
-        ss_tot = np.sum((intensity - np.mean(intensity)) ** 2)
-        ss_res = np.sum((intensity - fit_intensity) ** 2)
-        r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
-
-        # Create comprehensive fit info
-        fit_info = {
-            'success': best_result.success,
-            'redchi': best_result.redchi,
-            'aic': best_result.aic,
-            'bic': best_result.bic,
-            'r_squared': r_squared,
-            'peaks': [],
-            'baseline': popt[-1],
-            'stats': {
-                'success': best_result.success,
-                'redchi': best_result.redchi,
-                'chisqr': best_result.chisqr,
-                'aic': best_result.aic,
-                'bic': best_result.bic,
-                'nfev': best_result.nfev,
-                'r_squared': r_squared
-            }
-        }
-
-        # Extract peak parameters — each peak occupies 4 slots in popt (see module docstring)
-        for i in range(num_peaks):
-            c = float(popt[i * 4 + 2])
-            d = float(popt[i * 4 + 3])
-            fit_info['peaks'].append({
-                'amplitude': float(popt[i * 4]),
-                'position': float(popt[i * 4 + 1]),
-                'width': abs(c),
-                'fwhm': compute_fwhm(peak_shape, c, d),
-                'eta': eta_for_shape(peak_shape, d),
-            })
-
-        fit_info['peak_shape'] = (peak_shape or 'lorentzian').lower()
-        return popt, fit_info
-
-    except Exception as e:
-        # Generate reasonable fallback parameters
-        n_pk = num_peaks if num_peaks else 1
-        intensity_range = np.max(intensity) - np.min(intensity) if len(intensity) > 0 else 1
-        intensity_min = np.min(intensity) if len(intensity) > 0 else 0
-
-        fallback_params = []
-        for i in range(n_pk):
-            pos = (np.min(raman_shift) +
-                   (i + 1) * (np.max(raman_shift) - np.min(raman_shift)) / (n_pk + 1))
-            fallback_params.extend([intensity_range * 0.3, pos, 5.0, 0.0])
-        fallback_params.append(intensity_min)
-        fallback_params = np.asarray(fallback_params, dtype=float)
-
-        # Honor rigid constraints even on this error path — otherwise a user
-        # who set hard bounds could end up looking at a result that ignores
-        # them entirely when the solver throws.
-        rigid_cons_err = _normalize_rigid_constraints(rigid_constraints)
-        if use_rigid_constraints and rigid_cons_err:
-            for i in range(n_pk):
-                pr = rigid_cons_err.get(i)
-                if not pr:
-                    continue
-                if 'amplitude' in pr:
-                    lo, hi = pr['amplitude']
-                    fallback_params[i * 4] = float(np.clip(fallback_params[i * 4], lo, hi))
-                if 'position' in pr:
-                    lo, hi = pr['position']
-                    fallback_params[i * 4 + 1] = float(np.clip(fallback_params[i * 4 + 1], lo, hi))
-                if 'width' in pr:
-                    lo_fwhm, hi_fwhm = pr['width']
-                    lo_s = width_seed_from_detected(peak_shape, lo_fwhm)
-                    hi_s = width_seed_from_detected(peak_shape, hi_fwhm)
-                    lo_s, hi_s = min(lo_s, hi_s), max(lo_s, hi_s)
-                    fallback_params[i * 4 + 2] = float(np.clip(fallback_params[i * 4 + 2], lo_s, hi_s))
-
-        return fallback_params, {
-            'success': False,
-            'message': str(e),
-            'r_squared': 0.0
-        }
-
-
-# -------------------- scipy curve_fit Based Fitting --------------------
-
-def fit_multi_peaks(raman_shift, intensity, initial_params, num_peaks,
-                    use_rigid_constraints=False, rigid_constraints=None,
-                    peak_shape: str = "lorentzian"):
-    """Fit multiple peaks (Lorentzian / Gaussian / pseudo-Voigt) to a spectrum
-    via scipy.optimize.curve_fit with multi-strategy optimization."""
-    # Calculate expected parameters (4 per peak + 1 global baseline)
-    expected_params = num_peaks * 4 + 1
-
-    # Apply light smoothing to reduce noise for better peak detection and fitting
-    # Use Savitzky-Golay filter which preserves peak shapes better than moving average
-    try:
-        # Window length should be odd and smaller than data length
-        window_length = min(11, len(intensity) // 3)
-        if window_length % 2 == 0:
-            window_length += 1
-        if window_length >= 5:  # Need at least 5 points for savgol
-            intensity_smoothed = savgol_filter(intensity, window_length, 3)  # 3rd order polynomial
-            # Use smoothed data for peak detection, original for fitting
-        else:
-            intensity_smoothed = intensity.copy()
-    except:
-        intensity_smoothed = intensity.copy()
-
-    # Calculate intensity statistics for better bounds (use original intensity)
-    intensity_max = np.max(intensity)
-    intensity_min = np.min(intensity)
-    intensity_mean = np.mean(intensity)
-    intensity_std = np.std(intensity)
-    intensity_range = intensity_max - intensity_min
-
-    # Determine reasonable upper bound for amplitude based on data statistics
-    max_reasonable_amplitude = min(intensity_range * 3, intensity_mean + 10 * intensity_std)
-
-    # ALWAYS try to detect peaks for THIS specific spectrum using SMOOTHED data
-    # Even if we have initial_params, detecting peaks for each spectrum is crucial
-    # Store in variable accessible throughout function
-    detected_peaks_for_spectrum = detect_peaks(
-        raman_shift, intensity_smoothed, prominence=0.03, adaptive=True
-    )
-    detected_peaks = detected_peaks_for_spectrum  # For backwards compatibility
-
-    # Extra-slot default: 0 for Lorentzian/Gaussian (vestigial baseline), 0.5 for Voigt (eta).
-    is_voigt = _extra_param_name_for(peak_shape) == "fraction"
-    extra_default = 0.5 if is_voigt else 0.0
-
-    # Respect user-provided initial_params when they're valid. Only fall back to
-    # auto-detected peaks when the caller didn't supply seeds.
-    has_user_seeds = (
-        initial_params is not None
-        and len(initial_params) >= expected_params
-    )
-
-    if has_user_seeds:
-        initial_params = np.asarray(initial_params, dtype=float)
-        # For Voigt, rescue seeds that sit exactly on a boundary — the solver
-        # has trouble escaping η=0 or η=1 for peaks that are genuinely mixed.
-        if is_voigt:
-            initial_params = initial_params.copy()
-            for i in range(num_peaks):
-                slot = i * 4 + 3
-                if slot < len(initial_params):
-                    eta = float(initial_params[slot])
-                    if eta <= 1e-6 or eta >= 1 - 1e-6:
-                        initial_params[slot] = 0.5
-    else:
-        # No user seeds — prefer auto-detected peaks, else space evenly.
-        if detected_peaks and len(detected_peaks) >= num_peaks:
-            initial_params = []
-            for i in range(num_peaks):
-                peak = detected_peaks[i]
-                initial_params.extend([
-                    peak['height'],
-                    peak['position'],
-                    width_seed_from_detected(peak_shape, peak.get('width', 5.0)),
-                    extra_default,
-                ])
-            initial_params.append(intensity_min)
-        else:
-            padded_params = np.zeros(expected_params)
-            for i in range(num_peaks):
-                pos = (np.min(raman_shift) +
-                       (i + 1) * (np.max(raman_shift) - np.min(raman_shift)) / (num_peaks + 1))
-                pos_idx = np.argmin(np.abs(raman_shift - pos))
-                local_intensity = intensity[max(0, pos_idx - 5):min(len(intensity), pos_idx + 5)]
-                amp = (np.max(local_intensity) - intensity_min
-                       if len(local_intensity) > 0 else intensity_range * 0.5)
-                fwhm_guess = (np.max(raman_shift) - np.min(raman_shift)) / (num_peaks * 10)
-                fwhm_guess = float(np.clip(fwhm_guess, 1.0, 40.0))
-                idx = i * 4
-                padded_params[idx] = amp
-                padded_params[idx + 1] = pos
-                padded_params[idx + 2] = width_seed_from_detected(peak_shape, fwhm_guess)
-                padded_params[idx + 3] = extra_default
-            padded_params[-1] = intensity_min
-            initial_params = padded_params
-
-    # Ensure proper parameter array length
-    if len(initial_params) > expected_params:
-        initial_params = initial_params[:expected_params]
-    elif len(initial_params) < expected_params:
-        temp = np.zeros(expected_params)
-        temp[:len(initial_params)] = initial_params
-        temp[-1] = intensity_min if temp[-1] == 0 else temp[-1]
-        initial_params = temp
-
-    # Adaptive bounds - tighter when we have detected peaks, wider otherwise
-    bounds_low = []
-    bounds_high = []
-
-    # Check if we have good detected peaks to constrain the fit
-    has_good_peaks = (detected_peaks_for_spectrum and
-                      len(detected_peaks_for_spectrum) >= num_peaks)
-
-    # Normalize rigid_constraints keys (JSON sends strings, we look up ints).
-    rigid_cons = _normalize_rigid_constraints(rigid_constraints)
-    use_rigid = bool(use_rigid_constraints and rigid_cons)
-
-    # Track which indices in bounds_low / bounds_high are LOCKED by a user
-    # rigid constraint. These must NEVER be relaxed by the multi-tier solver
-    # nor violated by any fallback path.
-    rigid_bound_indices: set = set()
-
-    for i in range(num_peaks):
-        # Check if rigid constraints apply for this peak
-        peak_idx = i  # 0-indexed
-        peak_rigid = rigid_cons.get(peak_idx) if use_rigid else None
-
-        # Amplitude
-        if peak_rigid and 'amplitude' in peak_rigid:
-            amp_min, amp_max = peak_rigid['amplitude']
-            bounds_low.append(float(amp_min))
-            bounds_high.append(float(amp_max))
-            rigid_bound_indices.add(i * 4)
-        else:
-            # Amplitude: must be positive, but allow very wide range
-            bounds_low.append(0)  # Amplitude is physically positive
-            bounds_high.append(max(intensity_range * 20, intensity_max * 5))  # Very permissive upper bound
-
-        # Position
-        if peak_rigid and 'position' in peak_rigid:
-            pos_min, pos_max = peak_rigid['position']
-            bounds_low.append(float(pos_min))
-            bounds_high.append(float(pos_max))
-            rigid_bound_indices.add(i * 4 + 1)
-        else:
-            # Position bounds - Use INITIAL PARAMS from sample spectrum to keep peaks near
-            # original positions. This prevents peak swapping during optimization.
-            if initial_params is not None and len(initial_params) > i * 4 + 1:
-                # Get the initial position for this peak from sample spectrum fit
-                initial_pos = initial_params[i * 4 + 1]
-                # Allow only +/-50 cm^-1 deviation from initial sample position
-                position_tolerance = 50.0
-                bounds_low.append(initial_pos - position_tolerance)
-                bounds_high.append(initial_pos + position_tolerance)
-            elif has_good_peaks and i < len(detected_peaks_for_spectrum):
-                # Fallback: use detected peaks if no initial params
-                detected_pos = detected_peaks_for_spectrum[i]['position']
-                position_tolerance = 50.0
-                bounds_low.append(detected_pos - position_tolerance)
-                bounds_high.append(detected_pos + position_tolerance)
-            else:
-                # No guidance - allow wide exploration
-                margin = (np.max(raman_shift) - np.min(raman_shift)) * 0.1  # 10% margin
-                bounds_low.append(np.min(raman_shift) - margin)
-                bounds_high.append(np.max(raman_shift) + margin)
-
-        # Width (shape-aware)
-        if peak_rigid and 'width' in peak_rigid:
-            # Rigid constraints are given in FWHM — convert to the shape's width space.
-            fwhm_min, fwhm_max = peak_rigid['width']
-            lo_s = width_seed_from_detected(peak_shape, fwhm_min)
-            hi_s = width_seed_from_detected(peak_shape, fwhm_max)
-            bounds_low.append(float(min(lo_s, hi_s)))
-            bounds_high.append(float(max(lo_s, hi_s)))
-            rigid_bound_indices.add(i * 4 + 2)
-        else:
-            shift_span = float(np.max(raman_shift) - np.min(raman_shift))
-            if has_good_peaks and i < len(detected_peaks_for_spectrum):
-                det_c = width_seed_from_detected(peak_shape,
-                                                 detected_peaks_for_spectrum[i].get('width', 10.0))
-                lo_s, hi_s = width_bounds_for_shape(peak_shape, shift_span, detected_c=det_c)
-            else:
-                lo_s, hi_s = width_bounds_for_shape(peak_shape, shift_span)
-            bounds_low.append(lo_s)
-            bounds_high.append(hi_s)
-
-        # 4th slot: fraction η ∈ [0,1] for Voigt, else individual baseline (signed)
-        if is_voigt:
-            bounds_low.append(0.0)
-            bounds_high.append(1.0)
-        else:
-            bounds_low.append(min(-intensity_range, intensity_min - intensity_range * 0.5))
-            bounds_high.append(max(intensity_mean * 2, intensity_max))
-
-    # Global baseline: very permissive
-    bounds_low.append(min(intensity_min - intensity_range, -intensity_range))  # Allow significant negative values
-    bounds_high.append(max(intensity_mean * 5, intensity_max * 2))
-
-    # Intelligent multi-strategy optimization with adaptive complexity
-    # Fast strategies first, then progressively more robust (and slower) methods
-
-    # TIER 1: Fast strategies (try first, ~0.5-1s per spectrum)
-    fast_strategies = [
-        {'method': 'trf', 'ftol': 1e-7, 'xtol': 1e-7, 'gtol': 1e-7, 'maxfev': 20000},
-        {'method': 'dogbox', 'ftol': 1e-7, 'xtol': 1e-7, 'gtol': 1e-7, 'maxfev': 15000},
-    ]
-
-    # TIER 2: Medium strategies with perturbation (if fast fails, ~1-2s per spectrum)
-    medium_strategies = [
-        {'method': 'trf', 'ftol': 1e-7, 'xtol': 1e-7, 'gtol': 1e-7, 'maxfev': 25000, 'perturb': 0.1},
-        {'method': 'dogbox', 'ftol': 1e-7, 'xtol': 1e-7, 'gtol': 1e-7, 'maxfev': 20000, 'perturb': 0.15},
-        {'method': 'trf', 'ftol': 1e-6, 'xtol': 1e-6, 'gtol': 1e-6, 'maxfev': 20000,
-         'multi_start': 3},  # Try 3 starting points
-    ]
-
-    # TIER 3: Robust strategies for difficult cases (only if needed, ~2-4s per spectrum)
-    robust_strategies = [
-        {'method': 'trf', 'ftol': 1e-6, 'xtol': 1e-6, 'gtol': 1e-6, 'maxfev': 30000,
-         'relax_bounds': 1.5, 'multi_start': 5},
-        {'method': 'dogbox', 'ftol': 1e-6, 'xtol': 1e-6, 'gtol': 1e-6, 'maxfev': 25000,
-         'relax_bounds': 1.5, 'multi_start': 5},
-    ]
-
-    # curve_fit needs a shape-bound callable (positional *params)
-    def _model_fn(x, *params):
-        return multi_peak(x, peak_shape, *params)
-
-    best_popt = None
-    best_r_squared = -np.inf
-    best_residual = np.inf
-
-    # Thresholds for early stopping and strategy progression
-    EXCELLENT_FIT = 0.95   # R^2 > 0.95 = excellent, stop immediately
-    GOOD_FIT = 0.85        # R^2 > 0.85 = good, try 1-2 more then stop
-    ACCEPTABLE_FIT = 0.7   # R^2 > 0.7 = acceptable, continue to medium strategies
-
-    # Try strategies in tiers
-    optimization_strategies = fast_strategies.copy()
-    current_tier = 1
-
-    strategy_index = 0
-    while strategy_index < len(optimization_strategies):
-        strategy = optimization_strategies[strategy_index]
-        strategy_index += 1
-
-        try:
-            # Extract method and special options from strategy
-            strategy_copy = strategy.copy()
-            method = strategy_copy.pop('method')
-            perturb_factor = strategy_copy.pop('perturb', 0.0)
-            relax_bounds_factor = strategy_copy.pop('relax_bounds', 1.0)
-            num_starts = strategy_copy.pop('multi_start', 1)  # Number of random starting points
-
-            # Multi-start optimization: try multiple starting points
-            for start_attempt in range(num_starts):
-                # Prepare initial parameters (with optional perturbation)
-                p0 = initial_params.copy()
-
-                # For multi-start: always perturb except first attempt
-                effective_perturb = (perturb_factor if start_attempt == 0
-                                     else max(perturb_factor, 0.15))
-
-                if effective_perturb > 0 and (start_attempt > 0 or perturb_factor > 0):
-                    # Add random perturbation to escape local minima
-                    for i in range(num_peaks):
-                        # Perturb amplitude (+/-10-20%)
-                        p0[i * 4] *= (1 + np.random.uniform(-effective_perturb, effective_perturb))
-                        # Perturb position slightly
-                        shift_range_val = np.max(raman_shift) - np.min(raman_shift)
-                        p0[i * 4 + 1] += np.random.uniform(
-                            -effective_perturb * shift_range_val * 0.02,
-                            effective_perturb * shift_range_val * 0.02
-                        )
-                    # Ensure perturbed params stay in bounds
-                    p0 = np.clip(p0, bounds_low, bounds_high)
-
-                # Prepare bounds (with optional relaxation for wider exploration).
-                # NEVER relax indices locked by the user's rigid_constraints.
-                current_bounds_low = bounds_low.copy()
-                current_bounds_high = bounds_high.copy()
-                if relax_bounds_factor > 1.0:
-                    for i in range(len(current_bounds_low)):
-                        if i in rigid_bound_indices:
-                            continue  # user-locked — keep the tight bound
-                        if current_bounds_low[i] < 0:
-                            current_bounds_low[i] *= relax_bounds_factor
-                        else:
-                            current_bounds_low[i] /= relax_bounds_factor
-                        current_bounds_high[i] *= relax_bounds_factor
-
-                # Perform curve fitting
-                popt, pcov = curve_fit(
-                    _model_fn,
-                    raman_shift,
-                    intensity,
-                    p0=p0,
-                    bounds=(current_bounds_low, current_bounds_high),
-                    method=method,
-                    **strategy_copy
+            what = f"Peak {peak + 1}: the {label} limit"
+            if isinstance(pair, dict):
+                pair = (pair.get("min"), pair.get("max"))
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise FitError(f"{what} needs a minimum and a maximum.")
+            low, high = _number(pair[0], what), _number(pair[1], what)
+            if low is None and high is None:
+                continue
+            if low is not None and high is not None and low > high:
+                raise FitError(
+                    f"Peak {peak + 1}: the minimum {label} ({low:g}) is larger than "
+                    f"the maximum ({high:g})."
                 )
+            if name == "width" and high is not None and high <= 0:
+                raise FitError(f"Peak {peak + 1}: the FWHM limits must be positive.")
+            out[peak][name] = (low, high)
+    return tuple(out)
 
-                # Calculate fit quality for this attempt
-                fit_intensity = multi_peak(raman_shift, peak_shape, *popt)
-                ss_tot = np.sum((intensity - np.mean(intensity)) ** 2)
-                ss_res = np.sum((intensity - fit_intensity) ** 2)
-                r_squared = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0
 
-                # Check if this is the best fit so far
-                if r_squared > best_r_squared or (r_squared == best_r_squared and
-                                                   ss_res < best_residual):
-                    # Validate fit: check for physical impossibilities AND missing peaks
-                    valid_fit = True
+def make_spec(num_peaks: int, method: str = "lmfit", peak_shape: str = "lorentzian",
+              peaks: Optional[Sequence[Any]] = None, initial_params: Optional[Sequence[float]] = None,
+              use_rigid_constraints: bool = False, rigid_constraints: Optional[Dict] = None,
+              max_shift: Optional[float] = None) -> FitSpec:
+    """Validate a fit request. ``peaks`` have ``position``, ``width`` (FWHM) and a
+    label; ``initial_params`` is a stored popt. Without either, peaks are detected."""
+    shape = engine.normalize_shape(peak_shape)
+    seeds: List[Seed] = []
+    labels: Tuple[Optional[str], ...] = ()
+    if initial_params is not None and len(initial_params):
+        try:
+            vector = engine.popt_to_params(shape, initial_params)
+        except ValueError as exc:
+            raise FitError(f"The starting parameters are not valid: {exc}") from None
+        k = engine.params_per_peak(shape)
+        for quad in vector[:-1].reshape(-1, k):
+            eta = float(quad[3]) if k == 4 and 0.0 < quad[3] < 1.0 else 0.5
+            seeds.append(Seed(float(quad[1]), float(quad[2]), eta))
+    elif peaks:
+        read = (lambda p, name: p.get(name)) if isinstance(peaks[0], dict) else (
+            lambda p, name: getattr(p, name, None))
+        for i, peak in enumerate(peaks, 1):
+            position = _number(read(peak, "position"), f"Peak {i}: the position")
+            if position is None:
+                raise FitError(f"Peak {i} has no position.")
+            fwhm = _number(read(peak, "width"), f"Peak {i}: the FWHM")
+            seeds.append(Seed(position, fwhm if fwhm and fwhm > 0 else 10.0))
+        labels = tuple(read(p, "assignment") for p in peaks)
+    count = len(seeds) or int(num_peaks or 0)
+    if count < 1:
+        raise FitError("Choose at least one peak to fit.")
+    if count > MAX_PEAKS:
+        raise FitError(f"At most {MAX_PEAKS} peaks can be fitted together.")
+    for i, seed in enumerate(seeds, 1):
+        if not (math.isfinite(seed.position) and math.isfinite(seed.fwhm)):
+            raise FitError(f"Peak {i}: the starting position or FWHM is not a number.")
+    shift = _number(max_shift, "The maximum peak shift")
+    if shift is not None and shift < 0:
+        raise FitError("The maximum peak shift cannot be negative.")
+    return FitSpec(
+        num_peaks=count, shape=shape,
+        method="curve_fit" if str(getattr(method, "value", method)) == "curve_fit" else "lmfit",
+        seeds=tuple(seeds),
+        limits=parse_limits(rigid_constraints, count) if use_rigid_constraints else (),
+        max_shift=shift, labels=labels,
+    )
 
-                    # Check 1: Basic physical constraints
-                    for i in range(num_peaks):
-                        amp = popt[i * 4]
-                        pos = popt[i * 4 + 1]
-                        width = popt[i * 4 + 2]
 
-                        if amp < 0 or width <= 0:
-                            valid_fit = False
-                            break
-                        if pos < np.min(raman_shift) - 500 or pos > np.max(raman_shift) + 500:
-                            valid_fit = False
-                            break
-                        if amp < intensity_max * 0.01:  # Very small amplitude
-                            valid_fit = False
-                            break
+# ---------------------------------------------------------------------------
+# Limits
+# ---------------------------------------------------------------------------
 
-                    # Check 2: If we detected multiple strong peaks, ensure fit captures them
-                    if (valid_fit and has_good_peaks and
-                            len(detected_peaks_for_spectrum) >= num_peaks):
-                        for detected_peak in detected_peaks_for_spectrum[:num_peaks]:
-                            detected_pos = detected_peak['position']
-                            detected_height = detected_peak['height']
+# Two neighbours closer than this fraction of their mean FWHM are one unresolved
+# band: no wall can separate them in a meaningful way.
+_UNRESOLVED = 0.6
+_NOT_ALLOWED = 1e12     # cost of a peak outside the limits of a number
+_ROUNDING = 0.01        # the page shows and sends positions with two decimals: one at the very edge may be this far outside
 
-                            has_matching_peak = False
-                            for i in range(num_peaks):
-                                fitted_pos = popt[i * 4 + 1]
-                                fitted_amp = popt[i * 4]
 
-                                if (abs(fitted_pos - detected_pos) < 100 and
-                                        fitted_amp >= detected_height * 0.2):
-                                    has_matching_peak = True
-                                    break
+def default_max_shift(fwhm: float) -> float:
+    """How far a peak may move when the user gave no number."""
+    return float(np.clip(fwhm, 20.0, 50.0))
 
-                            if not has_matching_peak and detected_height > intensity_max * 0.3:
-                                valid_fit = False
-                                break
 
-                    # Accept the fit if it passes all validation
-                    if valid_fit:
-                        best_popt = popt
-                        best_r_squared = r_squared
-                        best_residual = ss_res
+class Problem(NamedTuple):
+    """Limits shared by every spectrum on the same shift axis.
 
-                # Early stopping within multi-start: if excellent fit, no need for more starts
-                if best_r_squared >= EXCELLENT_FIT:
-                    break  # Exit multi-start loop
+    ``lo`` / ``hi`` follow the internal vector of ``peak_engine``. NaN means "depends
+    on the spectrum" (automatic amplitude and baseline limits): ``box`` fills them.
+    """
+    shape: str
+    start: np.ndarray       # (m,) positions and FWHMs to start from
+    lo: np.ndarray          # (m,)
+    hi: np.ndarray          # (m,)
+    user: np.ndarray        # (m,) bool: limit set by the user
+    walls: np.ndarray       # (N, 2) automatic limits towards the neighbours, +-inf = none
+    groups: Tuple[Tuple[int, ...], ...]   # peaks that can change places: their limits overlap
 
-        except Exception as fit_error:
-            # Continue to next starting point or strategy
-            continue
+    @property
+    def num_peaks(self) -> int:
+        return (len(self.lo) - 1) // engine.params_per_peak(self.shape)
 
-        # Adaptive tier progression: decide if we need more robust strategies
-        # Check after finishing all strategies in current tier
-        if strategy_index >= len(optimization_strategies):
-            if best_r_squared >= EXCELLENT_FIT:
-                # Excellent fit - we're done!
-                break
-            elif best_r_squared >= GOOD_FIT and current_tier >= 2:
-                # Good fit and already tried medium strategies - accept it
-                break
-            elif best_r_squared >= ACCEPTABLE_FIT and current_tier >= 3:
-                # Acceptable fit and tried all tiers - accept it
-                break
-            elif current_tier == 1 and best_r_squared < GOOD_FIT:
-                # Fast strategies didn't get good fit - try medium strategies
-                optimization_strategies.extend(medium_strategies)
-                current_tier = 2
-            elif current_tier == 2 and best_r_squared < ACCEPTABLE_FIT:
-                # Medium strategies didn't get acceptable fit - try robust strategies
-                optimization_strategies.extend(robust_strategies)
-                current_tier = 3
+    def box(self, spectra: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """``(lo, hi)``, one row per spectrum."""
+        k = engine.params_per_peak(self.shape)
+        low = spectra.min(axis=1)
+        span = spectra.max(axis=1) - low
+        lo = np.repeat(self.lo[None], len(spectra), axis=0)
+        hi = np.repeat(self.hi[None], len(spectra), axis=0)
+        amp = np.zeros(len(self.lo), dtype=bool)
+        amp[0:-1:k] = True
+        lo[:, amp & np.isnan(self.lo)] = 0.0
+        tall = amp & np.isnan(self.hi)
+        hi[:, tall] = highest_peak(span[:, None], lo[:, tall])
+        lo[:, -1], hi[:, -1] = lowest_baseline(low, span), low + span
+        return lo, hi
 
-    # Helper: clamp a popt array into bounds_low / bounds_high. On ANY fallback
-    # path this guarantees rigid constraints are honored — the user's locked
-    # bounds cannot be violated even when all solver strategies fail.
-    def _clamp_popt_to_bounds(arr):
-        arr = np.asarray(arr, dtype=float).copy()
-        limit = min(len(arr), len(bounds_low))
-        for k in range(limit):
-            lo = bounds_low[k]
-            hi = bounds_high[k]
-            if lo is not None and hi is not None and lo <= hi:
-                arr[k] = float(np.clip(arr[k], lo, hi))
-        return arr
 
-    # If all strategies failed to produce ANY result, use detected peaks or initial parameters
-    # But mark with low R^2 so user knows it's not a good fit
-    if best_popt is None:
-        # Try to use detected peaks from THIS spectrum first (better than generic initial params)
-        if detected_peaks_for_spectrum and len(detected_peaks_for_spectrum) >= num_peaks:
-            # Build parameters from detected peaks
-            fallback_params = []
-            for i in range(num_peaks):
-                peak = detected_peaks_for_spectrum[i]
-                amp = peak['height']
-                pos = peak['position']
-                c_val = width_seed_from_detected(peak_shape, peak.get('width', 5.0))
-                d_val = extra_default
-                fallback_params.extend([amp, pos, c_val, d_val])
-            fallback_params.append(intensity_min)
-            fallback_params = _clamp_popt_to_bounds(np.array(fallback_params))
+def highest_peak(span, lowest=0.0):
+    """The automatic upper limit of a height in a spectrum that covers ``span``."""
+    return np.maximum(5.0 * span, 2.0 * lowest)
 
-            peaks = []
-            for i in range(num_peaks):
-                c_val = float(fallback_params[i * 4 + 2])
-                d_val = float(fallback_params[i * 4 + 3])
-                peaks.append({
-                    'amplitude': float(fallback_params[i * 4]),
-                    'position': float(fallback_params[i * 4 + 1]),
-                    'width': abs(c_val),
-                    'fwhm': compute_fwhm(peak_shape, c_val, d_val),
-                    'eta': eta_for_shape(peak_shape, d_val),
-                })
 
-            # Calculate actual R^2 for the fallback parameters
-            try:
-                fallback_fit = multi_peak(raman_shift, peak_shape, *fallback_params)
-                ss_tot_fb = np.sum((intensity - np.mean(intensity)) ** 2)
-                ss_res_fb = np.sum((intensity - fallback_fit) ** 2)
-                fallback_r_squared = 1 - (ss_res_fb / ss_tot_fb) if ss_tot_fb > 0 else 0
-            except Exception:
-                fallback_r_squared = 0.0
+def lowest_baseline(low, span):
+    """The lower limit of the baseline in a spectrum that begins at ``low`` and covers ``span``.
 
-            return fallback_params, {
-                'success': False,
-                'error': 'Using detected peaks (optimization failed)',
-                'r_squared': fallback_r_squared,
-                'peaks': peaks,
-                'baseline': intensity_min,
-                'residual': float('inf'),
-                'peak_shape': (peak_shape or 'lorentzian').lower(),
-            }
-        elif initial_params is not None and len(initial_params) >= expected_params:
-            # Fall back to initial params as last resort (clamped into bounds).
-            initial_params = _clamp_popt_to_bounds(np.asarray(initial_params, dtype=float))
-            peaks = []
-            for i in range(num_peaks):
-                c = float(initial_params[i * 4 + 2]) if i * 4 + 2 < len(initial_params) else 1.0
-                d = float(initial_params[i * 4 + 3]) if i * 4 + 3 < len(initial_params) else 0.0
-                peaks.append({
-                    'amplitude': float(initial_params[i * 4]) if i * 4 < len(initial_params) else 0.0,
-                    'position': float(initial_params[i * 4 + 1]) if i * 4 + 1 < len(initial_params) else 0.0,
-                    'width': abs(c),
-                    'fwhm': compute_fwhm(peak_shape, c, d),
-                    'eta': eta_for_shape(peak_shape, d),
-                })
+    Too many peaks in a narrow crop push it down to here: a wide one and the baseline can take
+    each other's place. With twice as much room the fit is as good (R² 0.9948 and 0.9952), the
+    heights of the wide peaks change by 80 to 110 % and those of the narrow ones by 1 to 2 %.
+    """
+    return low - 0.5 * span
 
-            # Calculate actual R^2 for the initial parameters
-            try:
-                init_fit = multi_peak(raman_shift, peak_shape, *initial_params)
-                ss_tot_init = np.sum((intensity - np.mean(intensity)) ** 2)
-                ss_res_init = np.sum((intensity - init_fit) ** 2)
-                init_r_squared = 1 - (ss_res_init / ss_tot_init) if ss_tot_init > 0 else 0
-            except Exception:
-                init_r_squared = 0.0
 
-            return initial_params, {
-                'success': False,
-                'error': 'Using initial parameters (optimization failed)',
-                'r_squared': init_r_squared,
-                'peaks': peaks,
-                'baseline': initial_params[-1] if len(initial_params) > 0 else 0,
-                'residual': float('inf'),
-                'peak_shape': (peak_shape or 'lorentzian').lower(),
-            }
+def _measured_around(x: np.ndarray, position: float, gap: float) -> Optional[Tuple[float, float]]:
+    """Ends of the part of the axis without holes wider than ``gap`` that contains
+    ``position``; None when it lies in a hole."""
+    holes = np.flatnonzero(np.diff(x) > gap)
+    for first, last in zip(np.append(0, holes + 1), np.append(holes, len(x) - 1)):
+        if x[first] <= position <= x[last]:
+            return float(x[first]), float(x[last])
+    return None
+
+
+def _overlapping(lo: np.ndarray, hi: np.ndarray) -> Tuple[Tuple[int, ...], ...]:
+    """Groups of intervals that overlap, directly or through others."""
+    groups: List[List[int]] = []
+    reach = -np.inf
+    for i in np.argsort(lo, kind="stable"):
+        if lo[i] < reach - 1e-9:
+            groups[-1].append(int(i))
         else:
-            # Truly nothing to work with — still clamp to rigid bounds if set.
-            clamped = (_clamp_popt_to_bounds(np.asarray(initial_params, dtype=float))
-                       if initial_params is not None else initial_params)
-            return clamped, {
-                'success': False,
-                'error': 'All optimization strategies failed',
-                'r_squared': 0.0,
-                'peaks': [],
-                'baseline': float(clamped[-1]) if clamped is not None and len(clamped) > 0 else 0.0,
-                'peak_shape': (peak_shape or 'lorentzian').lower(),
-            }
-
-    # Final safety net: if the solver drifted beyond any rigid bound (can
-    # happen under numerical noise in relaxed tier-3 retries), clamp into
-    # the ORIGINAL bounds_low / bounds_high before returning.
-    if use_rigid:
-        best_popt = _clamp_popt_to_bounds(best_popt)
-
-    # Extract peak information from best fit
-    peaks = []
-    for i in range(num_peaks):
-        amplitude = float(best_popt[i * 4])
-        position = float(best_popt[i * 4 + 1])
-        c = float(best_popt[i * 4 + 2])
-        d = float(best_popt[i * 4 + 3])
-        peaks.append({
-            'amplitude': amplitude,
-            'position': position,
-            'width': abs(c),
-            'fwhm': compute_fwhm(peak_shape, c, d),
-            'eta': eta_for_shape(peak_shape, d),
-        })
-
-    baseline = float(best_popt[-1])
-
-    return best_popt, {
-        'success': True,
-        'peaks': peaks,
-        'baseline': baseline,
-        'r_squared': best_r_squared,
-        'residual': best_residual,
-        'peak_shape': (peak_shape or 'lorentzian').lower(),
-    }
+            groups.append([int(i)])
+        reach = max(reach, hi[i])
+    return tuple(tuple(sorted(group)) for group in groups if len(group) > 1)
 
 
-# -------------------- Method Comparison --------------------
+def _text(limit: Limit) -> str:
+    low, high = limit
+    return f"above {low:g}" if high is None else f"below {high:g}" if low is None else f"{low:g} to {high:g}"
 
-def compare_fitting_methods(raman_shift, intensity, initial_params, num_peaks,
-                            peak_shape: str = "lorentzian"):
-    """Compare curve_fit and lmfit performance for the same spectrum."""
 
-    start_time_curve_fit = time.time()
-    curve_fit_popt, curve_fit_info = fit_multi_peaks(
-        raman_shift, intensity, initial_params, num_peaks,
-        peak_shape=peak_shape,
-    )
-    curve_fit_time = time.time() - start_time_curve_fit
+def build_problem(x: np.ndarray, spec: FitSpec, seeds: Sequence[Seed],
+                  centres: Optional[Sequence[float]] = None, *,
+                  fwhm_ratio: Optional[float] = None) -> Problem:
+    """Limits for peaks that start at ``seeds``.
 
-    start_time_lmfit = time.time()
-    lmfit_popt, lmfit_info = robust_multi_peak_fit_lmfit(
-        raman_shift, intensity, initial_params, num_peaks, max_iterations=5,
-        peak_shape=peak_shape,
-    )
-    lmfit_time = time.time() - start_time_lmfit
+    A peak may move by ``max_shift`` around its start and stays on its own side of
+    the midpoint to each neighbour, so two peaks can never swap. ``centres`` moves
+    only those midpoints (see ``fit_spectrum``). ``fwhm_ratio`` ties the FWHM to the
+    start (maps: a factor of 4 around the reference fit).
+    """
+    n, k = len(seeds), engine.params_per_peak(spec.shape)
+    x_min, x_max = float(x[0]), float(x[-1])
+    step = float(np.median(np.diff(x)))
+    m = k * n + 1
+    start = np.zeros(m)
+    lo, hi = np.full(m, np.nan), np.full(m, np.nan)
+    user = np.zeros(m, dtype=bool)
+    walls = np.column_stack([np.full(n, -np.inf), np.full(n, np.inf)])
 
-    # Calculate fit quality metrics for curve_fit result
-    y_curve_fit = multi_peak(raman_shift, peak_shape, *curve_fit_popt)
-    residuals_curve_fit = intensity - y_curve_fit
-    ss_total = np.sum((intensity - np.mean(intensity)) ** 2)
-    ss_residual_curve_fit = np.sum(residuals_curve_fit ** 2)
-    r_squared_curve_fit = 1 - (ss_residual_curve_fit / ss_total)
-    rmse_curve_fit = np.sqrt(np.mean(residuals_curve_fit ** 2))
+    position = np.array([s.position for s in seeds], dtype=float)
+    fwhm = np.array([s.fwhm for s in seeds], dtype=float)
+    centre = position.copy() if centres is None else np.asarray(centres, dtype=float).copy()
+    outside = []
+    for i in range(n):
+        limit = spec.user_limit(i, "position", x_min, x_max)
+        low, high = limit or (position[i], position[i])
+        # A crop ends between two points: a peak that starts after the last one is still in it, and begins there.
+        margin = _ROUNDING if limit else 1.5 * step
+        if high < x_min - margin or low > x_max + margin:
+            outside.append(f"{i + 1} ({_text(spec.limits[i]['position']) if limit else f'{position[i]:g}'} cm⁻¹)")
+        else:
+            if limit:
+                position[i], centre[i] = np.clip((position[i], centre[i]), low, high)
+            position[i], centre[i] = np.clip((position[i], centre[i]), x_min, x_max)
+    if outside:
+        # All of them at once: whoever crops a spectrum with ten peaks should not find them one by one.
+        which, are, them = (f"Peak {outside[0]}", "is", "it") if len(outside) == 1 else (
+            f"Peaks {', '.join(outside[:-1])} and {outside[-1]}", "are", "them")
+        raise OutsideRange(f"{which} {are} outside the part of the spectrum that is fitted, {x_min:z.0f} to {x_max:z.0f} cm⁻¹. "
+                           f"Leave {them} out, move {them} or change the crop.")
 
-    # Calculate metrics for lmfit result
-    y_lmfit = multi_peak(raman_shift, peak_shape, *lmfit_popt)
-    residuals_lmfit = intensity - y_lmfit
-    ss_residual_lmfit = np.sum(residuals_lmfit ** 2)
-    r_squared_lmfit = 1 - (ss_residual_lmfit / ss_total)
-    rmse_lmfit = np.sqrt(np.mean(residuals_lmfit ** 2))
+    # Neighbours, in order of position: a wall half way, or one shared window.
+    order = [int(i) for i in np.argsort(centre, kind="stable")]
+    groups: List[List[int]] = [[order[0]]]
+    for a, b in zip(order, order[1:]):
+        if centre[b] - centre[a] < _UNRESOLVED * 0.5 * (fwhm[a] + fwhm[b]):
+            groups[-1].append(b)
+        else:
+            groups.append([b])
+    for left, right in zip(groups, groups[1:]):
+        wall = 0.5 * (centre[left[-1]] + centre[right[0]])
+        walls[left, 1] = wall
+        walls[right, 0] = wall
 
+    for i in range(n):
+        a, p, w = k * i, k * i + 1, k * i + 2
+        limit = spec.user_limit(i, "amplitude", np.nan, np.nan)
+        if limit is not None:
+            lo[a], hi[a], user[a] = *limit, True
+            if hi[a] < 0 and np.isnan(lo[a]):
+                raise FitError(f"Peak {i + 1}: a negative maximum amplitude needs a minimum too.")
+        limit = spec.user_limit(i, "position", x_min, x_max)
+        if limit is not None:
+            lo[p], hi[p] = np.clip(limit, x_min, x_max)
+            user[p] = True
+            walls[i] = -np.inf, np.inf
+        else:
+            reach = default_max_shift(fwhm[i]) if spec.max_shift is None else spec.max_shift
+            lo[p] = max(position[i] - reach, x_min, min(walls[i, 0], position[i] + reach))
+            hi[p] = min(position[i] + reach, x_max, max(walls[i, 1], position[i] - reach))
+        measured = _measured_around(x, position[i], max(4.0 * step, fwhm[i]))
+        if measured is None:
+            raise FitError(
+                f"Peak {i + 1} ({position[i]:g} cm⁻¹) lies in a gap of the spectrum, where "
+                f"nothing was measured. Move it or remove it."
+            )
+        lo[p], hi[p] = max(lo[p], measured[0]), min(hi[p], measured[1])
+        widest = max(min(max(40.0, 6.0 * fwhm[i]), x_max - x_min), 4.0 * step)
+        limit = spec.user_limit(i, "width", 0.0, np.inf)
+        if limit is not None:
+            lo[w] = max(limit[0], 1e-3)
+            hi[w] = max(limit[1], 1e-3) if np.isfinite(limit[1]) else max(widest, 2.0 * lo[w])
+            user[w] = True
+        else:
+            lo[w], hi[w] = 2.0 * step, widest
+            if fwhm_ratio is not None:
+                lo[w] = float(np.clip(fwhm[i] / fwhm_ratio, 2.0 * step, widest / 2.0))
+                hi[w] = float(np.clip(fwhm[i] * fwhm_ratio, 2.0 * lo[w], widest))
+        start[p] = np.clip(position[i], lo[p], hi[p])
+        start[w] = np.clip(fwhm[i], lo[w], hi[w])
+        if k == 4:
+            lo[a + 3], hi[a + 3] = 0.0, 1.0
+            start[a + 3] = seeds[i].eta
+
+    # Two peaks that start in the same place with the same width would stay
+    # identical for ever: pull them slightly apart.
+    for group in (g for g in groups if len(g) > 1):
+        ps = [k * i + 1 for i in group]
+        if np.ptp(start[ps]) < 0.1 * fwhm[list(group)].mean():
+            offset = (np.arange(len(group)) - 0.5 * (len(group) - 1)) * 0.3 * fwhm[list(group)].mean()
+            start[ps] = np.clip(start[ps].mean() + offset, lo[ps], hi[ps])
+    return Problem(spec.shape, start, lo, hi, user, walls, _overlapping(lo[1:-1:k], hi[1:-1:k]))
+
+
+def keep_identity(problem: Problem, params: np.ndarray, lo: np.ndarray, hi: np.ndarray,
+                  reference: np.ndarray) -> np.ndarray:
+    """Give peaks that can change places back their own number.
+
+    Peaks whose position limits overlap can come out in any order. Each solution is
+    matched to ``reference`` by position and FWHM, among the orders every limit allows.
+    """
+    if not problem.groups:
+        return params
+    from scipy.optimize import linear_sum_assignment
+    k = engine.params_per_peak(problem.shape)
+    out = params.copy()
+    for group in problem.groups:
+        slots = np.array([[k * i + j for j in range(k)] for i in group])
+        ref = reference[slots[:, 1:3]]
+        for rows in np.array_split(np.arange(len(params)), len(params) // 512 + 1):
+            # cost[row, i, j]: how badly the peak found in place j suits number i.
+            found = params[rows][:, slots]
+            candidate = found[:, None]
+            cost = ((candidate[..., 1] - ref[:, None, 0]) / ref[:, 1].mean()) ** 2
+            cost = cost + np.log(np.maximum(candidate[..., 2], 1e-9) / ref[:, None, 1]) ** 2
+            low, high = lo[rows][:, slots][:, :, None], hi[rows][:, slots][:, :, None]
+            cost[~((candidate >= low) & (candidate <= high)).all(axis=-1)] = _NOT_ALLOWED
+            swapped = (cost.argmin(axis=2) != np.arange(len(group))).any(axis=1)
+            for row in np.flatnonzero(swapped):
+                number, place = linear_sum_assignment(cost[row])
+                if cost[row][number, place].max() < _NOT_ALLOWED:
+                    out[rows[row]][slots[number]] = found[row, place]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# One spectrum
+# ---------------------------------------------------------------------------
+
+class SpectrumFit(NamedTuple):
+    spec: FitSpec
+    seeds: Tuple[Seed, ...]
+    params: np.ndarray       # internal vector, see peak_engine
+    popt: np.ndarray         # stored layout, 4N + 1
+    stderr: np.ndarray       # (m,), NaN where it has no meaning (fixed, at a limit)
+    lo: np.ndarray
+    hi: np.ndarray
+    user: np.ndarray
+    at_limit: np.ndarray
+    noise: float             # of the spectrum: ``noise_around``
+    above_noise: np.ndarray  # (N,) bool
+    stats: Dict[str, Any]
+    warnings: List[str]
+
+    def peaks(self) -> List[Dict[str, Any]]:
+        """One dict per peak, ready for JSON."""
+        k = engine.params_per_peak(self.spec.shape)
+        out = []
+        for i in range(self.spec.num_peaks):
+            a = k * i
+            amp, pos, fwhm = (float(v) for v in self.params[a:a + 3])
+            slot, extra = float(self.popt[4 * i + 2]), float(self.popt[4 * i + 3])
+            eta = eta_for_shape(self.spec.shape, extra)
+            names = ("amplitude", "position", "fwhm", "eta")[:k]
+            out.append({
+                "index": i + 1,
+                "amplitude": amp, "position": pos, "fwhm": fwhm, "eta": eta,
+                "sigma": abs(slot),            # the raw width slot (HWHM / sigma / FWHM)
+                "baseline": 0.0,
+                "area": peak_area(self.spec.shape, amp, fwhm, eta),
+                "stderr": {name: _finite_or_none(self.stderr[a + j]) for j, name in enumerate(names)},
+                "limits": {name: {"min": float(self.lo[a + j]), "max": float(self.hi[a + j]),
+                                  "user": bool(self.user[a + j])} for j, name in enumerate(names[:3])},
+                # A height of 0: there is no such peak, and nothing of it has stopped at a limit.
+                "at_limit": [name for j, name in enumerate(names) if self.at_limit[a + j] and amp != 0],
+                "above_noise": bool(self.above_noise[i]),
+            })
+        return out
+
+
+def noise_level(y: np.ndarray) -> np.ndarray:
+    """Standard deviation of the noise, from the point-to-point differences (one number per spectrum)."""
+    steps = np.diff(y)
+    spread = np.abs(steps - np.median(steps, axis=-1, keepdims=True))
+    return 1.4826 / math.sqrt(2.0) * np.median(spread, axis=-1)
+
+
+def noise_around(y: np.ndarray, curve: np.ndarray, free: int) -> np.ndarray:
+    """The noise of spectra that were fitted with ``free`` parameters, without the slopes of their bands.
+
+    In a narrow crop these are most of the points: they made it up to 14 times too high, and a weak band beside two
+    strong ones was hidden as noise.
+    """
+    points = np.shape(y)[-1]
+    return noise_level(y - curve) * math.sqrt(points / max(points - free, 1))
+
+
+def above_noise(height, fwhm, spacing, noise):
+    """Whether a band can be told from the noise: five times above it, all its points together.
+
+    A wide band is certain at a height at which a narrow one may be a spike. The squares of
+    a Gaussian or a Lorentzian of height 1 add up to 0.77 FWHM; a fit to noise alone gets
+    above 5 in 3 spectra of 1000 (above twice the noise by the height only: in 30 to 100).
+    """
+    return height * np.sqrt(np.maximum(0.77 * fwhm / spacing, 1.0)) > 5.0 * noise
+
+
+def _finite_or_none(value) -> Optional[float]:
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def fit_statistics(y: np.ndarray, ssr: float, free: int) -> Dict[str, float]:
+    """R², chi², AIC and BIC with the definitions lmfit uses."""
+    n = len(y)
+    total = float(((y - y.mean()) ** 2).sum())
+    dof = max(n - free, 1)
+    log_term = n * math.log(max(ssr, 1e-250 * n) / n)
     return {
-        'curve_fit': {
-            'time': curve_fit_time,
-            'popt': curve_fit_popt,
-            'info': curve_fit_info,
-            'r_squared': r_squared_curve_fit,
-            'rmse': rmse_curve_fit
-        },
-        'lmfit': {
-            'time': lmfit_time,
-            'popt': lmfit_popt,
-            'info': lmfit_info,
-            'r_squared': r_squared_lmfit,
-            'rmse': rmse_lmfit,
-            'stats': lmfit_info.get('stats', {})
-        }
+        "r_squared": 1.0 - ssr / total if total > 0 else 0.0,
+        "chisqr": ssr,
+        "redchi": ssr / dof,
+        "aic": log_term + 2 * free,
+        "bic": log_term + math.log(n) * free,
+        "rmse": math.sqrt(ssr / n),
+        "ndata": n,
+        "nvarys": free,
     }
 
 
-# -------------------- Initial Parameter Guessing --------------------
+def _uncertainties(x, shape, params, free, ssr) -> np.ndarray:
+    """Standard errors from the curvature at the solution (NaN when undefined)."""
+    err = np.full(len(params), np.nan)
+    index = np.flatnonzero(free)
+    dof = len(x) - len(index)
+    if not len(index) or dof < 1:
+        return err
+    jac = engine.evaluate(x, shape, params[None], True)[1][0, index]
+    norm = np.sqrt((jac * jac).sum(axis=1))
+    usable = norm > 0
+    index, jac, norm = index[usable], jac[usable], norm[usable]
+    if not len(index):
+        return err
+    jac = jac / norm[:, None]
+    try:
+        cov = np.linalg.inv(jac @ jac.T)
+    except np.linalg.LinAlgError:
+        return err
+    variance = np.diag(cov) * ssr / dof
+    err[index] = np.sqrt(np.where(variance >= 0, variance, np.nan)) / norm
+    return err
 
-def guess_initial_parameters(raman_shift, intensity, literature_peaks, shift_range=None):
-    """Guess initial parameters for peak fitting based on literature data."""
-    # First detect peaks in the actual spectrum
-    detected_peaks = detect_peaks(raman_shift, intensity)
 
-    # Filter literature peaks based on the available spectrum range
-    if shift_range:
-        min_shift, max_shift = shift_range
-        filtered_lit_peaks = [
-            peak for peak in literature_peaks
-            if min_shift <= peak['position'] <= max_shift
-        ]
-    else:
-        min_shift, max_shift = np.min(raman_shift), np.max(raman_shift)
-        filtered_lit_peaks = [
-            peak for peak in literature_peaks
-            if min_shift <= peak['position'] <= max_shift
-        ]
+def _solve_curve_fit(x, y, shape, start, lo, hi) -> Tuple[np.ndarray, int, bool]:
+    """Standard engine: scipy's curve_fit, once, from the given start."""
+    from scipy.optimize import curve_fit
+    free = hi > lo
+    margin = 1e-4 * (hi - lo)       # exactly on a limit, e.g. a height of 0, scipy does not move at all
+    p = np.where(free, np.clip(start, lo + margin, hi - margin), lo)
+    unit = np.ptp(y)       # scipy's tolerances are absolute: the size of the counts must not matter
 
-    # If no literature peaks in range, use detected peaks
-    if not filtered_lit_peaks:
-        params = []
-        for peak in detected_peaks:
-            # Add parameters for this peak (amplitude, position, width, individual baseline)
-            params.extend([peak['height'], peak['position'], peak['width'] / 2, 0])
-        # Add global baseline
-        params.append(np.min(intensity))
-        return params, len(detected_peaks)
+    def expand(values):
+        full = p.copy()
+        full[free] = values
+        return full[None]
 
-    # If we have literature peaks, try to match them with detected peaks
-    matched_peaks = match_literature_peaks(detected_peaks, filtered_lit_peaks)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")      # "covariance could not be estimated"
+            best, _cov, info, _msg, _flag = curve_fit(
+                lambda _x, *v: engine.evaluate(x, shape, expand(v))[0][0] / unit,
+                x, y / unit, p0=p[free], bounds=(lo[free], hi[free]), method="trf",
+                jac=lambda _x, *v: engine.evaluate(x, shape, expand(v), True)[1][0, free].T / unit,
+                x_scale="jac", max_nfev=600, full_output=True,
+            )
+        return expand(best)[0], int(info["nfev"]), True
+    except (RuntimeError, ValueError, np.linalg.LinAlgError) as exc:
+        logger.info("curve_fit did not converge (%s): using the built-in solver", exc)
+        fit = engine.fit_batch(x, y[None], shape, [start[None]], lo[None], hi[None])
+        return fit.params[0], int(fit.iterations[0]), bool(fit.converged[0])
 
-    # If matches were found, use them
-    if matched_peaks:
-        params = []
-        for peak in matched_peaks:
-            # Add parameters for this peak (amplitude, position, width, individual baseline)
-            params.extend([peak['height'], peak['position'], peak['width'] / 2, 0])
-        # Add global baseline
-        params.append(np.min(intensity))
-        return params, len(matched_peaks)
 
-    # If no matches, use literature peaks directly with estimated amplitudes
-    baseline = np.min(intensity)
-    max_intensity = np.max(intensity) - baseline
-
-    params = []
-    for peak in filtered_lit_peaks:
-        # Estimate amplitude based on intensity descriptor
-        if peak.get('intensity'):
-            intensity_factor = {
-                'strong': 0.8,
-                'medium': 0.5,
-                'weak': 0.3,
-                'intense': 1.0,
-                'sharp': 0.7,
-                'broad': 0.4
-            }.get(peak['intensity'].lower(), 0.5)
+def _refine_lmfit(x, y, shape, start, lo, hi) -> Tuple[np.ndarray, int, bool]:
+    """Last step of the enhanced engine: lmfit from the best solution found."""
+    from lmfit import Parameters, minimize
+    free = hi > lo
+    unit = np.ptp(y)       # as in _solve_curve_fit
+    names = [f"p{i}" for i in range(len(start))]
+    parameters = Parameters()
+    for name, value, low, high, vary in zip(names, start, lo, hi, free):
+        if vary:
+            parameters.add(name, value=float(value), min=float(low), max=float(high))
         else:
-            intensity_factor = 0.5
+            parameters.add(name, value=float(low), vary=False)
 
-        amplitude = max_intensity * intensity_factor
-        width = 5.0  # Default width
+    def vector(pars):
+        return np.array([pars[name].value for name in names])[None]
 
-        # Add parameters for this peak (amplitude, position, width, individual baseline)
-        params.extend([amplitude, peak['position'], width, 0])
+    result = minimize(
+        lambda pars: (engine.evaluate(x, shape, vector(pars))[0][0] - y) / unit, parameters,
+        method="least_squares", x_scale="jac", max_nfev=300, calc_covar=False,
+        jac=lambda pars: engine.evaluate(x, shape, vector(pars), True)[1][0, free].T / unit,
+    )
+    return vector(result.params)[0], int(result.nfev), bool(result.success)
 
-    # Add global baseline
-    params.append(baseline)
 
-    return params, len(filtered_lit_peaks)
+def _search(x, y, spec: FitSpec, problem: Problem):
+    """Best parameters inside the limits of ``problem``: (params, ssr, nfev, ok, lo, hi)."""
+    spectra = y[None]
+    lo, hi = problem.box(spectra)
+    start = problem.start[None]
+    if not spec.enhanced:
+        first = engine.linear_start(x, spectra, spec.shape, np.clip(start, lo, hi), lo, hi)[0]
+        params, nfev, ok = _solve_curve_fit(x, y, spec.shape, first, lo[0], hi[0])
+    else:
+        starts = [scale_fwhm(start, spec.shape, f) for f in (1.0, 0.5, 2.0, 4.0)]
+        starts += [q[None] for q in engine.spread_starts(lo[0], hi[0], spec.shape, 12)]
+        fit = engine.fit_batch(x, spectra, spec.shape, starts, lo, hi)
+        params, nfev, ok = fit.params[0], int(fit.iterations[0]), bool(fit.converged[0])
+    ssr = float(((engine.evaluate(x, spec.shape, params[None])[0][0] - y) ** 2).sum())
+    params = keep_identity(problem, params[None], lo, hi, problem.start)[0]
+    return params, ssr, nfev, ok, lo[0], hi[0]
+
+
+def scale_fwhm(params: np.ndarray, shape: str, factor: float) -> np.ndarray:
+    k = engine.params_per_peak(shape)
+    out = params.copy()
+    out[:, 2:-1:k] *= factor
+    return out
+
+
+def check_spectrum(x: np.ndarray, y: np.ndarray, spec: FitSpec) -> None:
+    needed = engine.params_per_peak(spec.shape) * spec.num_peaks + 2
+    if len(x) < needed:
+        raise FitError(
+            f"Only {len(x)} points in the fitted range: {spec.num_peaks} "
+            f"peak{'s' if spec.num_peaks > 1 else ''} need at least {needed}. "
+            f"Widen the crop or use fewer peaks."
+        )
+    if not np.isfinite(y).all():
+        raise FitError("The spectrum contains missing values and cannot be fitted.")
+    if np.ptp(y) <= 0:
+        raise FitError("The spectrum is flat: there is nothing to fit.")
+
+
+class Band(NamedTuple):
+    position: float
+    fwhm: float
+    height: float
+
+
+def find_bands(x: np.ndarray, y: np.ndarray, shape: str = "lorentzian", *,
+               count: Optional[int] = None, min_height: float = 0.05,
+               min_fwhm: float = 0.0, max_count: int = 20) -> List[Band]:
+    """The bands of a spectrum, in order of position.
+
+    One at a time: the band that explains most of what is left is added, everything
+    found so far is fitted again, and the search goes on in the remainder. Unlike a
+    search for local maxima this sees shoulders, and a wide weak band wins over a
+    tall noise spike.
+
+    ``count`` asks for exactly that many. Otherwise the search ends when what is
+    left is noise, or lower than ``min_height`` times the tallest band. A band
+    narrower than ``min_fwhm`` is fitted like the others, so that nothing is invented
+    beside it to explain it, and only left out of the answer.
+    """
+    shape = engine.normalize_shape(shape)
+    k = engine.params_per_peak(shape)
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    if len(x) < 3:
+        return []
+    step, span = float(np.median(np.diff(x))), float(x[-1] - x[0])
+    # A sloping background would be taken for a band: the search runs without it
+    # (the fit itself uses the spectrum as it is).
+    clip = int(np.clip(round(float(np.clip(span / 10.0, 60.0, 150.0)) / step), 2, max(len(x) // 4, 2)))
+    y = y - SNIP_background(y, iterations=clip, smoothing=False)
+    noise = noise_level(y)
+    grid = np.arange(x[0], x[-1] + 0.5 * step, step)
+    widest = max(float(np.clip(span / 8.0, 10.0, 100.0)), 4.0 * step)
+    kernels = []
+    for width in np.geomspace(max(3.0 * step, 3.0, min_fwhm), max(widest, 2.0 * min_fwhm), 8):
+        half = max(int(round(2.0 * width / step)), 1)
+        t = np.arange(-half, half + 1) * step * 2.0 / width
+        if len(t) <= len(grid):
+            kernels.append((float(width), 1.0 / (1.0 + t * t)))
+
+    def wanted(found: Sequence[Band]) -> List[Band]:
+        return [band for band in found if band.fwhm >= min_fwhm]
+
+    def height_of_tallest(found: Sequence[Band]) -> float:
+        return max((band.height for band in wanted(found)), default=0.0)
+
+    target = max_count if count is None else count
+    bands: List[Band] = []
+    ignored: List[Tuple[Band, bool]] = []       # rejected candidates; True: it was too wide
+    residual = y
+    while len(wanted(bands)) < target and len(bands) < target + 10:
+        r = np.interp(grid, x, residual)
+        best, best_gain = None, 0.0
+        for width, kernel in kernels:
+            power = np.convolve(np.ones_like(r), kernel ** 2, mode="same")
+            height = np.convolve(r, kernel, mode="same") / power
+            # Close to a band already found, a small remainder is only the line
+            # shape not being exactly the assumed one.
+            floor = np.zeros_like(r)
+            for band in bands:
+                near = np.abs(grid - band.position) < max(band.fwhm, 2.0 * step)
+                floor[near] = np.maximum(floor[near], 0.15 * band.height)
+            for band, too_wide in ignored:
+                if not too_wide or width > 0.75 * band.fwhm:
+                    floor[np.abs(grid - band.position) < max(0.5 * band.fwhm, 2.0 * step)] = np.inf
+            gain = np.where(height > floor, np.maximum(height, 0.0) ** 2 * power, 0.0)
+            top = int(np.argmax(gain))
+            if gain[top] > best_gain:
+                best, best_gain = Band(float(np.clip(grid[top], x[0], x[-1])), width, float(height[top])), float(gain[top])
+        # sqrt(gain) / noise is the signal-to-noise of the whole band.
+        if best is None or count is None and (
+                best_gain < (6.0 * noise) ** 2 or best.height < 0.5 * min_height * height_of_tallest(bands)):
+            break
+
+        seeds = [Seed(band.position, band.fwhm) for band in (*bands, best)]
+        problem = build_problem(x, FitSpec(len(seeds), shape, max_shift=15.0), seeds)
+        lo, hi = problem.box(y[None])
+        fit = engine.fit_batch(x, y[None], shape, [problem.start[None]], lo, hi, max_iter=60)
+        if not np.isfinite(fit.ssr[0]):
+            bands.append(best)
+            continue
+        values = fit.params[0]
+        found = [Band(float(p), float(w), float(a))
+                 for a, p, w in zip(values[0:-1:k], values[1:-1:k], values[2:-1:k])]
+        if count is None:
+            new = found[-1]
+            # Wider than a third of the range: what the background left behind.
+            too_wide = new.fwhm > span / 3.0
+            if too_wide or new.height < max(min_height * height_of_tallest(found), 2.0 * noise):
+                ignored.append((best, too_wide))
+                if len(ignored) >= 8:
+                    break
+                continue
+        bands = found
+        residual = y - engine.evaluate(x, shape, fit.params)[0][0]
+    if count is None:
+        bands = [band for band in wanted(bands)
+                 if band.height >= min_height * height_of_tallest(bands) and band.fwhm <= span / 3.0]
+        return sorted(bands)
+    bands = wanted(bands)[:count]
+    while len(bands) < count:       # nothing left to explain: spread the rest over the gaps
+        edges = np.array([x[0], *sorted(band.position for band in bands), x[-1]])
+        gap = int(np.argmax(np.diff(edges)))
+        bands.append(Band(float(0.5 * (edges[gap] + edges[gap + 1])), max(10.0, min_fwhm), 0.0))
+    return sorted(bands)
+
+
+def find_seeds(x: np.ndarray, y: np.ndarray, count: int, shape: str = "lorentzian") -> List[Seed]:
+    """``count`` starting peaks found in the spectrum, in order of position."""
+    return [Seed(band.position, band.fwhm) for band in find_bands(x, y, shape, count=count)]
+
+
+def fit_spectrum(x: np.ndarray, y: np.ndarray, spec: FitSpec) -> SpectrumFit:
+    """Fit one processed spectrum (``x`` ascending). Raises ``FitError``."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    check_spectrum(x, y, spec)
+    seeds = tuple(spec.seeds) or tuple(find_seeds(x, y, spec.num_peaks, spec.shape))
+    k = engine.params_per_peak(spec.shape)
+    centre = slice(1, -1, k)
+
+    problem = build_problem(x, spec, seeds)
+    params, ssr, nfev, ok, lo, hi = _search(x, y, spec, problem)
+    # The walls between neighbours come from the starts, which can be off. When one
+    # of them stops a peak, move it half way between the peaks just found.
+    for _ in range(3):
+        blocked = ((problem.walls - params[centre][:, None]) == 0) | (
+            np.abs(problem.walls - params[centre][:, None]) < 2e-3 * (hi - lo)[centre][:, None])
+        if not blocked.any():
+            break
+        moved = build_problem(x, spec, seeds, params[centre])
+        again = _search(x, y, spec, moved)
+        nfev += again[2]
+        if again[1] >= ssr * (1.0 - 1e-4):
+            break
+        problem, (params, ssr, _n, ok, lo, hi) = moved, again
+
+    if spec.enhanced:
+        refined, extra, _ok = _refine_lmfit(x, y, spec.shape, params, lo, hi)
+        refined_ssr = float(((engine.evaluate(x, spec.shape, refined[None])[0][0] - y) ** 2).sum())
+        nfev += extra
+        if refined_ssr <= ssr:
+            params, ssr = refined, refined_ssr
+
+    fit = engine.BatchFit(params[None], np.array([ssr]), np.array([nfev]), np.array([ok]))
+    fit, at_limit = engine.snap_to_limits(x, y[None], spec.shape, fit, lo[None], hi[None])
+    params, ssr, at_limit = fit.params[0], float(fit.ssr[0]), at_limit[0]
+
+    free = (hi > lo) & ~at_limit
+    free[-1] = True         # held at a limit that is not the user's, the baseline would make the heights look too sure
+    stats = {**fit_statistics(y, ssr, int((hi > lo).sum())), "nfev": nfev, "success": ok}
+    noise = float(noise_around(y, engine.evaluate(x, spec.shape, params[None])[0][0], stats["nvarys"]))
+    result = SpectrumFit(
+        spec=spec, seeds=seeds, params=params, popt=engine.params_to_popt(spec.shape, params),
+        stderr=_uncertainties(x, spec.shape, params, free, ssr), lo=lo, hi=hi,
+        user=problem.user, at_limit=at_limit, noise=noise,
+        above_noise=above_noise(params[0:-1:k], params[2:-1:k], np.median(np.diff(x)), noise),
+        stats=stats, warnings=[],
+    )
+    return result._replace(warnings=_warnings(result))
+
+
+def _warnings(fit: SpectrumFit) -> List[str]:
+    """What the user should know before trusting the numbers."""
+    out = []
+    if not fit.stats["success"]:
+        out.append("The fit did not fully converge: treat the values as approximate.")
+    for peak in fit.peaks():
+        name = f"Peak {peak['index']}"
+        if not peak["above_noise"]:
+            out.append(lost_in_noise(peak["index"], peak["position"]))
+        elif "position" in peak["at_limit"]:
+            whose = "its position limit" if peak["limits"]["position"]["user"] else "the edge of its range"
+            out.append(f"{name} stopped at {whose} ({peak['position']:z.1f} cm⁻¹).")
+        elif "fwhm" in peak["at_limit"]:
+            whose = "its FWHM limit" if peak["limits"]["fwhm"]["user"] else "the largest or smallest FWHM allowed"
+            out.append(f"{name} reached {whose} ({peak['fwhm']:.1f} cm⁻¹).")
+    if fit.params[-1] <= fit.lo[-1]:
+        out.append(LOW_BASELINE)
+    return out
+
+
+def lost_in_noise(number: int, position: float) -> str:
+    return f"Peak {number} ({position:z.1f} cm⁻¹) is not above the noise."
+
+
+LOW_BASELINE = ("The baseline went down to its limit, far below the spectrum: the height and the FWHM of wide peaks "
+                "are not measured here, they depend on that limit. Use fewer peaks or a wider crop.")
+
+
+def starting_model(x: np.ndarray, y: np.ndarray, spec: FitSpec) -> np.ndarray:
+    """The popt a fit starts from: the given positions and FWHMs, with the heights and
+    the baseline that suit the spectrum best. This is what the user should see before
+    fitting, so nobody has to guess a height."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    check_spectrum(x, y, spec)
+    problem = build_problem(x, spec, tuple(spec.seeds) or find_seeds(x, y, spec.num_peaks, spec.shape))
+    lo, hi = problem.box(y[None])
+    start = np.clip(problem.start[None], lo, hi)
+    return engine.params_to_popt(spec.shape, engine.linear_start(x, y[None], spec.shape, start, lo, hi)[0])
+
+
+def over_a_background(x: np.ndarray, y: np.ndarray, shape: str, popt, flat: bool = False) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The same peaks again over a background that need not be flat: ``(popt, the whole curve, the background)``.
+
+    The background is one very wide band. A fit that takes it as constant makes the peaks too wide, and
+    their tips are left over: they look like signals without a peak. ``flat``: without the band, to compare.
+    """
+    params, k = engine.popt_to_params(shape, popt), engine.params_per_peak(shape)
+    height, centre, fwhm = (slice(i, -1, k) for i in range(3))
+    length, tallest, step = x[-1] - x[0], np.ptp(y), np.median(np.diff(x))
+    lo, hi = np.zeros(len(params)), np.ones(len(params))
+    lo[height], hi[height] = np.minimum(0.0, 2.0 * params[height]), 2.0 * tallest
+    lo[centre], hi[centre] = params[centre] - params[fwhm], params[centre] + params[fwhm]
+    lo[fwhm], hi[fwhm] = np.minimum(step, params[fwhm]), np.maximum(3.0 * params[fwhm], 2.0 * step)
+    # Not far below the spectrum: wide bands and a very low baseline can cancel each other.
+    lo[-1], hi[-1] = 2.0 * y.min() - np.percentile(y, 75), y.max()
+
+    def with_band(values: np.ndarray, *band: float) -> np.ndarray:
+        return np.insert(values, -1, band[:0 if flat else k])[None]
+
+    lo = with_band(lo, 0.0, x[0] - length, 0.5 * length, 0.0)
+    hi = with_band(hi, 2.0 * tallest, x[-1] + length, 4.0 * length, 1.0)
+    starts = [with_band(params, 0.2 * tallest, at, length, 0.5) for at in (x[0], 0.5 * (x[0] + x[-1]), x[-1])[:1 if flat else 3]]
+    best = engine.fit_batch(x, y[None], shape, starts, lo, hi).params
+    peaks = len(params) - 1
+    curve = engine.evaluate(x, shape, best)[0][0]
+    background = np.full(len(x), best[0, -1]) if flat else engine.evaluate(x, shape, best[:, peaks:])[0][0]
+    return engine.params_to_popt(shape, np.delete(best[0], np.s_[peaks:-1])), curve, background
+
+
+def summary(fit: SpectrumFit) -> Dict[str, Any]:
+    """The record stored with a fit: statistics plus how it was obtained."""
+    return {
+        "success": bool(fit.stats["success"]),
+        "r_squared": fit.stats["r_squared"],
+        "redchi": fit.stats["redchi"],
+        "stats": dict(fit.stats),
+        "peaks": fit.peaks(),
+        "warnings": list(fit.warnings),
+        "message": " ".join(fit.warnings) or None,
+        "spec": fit.spec.to_json(),
+        "start": [{"position": s.position, "width": s.fwhm} for s in fit.seeds],
+        "start_source": "peak table" if fit.spec.seeds else "detected automatically",
+        "baseline_limits": [float(fit.lo[-1]), float(fit.hi[-1])],
+    }

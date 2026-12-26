@@ -3,6 +3,11 @@
 This document is the **internal build guide** (vendor-side). It is not
 shipped to end users.
 
+> **What customers install is built by GitHub** (`.github/workflows/release.yml`,
+> started by a version tag; see `DISTRIBUTION.md`). Of this document only
+> **"Windows installer hooks"** and **"Versioning"** are about it. The rest
+> describes the older Nuitka zip, which opens the browser.
+
 Nitida compiles to a **self-contained** native binary with
 [Nuitka](https://nuitka.net). Customers do not need Python, Node, or any
 dependency installed — they just double-click the `.app` / `.exe` and the
@@ -126,7 +131,7 @@ template and lets us splice macros into it via
 
 | Hook | What ours does |
 |---|---|
-| `NSIS_HOOK_PREINSTALL` | closes the GUI exe, then kills every `nitida-backend.exe` |
+| `NSIS_HOOK_PREINSTALL` | closes the GUI exe, kills every `nitida-backend.exe`, then deletes the folder of the old engine |
 | `NSIS_HOOK_PREUNINSTALL` | the same, before the uninstaller starts deleting |
 
 The sidecar is the point. `tauri-plugin-updater` ends `install_inner()` with
@@ -265,24 +270,33 @@ If any step fails, inspect the launcher logs:
 
 ## Versioning
 
-Bump `VITE_APP_VERSION` in `frontend/.env.production` (and `.env.development`
-if you want dev to reflect the same) **before** building. The build script
-reads the `version` field in `frontend/package.json` for the zip filename.
-
-Release workflow:
+The updater goes by the version in `frontend/src-tauri/tauri.conf.json`, and
+everything else must say the same: `frontend/package.json`,
+`frontend/package-lock.json` (twice), `frontend/src-tauri/Cargo.toml`,
+`frontend/src-tauri/Cargo.lock` (package `nitida`) and `VERSION` in
+`backend/main.py`. `tests/test_smoke.py` compares them; the page reads its own
+from `package.json`.
 
 ```bash
-# 1. bump version in package.json + env files
-# 2. commit + tag
-git commit -am "Release v2.1.0"
-git tag v2.1.0
+# 1. change the version in those places, run the tests, commit
+cd backend && python -m pytest tests -q && cd ../frontend && npx vitest run && npm run lint
 
-# 3. build on macOS
-./scripts/build-macos.sh
+# 2. a draft of all the installers, to be tried and then deleted
+git tag v2.2.0-test && git push origin v2.2.0-test
 
-# 4. push tag + build on Windows machine
-git push origin v2.1.0
-# (on Windows: pull, then .\scripts\build-windows.ps1)
-
-# 5. upload both zips to your distribution channel
+# 3. the release: published, mirrored to the public repository, offered by the updater
+git tag v2.2.0 && git push origin v2.2.0
 ```
+
+`release.yml` tries what it has built, and publishes nothing when that fails:
+`scripts/try_engine.py` uses every part of the packaged engine on the three
+systems, and `scripts/try_app.py` installs the new version over the published
+one while that is open, uses it and removes it, on Windows and on two versions
+of Ubuntu. The pictures kept with the run show what was on the screen. Nothing
+opens the app on macOS: do that with the draft.
+
+The Linux package needs Ubuntu 24.04, Debian 13 or newer. A program may not
+start on a Linux older than the one that built it, so `release.yml` names that
+machine instead of taking the latest. On macOS, numpy and scipy use Apple's
+Accelerate in the form that came with macOS 13.3 (`minimumSystemVersion` in
+`tauri.conf.json`).

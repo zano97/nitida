@@ -1,137 +1,47 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type {
+  AppSettings,
   BackgroundParams,
   DataFormat,
   FitMethod,
+  FitSettings,
   FontSizes,
-  PeakInfo,
+  LimitName,
+  PeakLimits,
   PeakShape,
 } from "@/types/api";
 import { DEFAULT_BG_PARAMS, DEFAULT_FONTS } from "@/types/api";
+import type { BackgroundRequest } from "@/api/background";
+import { INITIAL_MVA, onlyResults, type MvaSlice } from "@/components/mva/state";
 import type { CsvDialectPreference } from "@/lib/csvDialect";
+import {
+  fromFitSettings,
+  makePeak,
+  type DetectionState,
+  type FitModelState,
+  type LastFit,
+  type PeakRow,
+  type PeakSeed,
+} from "@/lib/peakModel";
 
-export interface ManualPeak {
-  amplitude: number;
-  position: number;
-  width: number;
+/** What was typed for the quantity on the map: wrong for another one, so each has its own. */
+interface MapTyped {
+  heatmapMin: number | null;
+  heatmapMax: number | null;
+  heatmapLabels: { title: string; colorbarLabel: string };
+  surfaceCmin: number | null;
+  surfaceCmax: number | null;
+  surfaceLabels: { title: string; zLabel: string };
 }
 
-export interface RigidConstraints {
-  amplitude: [number, number];
-  position: [number, number];
-  width: [number, number];
-}
+export interface AppState extends FitModelState, DetectionState {
+  /** The workspace (= session) all of this belongs to; null until the server has answered once. */
+  workspaceId: string | null;
+  /** Goes up with every save. The copy of the browser and the one of the server carry it: the higher
+   *  number is the later copy. */
+  saves: number;
 
-export type PeakSelectionMode = "auto" | "manual" | "literature";
-
-// --- Multivariate analysis (new tab) -----------------------------------
-export type MvaFeatureMode = "full_spectra" | "bands" | "peak_params";
-export type MvaBandSubmode = "uniform" | "custom" | "keypoints";
-export type MvaAggregator = "mean" | "median" | "sum" | "integral" | "max";
-
-export interface MvaCustomBin { id: string; min: number; max: number; name?: string }
-export interface MvaKeypoint  { shift: number; tolerance: number }
-export interface MvaDerivedFeature { id: string; name: string; expression: string }
-export interface MvaPLSDAClass { id: string; name: string; color: string; row_ids: number[] }
-
-export interface MvaSlice {
-  activeTab: "feature" | "preprocess" | "unsupervised" | "clustering" | "correlation" | "supervised";
-  feature: {
-    mode: MvaFeatureMode;
-    full_spectra: {
-      grid_mode: "auto" | "explicit";
-      grid_min: number | null; grid_max: number | null; grid_n: number | null;
-    };
-    bands: {
-      submode: MvaBandSubmode;
-      aggregator: MvaAggregator;
-      uniform: { start: number | null; stop: number | null; width: number | null };
-      custom: MvaCustomBin[];
-      keypoints: MvaKeypoint[];
-    };
-    peak_params: {
-      selected: string[];
-      derived: MvaDerivedFeature[];
-    };
-    reference_spectrum: "mean" | "median" | { kind: "pixel"; index: number };
-    // runtime (not persisted)
-    result_summary: null | {
-      feature_matrix_id: string; signature: string; n_rows: number; n_cols: number;
-      nan_row_count: number; feature_kind: string; has_xy: boolean; data_mode: string;
-      feature_axis: (number | string)[];
-    };
-    draw_mode: boolean;
-  };
-  preprocessing: {
-    scaling: "none" | "mean_center" | "autoscale" | "pareto" | "snv" | "msc" | "vector_norm";
-    row_norm: "none" | "total_area" | "max" | "vector";
-    nan_policy: "drop_row" | "impute_mean" | "impute_median" | "zero";
-    enforce_nonneg: boolean;
-  };
-  unsupervised: {
-    method: "pca" | "nmf" | "vca" | "mcr" | "umap" | "tsne";
-    pca:  { n_components: number; svd_solver: "auto" | "randomized" | "full" };
-    nmf:  { n_components: number; init: "nndsvd" | "random"; solver: "cd" | "mu"; beta_loss: "frobenius" | "kullback-leibler"; max_iter: number; alpha_W: number; alpha_H: number; l1_ratio: number };
-    vca:  { n_components: number; snr_input: number | null };
-    mcr:  { n_components: number; max_iter: number; tol_err: number };
-    umap: { n_neighbors: number; min_dist: number; metric: string; n_components: 2 | 3; pca_preprocess: boolean; n_pcs: number };
-    tsne: { perplexity: number; learning_rate: number | "auto"; init: "pca" | "random"; n_components: 2 | 3; pca_preprocess: boolean; n_pcs: number };
-    random_state: number;
-    // runtime (not persisted). `model_id` is the CURRENTLY ACTIVE model for
-    // the selected `method`; `model_ids_by_method` remembers the last model
-    // for each method so switching tabs doesn't discard previous results.
-    model_id: string | null;
-    active_job_id: string | null;
-    model_ids_by_method: Partial<Record<"pca" | "nmf" | "vca" | "mcr" | "umap" | "tsne", string | null>>;
-    active_jobs_by_method: Partial<Record<"pca" | "nmf" | "vca" | "mcr" | "umap" | "tsne", string | null>>;
-  };
-  clustering: {
-    source: { kind: "X" | "pca" | "umap" | "tsne"; n_dims: number | null };
-    algorithm: "kmeans" | "gmm" | "agglomerative" | "hdbscan" | "spectral";
-    k: number;
-    kmeans:         { n_init: number };
-    gmm:            { covariance_type: "full" | "tied" | "diag" | "spherical" };
-    agglomerative:  { linkage: "ward" | "average" | "complete" | "single"; metric: string };
-    hdbscan:        { min_cluster_size: number; min_samples: number | null; metric: string };
-    spectral:       { affinity: string; n_neighbors: number };
-    k_sweep: { enabled: boolean; k_min: number; k_max: number };
-    random_state: number;
-    // runtime
-    model_id: string | null;
-    active_job_id: string | null;
-  };
-  correlation: {
-    feature_source_kind: "X" | "pca" | "X_subset";
-    feature_source_model_id: string | null;
-    feature_cols: (number | string)[];
-    targets: { id: string; name: string; kind: "raw_column" | "expression"; value: string }[];
-    method: "pearson" | "spearman" | "kendall";
-    fdr_correction: "none" | "bh";
-    // runtime
-    last_result: null | {
-      feature_names: string[];
-      target_names: string[];
-      correlation: number[][];
-      p_values: number[][];
-      q_values: number[][] | null;
-    };
-  };
-  supervised: {
-    label_mode: "manual_table" | "spatial_selection";
-    classes: MvaPLSDAClass[];
-    n_components: number;
-    cv: { folds: number; stratified: boolean; repeats: number };
-    permutation: { enabled: boolean; n_permutations: number };
-    random_state: number;
-    // runtime
-    model_id: string | null;
-    active_job_id: string | null;
-  };
-}
-
-
-interface AppState {
   // Data
   dataFormat: DataFormat;
   materialName: string;
@@ -140,8 +50,9 @@ interface AppState {
   // Background
   backgroundParams: BackgroundParams;
   excludedRegions: [number, number][];
-  backgroundApplied: boolean;
   cosmicRayRemoval: boolean;
+  /** What the server works with, while the page may show something that is not applied yet. */
+  appliedBackground: BackgroundRequest;
 
   // Crop
   cropRange: [number | null, number | null];
@@ -150,20 +61,13 @@ interface AppState {
    *  Excel here splits on ";" and reads "," as the decimal mark, there on ",".
    *  The user can pin it; the export panel always shows what it resolved to. */
   csvDialect: CsvDialectPreference;
+  /** The assistant may search papers on the internet. */
+  searchPapers: boolean;
 
-  // Fitting
-  fitMethod: FitMethod;
-  peakShape: PeakShape;
-  numPeaks: number;
-  peakSelectionMode: PeakSelectionMode;
-  peakSensitivity: number;
-  minPeakWidth: number;
-  manualPeaks: ManualPeak[];
-  selectedPeaks: PeakInfo[];
-  literaturePeaks: PeakInfo[];
-  useRigidConstraints: boolean;
-  rigidConstraints: Record<number, RigidConstraints>;
-  globalBaseline: number;
+  // Fitting: the peak table and its options come from FitModelState and DetectionState
+  /** Earlier versions of the peak table, newest last (not persisted). */
+  peakHistory: PeakRow[][];
+  lastFit: LastFit;
 
   // Publication figure
   publicationLabels: { title: string; xLabel: string; yLabel: string };
@@ -176,21 +80,27 @@ interface AppState {
    *  instead of faking one we let the user dial the intensity directly. */
   peakFillOpacity: number;
 
+  // Every view of the map
+  /** The quantity they show: chosen in one of them, it is the one of all. */
+  mapParameter: string | null;
+  /** What it stands for (`quantityOf`), as far as a view of the map has looked. */
+  mapQuantity: string | null;
+  /** Ranges and names typed for the quantities that were shown before. */
+  mapTyped: Record<string, MapTyped>;
+
   // Heatmap
-  heatmapParameter: string | null;
   heatmapColorscale: string;
   heatmapLabels: { title: string; xLabel: string; yLabel: string; colorbarLabel: string };
   heatmapFonts: FontSizes;
   heatmapInterpolation: "None" | "Smooth (Bicubic)" | "Smooth (Gaussian)";
   heatmapMin: number | null;
   heatmapMax: number | null;
-  heatmapShowGrid: boolean;
   heatmapShowValues: boolean;
-  heatmapHighRes: boolean;
   heatmapFreeZoom: boolean;
+  /** Leave the pixels where the peak cannot be told from the noise out of every figure of the map. */
+  hideNoise: boolean;
 
   // 3D Surface
-  surfaceParameter: string | null;
   surfaceColorscale: string;
   surfaceCameraPreset: string;
   surfaceEye: { x: number; y: number; z: number };
@@ -203,9 +113,8 @@ interface AppState {
   surfaceCmin: number | null;
   surfaceCmax: number | null;
 
-  // Publication legend & peak assignments
-  publicationLegends: { data: string; fit: string; background: string; peaks: string[] };
-  peakAssignments: string[];
+  // Publication legend (a peak is named by its label in the peak table)
+  publicationLegends: { data: string; fit: string; background: string };
 
   // Multivariate analysis
   mva: MvaSlice;
@@ -219,22 +128,25 @@ interface AppState {
   addExcludedRegion: (r: [number, number]) => void;
   removeExcludedRegion: (index: number) => void;
   clearExcludedRegions: () => void;
-  setBackgroundApplied: (b: boolean) => void;
+  setAppliedBackground: (applied: BackgroundRequest) => void;
   setCosmicRayRemoval: (b: boolean) => void;
   setCropRange: (r: [number | null, number | null]) => void;
   setCsvDialect: (d: CsvDialectPreference) => void;
+  setSearchPapers: (b: boolean) => void;
   setFitMethod: (m: FitMethod) => void;
   setPeakShape: (s: PeakShape) => void;
-  setNumPeaks: (n: number) => void;
-  setPeakSelectionMode: (m: PeakSelectionMode) => void;
-  setPeakSensitivity: (n: number) => void;
-  setMinPeakWidth: (n: number) => void;
-  setManualPeaks: (p: ManualPeak[]) => void;
-  setSelectedPeaks: (p: PeakInfo[]) => void;
-  setLiteraturePeaks: (p: PeakInfo[]) => void;
+  setDetection: (d: Partial<DetectionState>) => void;
   setUseRigidConstraints: (b: boolean) => void;
-  setRigidConstraints: (r: Record<number, RigidConstraints>) => void;
-  setGlobalBaseline: (n: number) => void;
+  setMaxShift: (n: number | null) => void;
+  /** Replace the peak table. Every change of the table can be undone. */
+  setPeaks: (p: PeakRow[]) => void;
+  addPeak: (p: PeakSeed) => void;
+  updatePeak: (id: string, patch: Partial<Omit<PeakRow, "id">>) => void;
+  removePeak: (id: string) => void;
+  undoPeaks: () => void;
+  setLastFit: (f: LastFit) => void;
+  /** Take over a settings file the server has just applied; what it lacks stays as it is. */
+  hydrateSettings: (settings: AppSettings, fit?: Partial<FitSettings>) => void;
   setPublicationLabels: (l: Partial<AppState["publicationLabels"]>) => void;
   setPublicationFonts: (f: Partial<FontSizes>) => void;
   setPublicationColors: (c: Partial<AppState["publicationColors"]>) => void;
@@ -242,19 +154,17 @@ interface AppState {
   setPeakColors: (colors: string[]) => void;
   setPeakFillOpacity: (opacity: number) => void;
   applyPeakPalette: (palette: string[]) => void;
-  setHeatmapParameter: (p: string | null) => void;
+  setMapParameter: (parameter: string, quantity?: string) => void;
   setHeatmapColorscale: (c: string) => void;
   setHeatmapLabels: (l: Partial<AppState["heatmapLabels"]>) => void;
   setHeatmapFonts: (f: Partial<FontSizes>) => void;
   setHeatmapInterpolation: (i: AppState["heatmapInterpolation"]) => void;
   setHeatmapRange: (min: number | null, max: number | null) => void;
+  setHideNoise: (hide: boolean) => void;
   setHeatmapAdvanced: (opts: Partial<{
-    showGrid: boolean;
     showValues: boolean;
-    highRes: boolean;
     freeZoom: boolean;
   }>) => void;
-  setSurfaceParameter: (p: string | null) => void;
   setSurfaceColorscale: (c: string) => void;
   setSurfaceCameraPreset: (p: string) => void;
   setSurfaceEye: (e: { x: number; y: number; z: number }) => void;
@@ -266,28 +176,13 @@ interface AppState {
   setSurfaceFonts: (f: Partial<FontSizes>) => void;
   setSurfaceRange: (cmin: number | null, cmax: number | null) => void;
   setPublicationLegends: (l: Partial<AppState["publicationLegends"]>) => void;
-  setPeakAssignment: (index: number, name: string) => void;
-  setPeakAssignments: (names: string[]) => void;
+  /** A new file: forget what belongs to the old one, keep the peak table and the options. */
   resetPipeline: () => void;
 
-  // Multivariate setters
-  setMvaActiveTab: (t: MvaSlice["activeTab"]) => void;
-  setMvaFeature: (p: DeepPartial<MvaSlice["feature"]>) => void;
-  addMvaCustomBin: (b: MvaCustomBin) => void;
-  removeMvaCustomBin: (id: string) => void;
-  clearMvaCustomBins: () => void;
-  addMvaKeypoint: (k: MvaKeypoint) => void;
-  removeMvaKeypoint: (index: number) => void;
-  addMvaDerivedFeature: (d: MvaDerivedFeature) => void;
-  removeMvaDerivedFeature: (id: string) => void;
-  setMvaPreprocessing: (p: Partial<MvaSlice["preprocessing"]>) => void;
-  setMvaUnsupervised: (p: DeepPartial<MvaSlice["unsupervised"]>) => void;
-  setMvaClustering: (p: DeepPartial<MvaSlice["clustering"]>) => void;
-  setMvaCorrelation: (p: DeepPartial<MvaSlice["correlation"]>) => void;
-  setMvaSupervised: (p: DeepPartial<MvaSlice["supervised"]>) => void;
-  addMvaClass: (c: MvaPLSDAClass) => void;
-  removeMvaClass: (id: string) => void;
-  clearMvaRuntime: () => void;
+  /** Change some choices of the Multivariate page. Lists are replaced, not merged. */
+  setMva: (patch: DeepPartial<MvaSlice>) => void;
+  /** Forget the multivariate results that the server does not have for this version of the data. */
+  matchMvaResults: (version: number, known: string[]) => void;
 }
 
 // Tiny DeepPartial without pulling in extra deps
@@ -309,68 +204,67 @@ function deepMerge<T>(base: T, patch: DeepPartial<T> | undefined): T {
   return out;
 }
 
-type AppStateData = Omit<AppState,
-  | "setDataFormat" | "setMaterialName" | "setSampleCoords" | "setBackgroundParams"
-  | "setExcludedRegions" | "addExcludedRegion" | "removeExcludedRegion" | "clearExcludedRegions"
-  | "setBackgroundApplied" | "setCosmicRayRemoval" | "setCropRange" | "setCsvDialect" | "setFitMethod" | "setPeakShape" | "setNumPeaks" | "setPeakSelectionMode"
-  | "setPeakSensitivity" | "setMinPeakWidth" | "setManualPeaks" | "setSelectedPeaks"
-  | "setLiteraturePeaks" | "setUseRigidConstraints" | "setRigidConstraints" | "setGlobalBaseline"
-  | "setPublicationLabels" | "setPublicationFonts" | "setPublicationColors"
-  | "setPeakColor" | "setPeakColors" | "setPeakFillOpacity" | "applyPeakPalette"
-  | "setHeatmapParameter"
-  | "setHeatmapColorscale" | "setHeatmapLabels" | "setHeatmapFonts" | "setHeatmapInterpolation"
-  | "setHeatmapRange" | "setHeatmapAdvanced" | "setSurfaceParameter" | "setSurfaceColorscale"
-  | "setSurfaceCameraPreset" | "setSurfaceEye" | "setSurfaceShowContours" | "setSurfaceOpacity"
-  | "setSurfaceDownsample" | "setSurfaceMaxPoints" | "setSurfaceLabels" | "setSurfaceFonts"
-  | "setSurfaceRange" | "setPublicationLegends" | "setPeakAssignment" | "setPeakAssignments"
-  | "resetPipeline"
-  // Multivariate setters — excluded from persisted data type
-  | "setMvaActiveTab" | "setMvaFeature" | "addMvaCustomBin" | "removeMvaCustomBin"
-  | "clearMvaCustomBins" | "addMvaKeypoint" | "removeMvaKeypoint"
-  | "addMvaDerivedFeature" | "removeMvaDerivedFeature" | "setMvaPreprocessing"
-  | "setMvaUnsupervised" | "setMvaClustering" | "setMvaCorrelation"
-  | "setMvaSupervised" | "addMvaClass" | "removeMvaClass" | "clearMvaRuntime"
->;
+/** The state without the actions. */
+type AppStateData = {
+  [K in keyof AppState as AppState[K] extends (...args: never[]) => unknown ? never : K]: AppState[K];
+};
+
+/** How to fit is the user's own work: it goes with them from one file to the next. */
+export const FIT_KEYS = [
+  "peaks", "peakHistory", "fitMethod", "peakShape", "useRigidConstraints", "maxShift",
+  "peakSensitivity", "minPeakWidth", "detectCount",
+] as const satisfies readonly (keyof AppStateData)[];
+
+/** Not part of an analysis, the same in every workspace: the user's taste, and the number of saves. */
+export const PREFERENCE_KEYS = [
+  "csvDialect", "searchPapers", "publicationFonts", "heatmapFonts", "surfaceFonts", "publicationColors",
+  "peakColors", "peakFillOpacity", "saves",
+] as const satisfies readonly (keyof AppStateData)[];
+
+function pick<K extends keyof AppStateData>(s: AppStateData, keys: readonly K[]): Pick<AppStateData, K> {
+  return Object.fromEntries(keys.map((key) => [key, s[key]])) as Pick<AppStateData, K>;
+}
 
 const INITIAL: AppStateData = {
+  workspaceId: null,
+  saves: 0,
   dataFormat: "Auto",
   materialName: "",
   sampleCoords: null,
   backgroundParams: DEFAULT_BG_PARAMS,
   excludedRegions: [],
-  backgroundApplied: false,
   cosmicRayRemoval: true,
+  appliedBackground: { params: DEFAULT_BG_PARAMS, excluded_regions: [], cosmic_ray_removal: true },
   cropRange: [null, null],
   csvDialect: "auto",
+  searchPapers: false,         // it sends names and positions to others: the user switches it on
   fitMethod: "lmfit",
   peakShape: "lorentzian",
-  numPeaks: 2,
-  peakSelectionMode: "auto",
+  peaks: [],
+  peakHistory: [],
+  lastFit: { ids: [], fittedAt: null },
   peakSensitivity: 0.05,
-  minPeakWidth: 5,
-  manualPeaks: [],
-  selectedPeaks: [],
-  literaturePeaks: [],
+  minPeakWidth: 0,
+  detectCount: null,
   useRigidConstraints: false,
-  rigidConstraints: {},
-  globalBaseline: 0,
+  maxShift: null,
   publicationLabels: { title: "", xLabel: "Raman shift (cm^-1)", yLabel: "Intensity (a.u.)" },
   publicationFonts: { ...DEFAULT_FONTS },
   publicationColors: { data: "#1f77b4", fit: "#d62728" },
   peakColors: [],              // empty = use palette / Plotly default
   peakFillOpacity: 0.22,       // default matches the old "solid" fill
-  heatmapParameter: null,
+  mapParameter: null,
+  mapQuantity: null,
+  mapTyped: {},
   heatmapColorscale: "Viridis",
   heatmapLabels: { title: "", xLabel: "X Position (μm)", yLabel: "Y Position (μm)", colorbarLabel: "" },
   heatmapFonts: { ...DEFAULT_FONTS },
   heatmapInterpolation: "None",
   heatmapMin: null,
   heatmapMax: null,
-  heatmapShowGrid: true,
   heatmapShowValues: true,
-  heatmapHighRes: true,
   heatmapFreeZoom: false,
-  surfaceParameter: null,
+  hideNoise: false,
   surfaceColorscale: "Viridis",
   surfaceCameraPreset: "Publication (45°)",
   surfaceEye: { x: 1.5, y: 1.5, z: 1.2 },
@@ -385,86 +279,64 @@ const INITIAL: AppStateData = {
   publicationLegends: {
     data: "Experimental Data",
     fit: "Total Fit",
-    background: "Background",
-    peaks: [],
+    background: "",
   },
-  peakAssignments: [],
-  mva: {
-    activeTab: "feature",
-    feature: {
-      mode: "full_spectra",
-      full_spectra: { grid_mode: "auto", grid_min: null, grid_max: null, grid_n: null },
-      bands: {
-        submode: "uniform",
-        aggregator: "mean",
-        uniform: { start: null, stop: null, width: null },
-        custom: [],
-        keypoints: [],
-      },
-      peak_params: { selected: [], derived: [] },
-      reference_spectrum: "mean",
-      result_summary: null,
-      draw_mode: false,
-    },
-    preprocessing: {
-      scaling: "autoscale",
-      row_norm: "none",
-      nan_policy: "drop_row",
-      enforce_nonneg: false,
-    },
-    unsupervised: {
-      method: "pca",
-      pca:  { n_components: 5, svd_solver: "auto" },
-      nmf:  { n_components: 3, init: "nndsvd", solver: "cd", beta_loss: "frobenius", max_iter: 500, alpha_W: 0, alpha_H: 0, l1_ratio: 0 },
-      vca:  { n_components: 3, snr_input: null },
-      mcr:  { n_components: 3, max_iter: 100, tol_err: 1e-6 },
-      // pca_preprocess=true by default: on Raman spectra (500-dim typical),
-      // reducing to 50 PCs preserves ~99% variance but makes UMAP ~10×
-      // faster. Chemometrics standard practice. Users can disable in the
-      // Advanced panel if they need to UMAP raw spectra.
-      umap: { n_neighbors: 15, min_dist: 0.1, metric: "euclidean", n_components: 2, pca_preprocess: true, n_pcs: 50 },
-      tsne: { perplexity: 30, learning_rate: "auto", init: "pca", n_components: 2, pca_preprocess: true, n_pcs: 50 },
-      random_state: 42,
-      model_id: null,
-      active_job_id: null,
-      model_ids_by_method: {},
-      active_jobs_by_method: {},
-    },
-    clustering: {
-      source: { kind: "X", n_dims: null },
-      algorithm: "kmeans",
-      k: 3,
-      kmeans:        { n_init: 10 },
-      gmm:           { covariance_type: "full" },
-      agglomerative: { linkage: "ward", metric: "euclidean" },
-      hdbscan:       { min_cluster_size: 15, min_samples: null, metric: "euclidean" },
-      spectral:      { affinity: "nearest_neighbors", n_neighbors: 10 },
-      k_sweep: { enabled: false, k_min: 2, k_max: 10 },
-      random_state: 42,
-      model_id: null,
-      active_job_id: null,
-    },
-    correlation: {
-      feature_source_kind: "X",
-      feature_source_model_id: null,
-      feature_cols: [],
-      targets: [],
-      method: "pearson",
-      fdr_correction: "none",
-      last_result: null,
-    },
-    supervised: {
-      label_mode: "manual_table",
-      classes: [],
-      n_components: 3,
-      cv: { folds: 5, stratified: true, repeats: 1 },
-      permutation: { enabled: false, n_permutations: 100 },
-      random_state: 42,
-      model_id: null,
-      active_job_id: null,
-    },
-  },
+  mva: INITIAL_MVA,
 };
+
+export const fitOptions = (s: AppStateData) => pick(s, FIT_KEYS);
+
+/** For a new file or a new workspace: what belongs to the old file is forgotten, the peak table
+ *  and the options go along. */
+export const freshAnalysis = (s: AppStateData): AppStateData => ({
+  ...INITIAL, ...fitOptions(s), ...pick(s, PREFERENCE_KEYS), workspaceId: s.workspaceId,
+});
+
+const typedOnMap = (s: AppStateData): MapTyped => ({
+  heatmapMin: s.heatmapMin, heatmapMax: s.heatmapMax, surfaceCmin: s.surfaceCmin, surfaceCmax: s.surfaceCmax,
+  heatmapLabels: { title: s.heatmapLabels.title, colorbarLabel: s.heatmapLabels.colorbarLabel },
+  surfaceLabels: { title: s.surfaceLabels.title, zLabel: s.surfaceLabels.zLabel },
+});
+
+/** A changed peak table, with the previous one kept for "Undo". */
+const withPeaks = (s: AppState, peaks: PeakRow[]) => ({
+  peaks,
+  peakHistory: [...s.peakHistory, s.peaks].slice(-50),
+});
+
+/** v5: one peak table instead of a list of start values and a separate list of limits. */
+function migrateToPeakTable(old: any): void {
+  if (old.peakSelectionMode === "manual") {
+    old.peaks = (old.manualPeaks ?? []).map((p: any, i: number) => {
+      // Typing one limit also stored the others as the page proposed them.
+      const proposed: PeakLimits = {
+        amplitude: [0, p.amplitude * 1.5],
+        position: [p.position - 10, p.position + 10],
+        width: [p.width * 0.5, p.width * 2],
+      };
+      const typed = Object.entries((old.rigidConstraints?.[i] ?? {}) as PeakLimits).filter(
+        ([name, pair]) => String(pair) !== String(proposed[name as LimitName]),
+      );
+      return makePeak({
+        position: p.position,
+        width: p.width,
+        label: old.peakAssignments?.[i] ?? "",
+        limits: Object.fromEntries(typed),
+      });
+    });
+  } else if (old.numPeaks && old.numPeaks !== 2) {
+    old.detectCount = old.numPeaks;     // 2 was the default, not a choice
+  }
+  for (const key of ["numPeaks", "peakSelectionMode", "manualPeaks", "selectedPeaks",
+    "literaturePeaks", "rigidConstraints", "globalBaseline", "peakAssignments", "backgroundApplied"]) {
+    delete old[key];
+  }
+  old.minPeakWidth = 0;                 // was a number of points, now a FWHM in cm⁻¹
+  // The old default: empty now stands for the name of the method, e.g. "SNIP Background".
+  if (old.publicationLegends?.background === "Background") old.publicationLegends.background = "";
+  // The old default, chosen for an arPLS that did not work.
+  if (old.backgroundParams?.lambda_val === 1000) old.backgroundParams.lambda_val = DEFAULT_BG_PARAMS.lambda_val;
+}
 
 export const useAppStore = create<AppState>()(
   persist(
@@ -481,22 +353,58 @@ export const useAppStore = create<AppState>()(
       removeExcludedRegion: (index) =>
         set((s) => ({ excludedRegions: s.excludedRegions.filter((_, i) => i !== index) })),
       clearExcludedRegions: () => set({ excludedRegions: [] }),
-      setBackgroundApplied: (backgroundApplied) => set({ backgroundApplied }),
+      setAppliedBackground: (appliedBackground) => set({ appliedBackground }),
       setCosmicRayRemoval: (cosmicRayRemoval) => set({ cosmicRayRemoval }),
       setCropRange: (cropRange) => set({ cropRange }),
       setCsvDialect: (csvDialect) => set({ csvDialect }),
+      setSearchPapers: (searchPapers) => set({ searchPapers }),
       setFitMethod: (fitMethod) => set({ fitMethod }),
       setPeakShape: (peakShape) => set({ peakShape }),
-      setNumPeaks: (numPeaks) => set({ numPeaks }),
-      setPeakSelectionMode: (peakSelectionMode) => set({ peakSelectionMode }),
-      setPeakSensitivity: (peakSensitivity) => set({ peakSensitivity }),
-      setMinPeakWidth: (minPeakWidth) => set({ minPeakWidth }),
-      setManualPeaks: (manualPeaks) => set({ manualPeaks }),
-      setSelectedPeaks: (selectedPeaks) => set({ selectedPeaks }),
-      setLiteraturePeaks: (literaturePeaks) => set({ literaturePeaks }),
+      setDetection: (detection) => set(detection),
       setUseRigidConstraints: (useRigidConstraints) => set({ useRigidConstraints }),
-      setRigidConstraints: (rigidConstraints) => set({ rigidConstraints }),
-      setGlobalBaseline: (globalBaseline) => set({ globalBaseline }),
+      setMaxShift: (maxShift) => set({ maxShift }),
+      setPeaks: (peaks) => set((s) => withPeaks(s, peaks)),
+      addPeak: (seed) => set((s) => withPeaks(s, [...s.peaks, makePeak(seed)])),
+      updatePeak: (id, patch) =>
+        set((s) => withPeaks(s, s.peaks.map((p) => (p.id === id ? { ...p, ...patch } : p)))),
+      removePeak: (id) => set((s) => withPeaks(s, s.peaks.filter((p) => p.id !== id))),
+      undoPeaks: () =>
+        set((s) =>
+          s.peakHistory.length
+            ? { peaks: s.peakHistory[s.peakHistory.length - 1], peakHistory: s.peakHistory.slice(0, -1) }
+            : {},
+        ),
+      setLastFit: (lastFit) => set({ lastFit }),
+      hydrateSettings: (settings, fit) =>
+        set((s) => {
+          const { background_subtraction: background, spectrum_cropping: crop } = settings;
+          const { peaks, ...options } = fit ? fromFitSettings(fit) : { peaks: undefined };
+          const range = crop?.enabled ? crop.params : undefined;
+          const [min, max] = Array.isArray(range) ? range : [range?.min, range?.max];
+          const appliedBackground = {
+            ...s.appliedBackground,
+            ...(background
+              ? {
+                  // Switched off means that the spectra are used as they are, whatever method the file names.
+                  params: {
+                    ...DEFAULT_BG_PARAMS, ...background.params, ...(background.enabled ? {} : { method: "None" as const }),
+                  },
+                  excluded_regions: background.excluded_regions ?? [],
+                }
+              : {}),
+            ...(settings.cosmic_ray_removal === undefined ? {} : { cosmic_ray_removal: settings.cosmic_ray_removal }),
+          };
+          return {
+            ...options,
+            ...(peaks ? withPeaks(s, peaks) : {}),
+            appliedBackground,
+            ...(background
+              ? { backgroundParams: appliedBackground.params, excludedRegions: appliedBackground.excluded_regions }
+              : {}),
+            ...(crop ? { cropRange: [min ?? null, max ?? null] as [number | null, number | null] } : {}),
+            ...(settings.cosmic_ray_removal === undefined ? {} : { cosmicRayRemoval: settings.cosmic_ray_removal }),
+          };
+        }),
       setPublicationLabels: (l) =>
         set((s) => ({ publicationLabels: { ...s.publicationLabels, ...l } })),
       setPublicationFonts: (f) =>
@@ -514,21 +422,31 @@ export const useAppStore = create<AppState>()(
       setPeakFillOpacity: (opacity) =>
         set({ peakFillOpacity: Math.max(0, Math.min(1, opacity)) }),
       applyPeakPalette: (palette) => set({ peakColors: [...palette] }),
-      setHeatmapParameter: (heatmapParameter) => set({ heatmapParameter }),
+      setMapParameter: (mapParameter, mapQuantity) =>
+        set((s) => {
+          const nothing = typedOnMap(INITIAL);
+          const { [s.mapQuantity ?? ""]: _, ...mapTyped } = s.mapTyped;
+          const typed = typedOnMap(s);
+          if (s.mapQuantity && JSON.stringify(typed) !== JSON.stringify(nothing)) mapTyped[s.mapQuantity] = typed;
+          const { heatmapLabels, surfaceLabels, ...ranges } = mapTyped[mapQuantity ?? ""] ?? nothing;
+          return {
+            mapParameter, mapQuantity: mapQuantity ?? null, mapTyped, ...ranges,
+            heatmapLabels: { ...s.heatmapLabels, ...heatmapLabels },
+            surfaceLabels: { ...s.surfaceLabels, ...surfaceLabels },
+          };
+        }),
       setHeatmapColorscale: (heatmapColorscale) => set({ heatmapColorscale }),
       setHeatmapLabels: (l) =>
         set((s) => ({ heatmapLabels: { ...s.heatmapLabels, ...l } })),
       setHeatmapFonts: (f) => set((s) => ({ heatmapFonts: { ...s.heatmapFonts, ...f } })),
       setHeatmapInterpolation: (heatmapInterpolation) => set({ heatmapInterpolation }),
       setHeatmapRange: (heatmapMin, heatmapMax) => set({ heatmapMin, heatmapMax }),
+      setHideNoise: (hideNoise) => set({ hideNoise }),
       setHeatmapAdvanced: (opts) =>
         set((s) => ({
-          heatmapShowGrid: opts.showGrid ?? s.heatmapShowGrid,
           heatmapShowValues: opts.showValues ?? s.heatmapShowValues,
-          heatmapHighRes: opts.highRes ?? s.heatmapHighRes,
           heatmapFreeZoom: opts.freeZoom ?? s.heatmapFreeZoom,
         })),
-      setSurfaceParameter: (surfaceParameter) => set({ surfaceParameter }),
       setSurfaceColorscale: (surfaceColorscale) => set({ surfaceColorscale }),
       setSurfaceCameraPreset: (surfaceCameraPreset) => set({ surfaceCameraPreset }),
       setSurfaceEye: (surfaceEye) => set({ surfaceEye }),
@@ -541,90 +459,20 @@ export const useAppStore = create<AppState>()(
       setSurfaceRange: (surfaceCmin, surfaceCmax) => set({ surfaceCmin, surfaceCmax }),
       setPublicationLegends: (l) =>
         set((s) => ({ publicationLegends: { ...s.publicationLegends, ...l } })),
-      setPeakAssignment: (index, name) =>
-        set((s) => {
-          const cp = [...s.peakAssignments];
-          cp[index] = name;
-          return { peakAssignments: cp };
-        }),
-      setPeakAssignments: (peakAssignments) => set({ peakAssignments }),
-      resetPipeline: () =>
-        set((s) => ({
-          ...INITIAL,
-          // keep user-configured presentation settings across reload
-          csvDialect: s.csvDialect,
-          publicationFonts: s.publicationFonts,
-          heatmapFonts: s.heatmapFonts,
-          surfaceFonts: s.surfaceFonts,
-          publicationColors: s.publicationColors,
-          peakColors: s.peakColors,
-          peakFillOpacity: s.peakFillOpacity,
-        })),
+      resetPipeline: () => set(freshAnalysis),
 
-      // ---------------- Multivariate setters ----------------
-      setMvaActiveTab: (t) => set((s) => ({ mva: { ...s.mva, activeTab: t } })),
-      setMvaFeature: (p) => set((s) => ({ mva: { ...s.mva, feature: deepMerge(s.mva.feature, p) } })),
-      addMvaCustomBin: (b) => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, custom: [...s.mva.feature.bands.custom, b] } } },
-      })),
-      removeMvaCustomBin: (id) => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, custom: s.mva.feature.bands.custom.filter((x) => x.id !== id) } } },
-      })),
-      clearMvaCustomBins: () => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, custom: [] } } },
-      })),
-      addMvaKeypoint: (k) => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, keypoints: [...s.mva.feature.bands.keypoints, k] } } },
-      })),
-      removeMvaKeypoint: (i) => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, bands: { ...s.mva.feature.bands, keypoints: s.mva.feature.bands.keypoints.filter((_, idx) => idx !== i) } } },
-      })),
-      addMvaDerivedFeature: (d) => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, peak_params: { ...s.mva.feature.peak_params, derived: [...s.mva.feature.peak_params.derived, d] } } },
-      })),
-      removeMvaDerivedFeature: (id) => set((s) => ({
-        mva: { ...s.mva, feature: { ...s.mva.feature, peak_params: { ...s.mva.feature.peak_params, derived: s.mva.feature.peak_params.derived.filter((x) => x.id !== id) } } },
-      })),
-      setMvaPreprocessing: (p) => set((s) => ({ mva: { ...s.mva, preprocessing: { ...s.mva.preprocessing, ...p } } })),
-      setMvaUnsupervised: (p) => set((s) => ({ mva: { ...s.mva, unsupervised: deepMerge(s.mva.unsupervised, p) } })),
-      setMvaClustering: (p) => set((s) => ({ mva: { ...s.mva, clustering: deepMerge(s.mva.clustering, p) } })),
-      setMvaCorrelation: (p) => set((s) => ({ mva: { ...s.mva, correlation: deepMerge(s.mva.correlation, p) } })),
-      setMvaSupervised: (p) => set((s) => ({ mva: { ...s.mva, supervised: deepMerge(s.mva.supervised, p) } })),
-      addMvaClass: (c) => set((s) => ({ mva: { ...s.mva, supervised: { ...s.mva.supervised, classes: [...s.mva.supervised.classes, c] } } })),
-      removeMvaClass: (id) => set((s) => ({ mva: { ...s.mva, supervised: { ...s.mva.supervised, classes: s.mva.supervised.classes.filter((c) => c.id !== id) } } })),
-      clearMvaRuntime: () => set((s) => ({
-        mva: {
-          ...s.mva,
-          feature:      { ...s.mva.feature, result_summary: null, draw_mode: false },
-          unsupervised: {
-            ...s.mva.unsupervised,
-            model_id: null, active_job_id: null,
-            model_ids_by_method: {}, active_jobs_by_method: {},
-          },
-          clustering:   { ...s.mva.clustering, model_id: null, active_job_id: null },
-          correlation:  { ...s.mva.correlation, last_result: null },
-          supervised:   { ...s.mva.supervised, model_id: null, active_job_id: null },
-        },
-      })),
+      setMva: (patch) => set((s) => ({ mva: deepMerge(s.mva, patch) })),
+      matchMvaResults: (data_version, known) => set((s) => ({ mva: { ...onlyResults(s.mva, known), data_version } })),
     }),
     {
       name: "nitida.appStore",
-      version: 4,
+      version: 6,
       migrate: (persisted: any, version) => {
         // v1 → v2: introduce peakShape (default lorentzian). Older saved state won't
         // have it so we inject the default explicitly instead of relying on TS default.
         if (version < 2 && persisted && typeof persisted === "object") {
           if (persisted.peakShape === undefined) persisted.peakShape = "lorentzian";
           if (persisted.cosmicRayRemoval === undefined) persisted.cosmicRayRemoval = true;
-        }
-        // v2 → v3: add the multivariate analysis slice. Shallow-merge defaults
-        // so existing users keep their prior state untouched.
-        if (version < 3 && persisted && typeof persisted === "object") {
-          if (!persisted.mva || typeof persisted.mva !== "object") {
-            persisted.mva = INITIAL.mva;
-          } else {
-            persisted.mva = deepMerge(INITIAL.mva, persisted.mva);
-          }
         }
         // v3 → v4: the CSV separator preference. Existing installs default to
         // "auto" (follow the locale), which is what they effectively had — except
@@ -633,27 +481,41 @@ export const useAppStore = create<AppState>()(
         if (version < 4 && persisted && typeof persisted === "object") {
           if (persisted.csvDialect === undefined) persisted.csvDialect = "auto";
         }
+        if (version < 5 && persisted && typeof persisted === "object") migrateToPeakTable(persisted);
+        // v6: other choices on the Multivariate page, one quantity for all the views of the map. The old
+        // ones were for a file that has to be loaded again anyway, and its classes may be on the wrong pixels.
+        if (version < 6 && persisted && typeof persisted === "object") {
+          persisted.mva = INITIAL.mva;
+          delete persisted.heatmapParameter;
+          delete persisted.surfaceParameter;
+        }
         return persisted;
       },
       partialize: (s) => {
-        // Persist everything except MVA runtime-only fields (model_ids, jobs,
-        // result summaries). User-intent fields (modes, bins, keypoints,
-        // derived features, class labels, parameter selections) DO persist.
-        const { mva, ...rest } = s as any;
-        const trimmed = {
-          ...mva,
-          feature: { ...mva.feature, result_summary: null, draw_mode: false },
-          unsupervised: {
-            ...mva.unsupervised,
-            model_id: null, active_job_id: null,
-            model_ids_by_method: {}, active_jobs_by_method: {},
-          },
-          clustering:   { ...mva.clustering, model_id: null, active_job_id: null },
-          correlation:  { ...mva.correlation, last_result: null },
-          supervised:   { ...mva.supervised, model_id: null, active_job_id: null },
-        };
-        return { ...rest, mva: trimmed } as any;
+        // Not the undo history. Which of the multivariate results there still are, the server will say.
+        const { mva, peakHistory: _, ...rest } = s as any;
+        return { ...rest, mva: { ...mva, data_version: null } } as any;
       },
     },
   ),
 );
+
+/** The analysis in this window, without the user's preferences, as the server keeps it with the workspace. */
+export interface SavedAnalysis {
+  version: number;
+  state: Record<string, unknown>;
+}
+
+export function analysisState(): SavedAnalysis {
+  const { partialize, version } = useAppStore.persist.getOptions();
+  const state: Record<string, unknown> = { ...partialize!(useAppStore.getState()) };
+  for (const key of [...PREFERENCE_KEYS, "workspaceId"]) delete state[key];
+  return { version: version!, state };
+}
+
+/** A saved analysis as the state of this window; without one, an empty analysis. */
+export function analysisFrom(saved?: SavedAnalysis): AppStateData {
+  const { migrate, version } = useAppStore.persist.getOptions();
+  const state = saved && saved.version !== version ? migrate!(saved.state, saved.version) : saved?.state;
+  return { ...INITIAL, ...(state as Partial<AppStateData>) };
+}
