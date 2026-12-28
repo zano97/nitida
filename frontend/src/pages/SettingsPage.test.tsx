@@ -9,7 +9,10 @@ vi.hoisted(() => {
 });
 vi.mock("@/api/settings", () => ({ getCurrentSettings: async () => ({}), getPresets: async () => ({ presets: {} }) }));
 vi.mock("@/components/licensing/LicensePanel", () => ({ LicensePanel: () => null }));
-const { exit, shutdownApp } = vi.hoisted(() => ({ exit: vi.fn(async () => undefined), shutdownApp: vi.fn(async () => ({})) }));
+const { exit, shutdownApp, openExternal } = vi.hoisted(() => ({
+  exit: vi.fn(async () => undefined), shutdownApp: vi.fn(async () => ({})), openExternal: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/licenseStore", () => ({ openExternal }));
 vi.mock("@tauri-apps/plugin-process", () => ({ exit }));
 vi.mock("@/api/system", () => ({ shutdownApp }));
 
@@ -24,13 +27,21 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("says its version, and shows the licences of its components", async () => {
+it("says its version, and shows its license with the ones of its components", async () => {
   vi.stubGlobal("fetch", vi.fn(async (address: string) => ({ ok: true, text: async () => `text of ${address}` })));
   show();
   expect(screen.getByText(`Nitida v${version}`, { exact: false })).toBeTruthy();
   expect(fetch).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Licences of the components" }));
+  fireEvent.click(screen.getByRole("button", { name: "Licenses" }));
   expect(await screen.findByText("text of /licences.txt")).toBeTruthy();
+});
+
+it("says whose it is, that it is open source without a warranty, and leads to the source code", () => {
+  show();
+  expect(screen.getByText("© 2026 Michele Zanotti", { exact: false })).toBeTruthy();
+  expect(screen.getByText(/open source.*Affero General Public License, version 3\. It comes with no warranty/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Source code" }));
+  expect(openExternal).toHaveBeenCalledWith("https://github.com/zano97/nitida");
 });
 
 it("quits the whole program, not only its engine", async () => {

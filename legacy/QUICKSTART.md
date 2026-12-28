@@ -1,4 +1,4 @@
-> This page is about the old Streamlit app (`legacy/`). For Nitida see [`README.md`](README.md).
+> This page is about the old Streamlit app in this folder. For Nitida see [`README.md`](../README.md).
 
 # 🚀 Quick Start Guide
 
@@ -131,8 +131,8 @@ Your browser will open automatically to `http://localhost:8501`
 
 ## 📚 Next Steps
 
-- Read the full [README](README.md)
-- Check [CONTRIBUTING](CONTRIBUTING.md) to add features
+- Read the full [README](../README.md)
+- Check [CONTRIBUTING](../CONTRIBUTING.md) to add features
 - Join discussions on GitHub Issues
 
 ## 💾 Save Your Settings

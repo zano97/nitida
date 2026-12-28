@@ -1,5 +1,5 @@
 """
-Write frontend/public/licences.txt: what Nitida is made of, with the licences.
+Write frontend/public/licences.txt: the licence of Nitida, what it is made of, and the licences of that.
 
     python scripts/licences.py        with the Python of the backend, after "npm install" in frontend
 
@@ -20,6 +20,18 @@ FILE = ROOT / "frontend" / "public" / "licences.txt"
 OWN = ROOT / "scripts" / "licences"         # texts of what comes from neither pip nor npm
 # npm packages without the text, and one of the same authors that has it.
 SAME_AUTHORS = {"@radix-ui": "@radix-ui/react-dialog", "react-remove-scroll-bar": "react-remove-scroll"}
+NITIDA = """\
+Nitida
+Copyright (C) 2026 Michele Zanotti
+
+Nitida is free software: you can redistribute it and/or modify it under the terms of version 3 of the GNU Affero
+General Public License as published by the Free Software Foundation.
+
+Nitida is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
+of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the license below for more details.
+
+The source code of Nitida is at https://github.com/zano97/nitida
+"""
 A_LICENCE = re.compile(r"(licen[cs]e|copying|notice|copyright)[^/]*$", re.I)
 
 
@@ -101,9 +113,11 @@ def main():
     same = {}                               # many share the very same text
     for name, address, licence, text in components:
         same.setdefault(re.sub(r"\s+", " ", text) or name, (text, []))[1].append(f"{name}   {licence}   {address}".rstrip())
-    parts = ["Nitida contains these components. Thank you to everybody who made them.\n"]
+    line = "=" * 100 + "\n"
+    parts = [NITIDA, line + (ROOT / "LICENSE").read_text("utf-8"),
+             line + "Nitida contains these components. Thank you to everybody who made them.\n"]
     for text, names in same.values():
-        parts.append("=" * 100 + "\n" + "\n".join(names) + (f"\n\n{text}\n" if text else "\n"))
+        parts.append(line + "\n".join(names) + (f"\n\n{text}\n" if text else "\n"))
     FILE.write_text("\n".join(parts), "utf-8")
     without = [name for name, _, _, text in components if not text]
     print(f"{len(components)} components, {len(same)} texts, {FILE.stat().st_size / 1000:.0f} kB; without a text: {', '.join(without) or 'none'}")

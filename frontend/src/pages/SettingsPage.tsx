@@ -12,8 +12,11 @@ import { LicensePanel } from "@/components/licensing/LicensePanel";
 import { getCurrentSettings } from "@/api/settings";
 import { shutdownApp } from "@/api/system";
 import { ENGINE_NAMES, plain, SHAPE_NAMES } from "@/components/map/modelText";
+import { openExternal } from "@/lib/licenseStore";
 import { enabledPeaks } from "@/lib/peakModel";
 import { useAppStore } from "@/store/appStore";
+
+const SOURCE = "https://github.com/zano97/nitida";
 
 /** As when its window is closed: the shell stops the engine, which saves the open analyses first.
  *  window.close() is not enough: a Mac ignores it in a window that the page has not opened itself. */
@@ -85,10 +88,18 @@ export function SettingsPage() {
               <br />
               Local-first Raman analysis suite
               <br />
-              © 2026 Michele Zanotti · All rights reserved
+              © 2026 Michele Zanotti
               <br />
               <span style={{ color: "var(--accent-ink)" }}>support.nitida@gmail.com</span>
             </div>
+            <p className="mt-3" style={{ fontSize: "var(--fs-xs)", color: "var(--ink-muted)", lineHeight: 1.6 }}>
+              Nitida is open source. You may use, change and share it under the GNU Affero General Public License,
+              version 3. It comes with no warranty.{" "}
+              <a href={SOURCE} className="text-accent-ink underline-offset-4 hover:underline"
+                onClick={(e) => { e.preventDefault(); void openExternal(SOURCE); }}>
+                Source code
+              </a>
+            </p>
             <div className="mt-4 flex items-center justify-between border-t pt-3.5">
               <Licences />
               <Button

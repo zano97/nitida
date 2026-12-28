@@ -130,7 +130,7 @@ if [ "$FRONTEND_ONLY" -eq 0 ]; then
   source .venv/bin/activate
   (
     cd backend && \
-    python -m uvicorn main:app --reload --host 0.0.0.0 --port 8000 2>&1 \
+    python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000 2>&1 \
       | sed $'s/^/\033[0;34m[backend]\033[0m /'
   ) &
   PIDS+=($!)

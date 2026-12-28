@@ -5,6 +5,7 @@ import {
   customerPortalUrl,
   isAllowed,
   openCustomerPortal,
+  openFreeLicense,
   type LicenseState,
   type LicenseStatus,
 } from "@/api/license";
@@ -23,15 +24,15 @@ const COPY: Record<LicenseState, { eyebrow: string; lead: string }> = {
   GRACE: { eyebrow: "License · Offline", lead: "Reconnect soon to keep your license active." },
   UNLICENSED: {
     eyebrow: "Activation · Required",
-    lead: "Enter your license key to unlock Nitida. You received it by email after subscribing.",
+    lead: "Enter your license key to unlock Nitida. No key yet? It is free: you pay what you want, even nothing.",
   },
   EXPIRED: {
     eyebrow: "License · Expired",
-    lead: "Your subscription has lapsed. Renew from the customer portal, then re-enter the key.",
+    lead: "This license key has expired. Get a new one for free, or renew your plan in the customer portal.",
   },
   REVOKED: {
     eyebrow: "License · Revoked",
-    lead: "This license was revoked. Contact support or check the customer portal.",
+    lead: "This license key is no longer valid, as happens when a plan ends. Get a new one for free, or write to us.",
   },
   NEEDS_RECONNECT: {
     eyebrow: "License · Reconnect",
@@ -45,11 +46,11 @@ const COPY: Record<LicenseState, { eyebrow: string; lead: string }> = {
     eyebrow: "Activation · Invalid",
     lead: "That key wasn't recognized for this product. Check it and try again.",
   },
-  MISCONFIGURED: {
-    eyebrow: "License · Setup",
-    lead: "Licensing isn't configured (missing Polar organization id). This is a build issue.",
-  },
+  NOT_NEEDED: { eyebrow: "License · Not needed", lead: "This copy needs no license key." },
 };
+
+/** The states in which a new key is the way on. */
+const NEEDS_A_KEY: ReadonlySet<LicenseState> = new Set(["UNLICENSED", "EXPIRED", "REVOKED", "INVALID"]);
 
 export function ActivationScreen({ status, onActivated }: ActivationScreenProps) {
   const [key, setKey] = useState("");
@@ -239,6 +240,12 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
           >
             {busy ? "Validating…" : "Activate"} <ArrowRight size={15} />
           </button>
+
+          {NEEDS_A_KEY.has(result.state) && (
+            <button type="button" className="btn block" onClick={() => void openFreeLicense()} style={{ marginTop: 10 }}>
+              Get your free license <ExternalLink size={14} />
+            </button>
+          )}
 
           <div
             style={{

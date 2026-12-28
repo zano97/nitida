@@ -2,7 +2,9 @@
 name = "nitida"
 version = "2.2.0"
 description = "Nitida — Raman Analysis Suite"
-authors = ["Zanotti Lab · KU Leuven"]
+authors = ["Michele Zanotti <support.nitida@gmail.com>"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/zano97/nitida"
 edition = "2021"
 rust-version = "1.77.2"
 

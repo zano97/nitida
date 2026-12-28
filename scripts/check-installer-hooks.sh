@@ -59,7 +59,7 @@ Unicode true
 !include LogicLib.nsh
 !include FileFunc.nsh
 
-!define MANUFACTURER   "Zanotti Lab KU Leuven"
+!define MANUFACTURER   "nitida"
 !define PRODUCTNAME    "Nitida"
 !define MAINBINARYNAME "nitida"
 !define INSTALLMODE    "currentUser"

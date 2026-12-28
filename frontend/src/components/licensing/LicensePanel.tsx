@@ -24,7 +24,7 @@ const STATE_PRESENTATION: Record<LicenseState, { label: string; variant: StateVa
   NEEDS_RECONNECT: { label: "Reconnect", variant: "warn" },
   DEVICE_LIMIT: { label: "Device limit", variant: "err" },
   INVALID: { label: "Invalid", variant: "err" },
-  MISCONFIGURED: { label: "Setup", variant: "err" },
+  NOT_NEEDED: { label: "Not needed", variant: "muted" },
 };
 
 export function LicensePanel() {
@@ -49,6 +49,15 @@ export function LicensePanel() {
   }
 
   const presentation = STATE_PRESENTATION[data.state] ?? STATE_PRESENTATION.UNLICENSED;
+  if (data.state === "NOT_NEEDED") {
+    return (
+      <Panel title="License key" right={<span className={`chip ${presentation.variant}`}>{presentation.label}</span>}>
+        <p style={{ fontSize: "var(--fs-sm)", color: "var(--ink-muted)", lineHeight: 1.6 }}>
+          This copy comes from the source code and needs no license key. Only the installers ask for one, and it is free.
+        </p>
+      </Panel>
+    );
+  }
   const rows: Array<[string, React.ReactNode]> = [
     ["Key", data.keyDisplay ? <span className="mono">{data.keyDisplay}</span> : "—"],
     ["Customer", data.customerName ?? "—"],

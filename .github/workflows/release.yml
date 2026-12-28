@@ -223,16 +223,15 @@ jobs:
           path: pictures
           retention-days: 14
 
-  # Mirror the freshly-built installers to the PUBLIC releases repo so the site
-  # and customers can download them (the source repo is private, so its release
-  # assets aren't publicly downloadable). Requires a PAT with contents:write on
+  # Mirror the freshly-built installers to the releases repo: the site and the
+  # updater of every installed copy look there. Requires a PAT with contents:write on
   # zano97/nitida-releases, stored as the RELEASES_TOKEN secret.
   mirror-release:
     needs: [may-publish, build, try-app]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && !endsWith(github.ref_name, '-test')
     steps:
-      - name: Download installers from the (private) build release
+      - name: Download installers from the build release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -249,8 +248,8 @@ jobs:
           fi
           TAG="${{ github.ref_name }}"
           # The updater manifest (latest.json) was emitted with URLs pointing at
-          # the PRIVATE build repo + this tag. Rewrite them to the PUBLIC mirror's
-          # stable "latest" alias so the updater can fetch the signed artifacts.
+          # this repo + this tag. Rewrite them to the mirror's stable "latest"
+          # alias, where the updater fetches the signed artifacts.
           if [ -f assets/latest.json ]; then
             sed -i "s#${{ github.repository }}/releases/download/${TAG}#zano97/nitida-releases/releases/latest/download#g" assets/latest.json
             echo "rewritten latest.json:"; cat assets/latest.json
@@ -261,7 +260,7 @@ jobs:
           else
             gh release create "$TAG" assets/* --repo zano97/nitida-releases \
               --title "Nitida $TAG" --latest \
-              --notes "Nitida $TAG — desktop installers (macOS / Windows / Linux). Manage your license at the customer portal."
+              --notes "Nitida $TAG: installers for macOS, Windows and Linux. Source code: https://github.com/${{ github.repository }}/tree/$TAG"
           fi
 
   # After a REAL (non-draft) release, rebuild the marketing site so its Download

@@ -1,4 +1,4 @@
-> A checklist from the move away from the old Streamlit app. Nitida has changed since then: see [`README.md`](README.md).
+> A checklist from the move away from the old Streamlit app. Nitida has changed since then: see [`README.md`](../README.md).
 
 # Nitida — Feature parity checklist
 

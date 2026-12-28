@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: If Nitida helped your research, please cite it.
+type: software
+title: "Nitida: Raman spectroscopy analysis"
+abstract: >-
+  Raman spectroscopy analysis on your own computer: background subtraction, peak fitting, maps, multivariate
+  analysis, and an assistant that names the paper behind every reference value.
+authors:
+  - family-names: Zanotti
+    given-names: Michele
+repository-code: https://github.com/zano97/nitida
+url: https://nitida-raman.com
+license: AGPL-3.0-only
+keywords:
+  - Raman spectroscopy
+  - peak fitting
+  - hyperspectral imaging
+  - multivariate analysis
