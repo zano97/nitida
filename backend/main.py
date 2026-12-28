@@ -66,7 +66,7 @@ async def lifespan(app: FastAPI):
     print("Nitida backend shutting down...")        # last: it fails when nobody reads the output any more
 
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 
 app = FastAPI(
     title="Nitida API",

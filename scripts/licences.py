@@ -6,6 +6,7 @@ Write frontend/public/licences.txt: the licence of Nitida, what it is made of, a
 Settings shows the text. Run it again when a component is added or removed.
 """
 
+import html
 import json
 import re
 import sys
@@ -79,12 +80,22 @@ def of_python():
         yield f"{info['Name']} {package.version}", address, licence, text_of(files)
 
 
+def in_readme(folder):
+    """The text of a package that has it only at the end of its README, before the addresses of the links."""
+    readme = folder / "README.md"
+    parts = re.split(r"^(?:#+ *)?licen[cs]e *\n(?:-+ *\n)?", readme.read_text("utf-8") if readme.is_file() else "", flags=re.I | re.M)
+    return html.unescape(re.split(r"^\[.+\]: ", parts[-1], flags=re.M)[0]).strip() if len(parts) > 1 else ""
+
+
 def of_npm():
-    modules = ROOT / "frontend/node_modules"
-    left, seen = [(modules, name) for name in json.loads((ROOT / "frontend/package.json").read_text("utf-8"))["dependencies"]], {}
+    page = ROOT / "frontend"
+    modules = page / "node_modules"
+    left, seen = [(page, name) for name in json.loads((page / "package.json").read_text("utf-8"))["dependencies"]], {}
     while left:
         inside, name = left.pop()
-        folder = next((f / name for f in [inside / "node_modules", modules] if (f / name / "package.json").is_file()), None)
+        # Where Node looks for it: next to the package that needs it, then in every folder around that.
+        around = [inside, *(folder for folder in inside.parents if folder.is_relative_to(page))]
+        folder = next((f for a in around if ((f := a / "node_modules" / name) / "package.json").is_file()), None)
         if folder is None or folder in seen:
             continue
         package = seen[folder] = json.loads((folder / "package.json").read_text("utf-8"))
@@ -96,7 +107,7 @@ def of_npm():
             files = [f for f in sorted(place.iterdir()) if f.is_file() and A_LICENCE.search(f.stem) and not f.name.startswith(".")]
             if files:
                 break
-        yield f"{package['name']} {package['version']}", where, package.get("license", ""), text_of(files)
+        yield f"{package['name']} {package['version']}", where, package.get("license", ""), text_of(files) or in_readme(folder)
 
 
 def of_others():
