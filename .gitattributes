@@ -1,0 +1,2 @@
+# The same line endings everywhere: Git for Windows would change them, and scripts and some tests do not bear that.
+* text=auto eol=lf
