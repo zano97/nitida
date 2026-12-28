@@ -533,12 +533,12 @@ def test_http_upload_and_load_path_sniff_the_bom(client, tmp_path, monkeypatch):
     blob = codecs.BOM_UTF8 + frames_text(16, sep=",", header="Frame,{i}",
                                          eol="\r\n").encode("ascii")
     r = client.post("/api/data/upload",
-                    files={"file": ("BEC_Gr_2_excel.csv", blob, "text/csv")},
+                    files={"file": ("frames_excel.csv", blob, "text/csv")},
                     data={"data_format": "Auto"})
     assert r.status_code == 200, r.text
     assert r.json()["data_format"] == "Renishaw frame series (text, 4×4 map)"
 
-    p = tmp_path / "BEC_Gr_2_excel.csv"
+    p = tmp_path / "frames_excel.csv"
     p.write_bytes(blob)
     r = client.post("/api/data/load-path", json={"file_path": str(p)})
     assert r.status_code == 200, r.text
@@ -787,7 +787,7 @@ def test_max_lines_with_a_forced_map(tmp_path):
 # 5. HTTP flow (what the app actually calls)
 # ---------------------------------------------------------------------------
 
-def _upload(client, blob, name="BEC_Gr_2.txt", **data):
+def _upload(client, blob, name="frames.txt", **data):
     return client.post(
         "/api/data/upload",
         files={"file": (name, blob, "text/plain")},
@@ -817,7 +817,7 @@ def test_http_upload_frame_series_map(client):
 
 def test_http_upload_excel_csv_with_downsample(client):
     blob = frames_text(16, sep=",", header="Frame,{i}", eol="\r\n").encode("utf-8-sig")
-    r = _upload(client, blob, name="BEC_Gr_2_excel.csv", downsample="2")
+    r = _upload(client, blob, name="frames_excel.csv", downsample="2")
     assert r.status_code == 200, r.text
     assert r.json()["data_mode"] == "map"
     assert r.json()["num_spectra"] == 8  # 16 spectra → every 2nd

@@ -38,8 +38,16 @@ it("stays closed without a key where Polar is set up", async () => {
   expect(license.isAllowed(status.state)).toBe(false);
 });
 
+it.each([[429, "NEEDS_RECONNECT"], [500, "NEEDS_RECONNECT"], [503, "NEEDS_RECONNECT"], [404, "INVALID"], [422, "INVALID"]])(
+  "calls a key wrong only when Polar says so (answer %i)", async (answer, state) => {
+    const license = await load("an-organization");
+    vi.mocked(fetch).mockResolvedValue(new Response("{}", { status: answer }));
+    expect((await license.activateAndStore("NITIDA-A-RIGHT-KEY")).state).toBe(state);
+    expect(store.writeRecord).not.toHaveBeenCalled();
+  });
+
 it("is set up in the installers, and not in a copy that run.sh starts", () => {
-  // Without this line a release would open for everybody, and nothing else would tell.
+  // Without this line a release would open for everybody. release.yml looks for it in the finished page too.
   expect(settings(".env.production")).toMatch(new RegExp(`^${ORGANIZATION}=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`, "m"));
   expect(settings(".env.development")).not.toContain(ORGANIZATION);
 });

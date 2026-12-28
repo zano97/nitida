@@ -175,8 +175,8 @@ export function LicensePanel() {
           lineHeight: 1.6,
         }}
       >
-        Licenses are issued and managed by Polar. Removing the key from this device frees a seat —
-        re-enter it here or on another machine. Manage billing and seats from the customer portal.
+        Polar issues and checks the keys. Removing the key deletes it from this computer only: you can enter it
+        again, here or on another one.
       </p>
     </Panel>
   );

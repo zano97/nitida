@@ -12,6 +12,7 @@ import {
 
 interface ActivationScreenProps {
   status: LicenseStatus;
+  /** Looks at the stored key again: after a new one was entered, or when there may be a connection. */
   onActivated: () => void;
 }
 
@@ -240,6 +241,12 @@ export function ActivationScreen({ status, onActivated }: ActivationScreenProps)
           >
             {busy ? "Validating…" : "Activate"} <ArrowRight size={15} />
           </button>
+
+          {status.state === "NEEDS_RECONNECT" && (
+            <button type="button" className="btn block" onClick={onActivated} style={{ marginTop: 10 }}>
+              Try again with the saved key
+            </button>
+          )}
 
           {NEEDS_A_KEY.has(result.state) && (
             <button type="button" className="btn block" onClick={() => void openFreeLicense()} style={{ marginTop: 10 }}>

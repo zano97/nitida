@@ -51,7 +51,7 @@ echo "║   FastAPI backend + React frontend launcher   ║"
 echo "╚═══════════════════════════════════════════════╝"
 echo -e "${NC}"
 
-# --- Find a Python 3.12+ interpreter (scikit-learn needs it) ---
+# --- Find Python 3.12, 3.13 or 3.14: some libraries have no package for the others ---
 PYTHON=""
 for candidate in python3.12 python3.13 python3.14 python3; do
   if command -v "$candidate" >/dev/null 2>&1; then
@@ -59,7 +59,7 @@ for candidate in python3.12 python3.13 python3.14 python3; do
     if [ -n "$version" ]; then
       major=$(echo "$version" | cut -d' ' -f1)
       minor=$(echo "$version" | cut -d' ' -f2)
-      if [ "$major" -ge 3 ] && [ "$minor" -ge 12 ]; then
+      if [ "$major" -eq 3 ] && [ "$minor" -ge 12 ] && [ "$minor" -le 14 ]; then
         PYTHON="$candidate"
         break
       fi
@@ -68,14 +68,21 @@ for candidate in python3.12 python3.13 python3.14 python3; do
 done
 
 if [ -z "$PYTHON" ]; then
-  echo -e "${RED}✗ Python 3.12+ not found. Please install Python 3.12 or newer.${NC}"
+  echo -e "${RED}✗ Python 3.12, 3.13 or 3.14 not found. Please install one of them.${NC}"
   exit 1
 fi
 echo -e "${GREEN}✓ Using $($PYTHON --version)${NC}"
 
+# --- Is something else on the port? The page would talk to the engine of the installed app ---
+if [ "$FRONTEND_ONLY" -eq 0 ] \
+  && "$PYTHON" -c "import socket, sys; sys.exit(socket.socket().connect_ex(('127.0.0.1', 8000)) != 0)"; then
+  echo -e "${RED}✗ Port 8000 is in use. Close Nitida, or whatever uses it, and start again.${NC}"
+  exit 1
+fi
+
 # --- Venv setup ---
 if [ "$SKIP_INSTALL" -eq 0 ] && [ "$FRONTEND_ONLY" -eq 0 ]; then
-  if [ ! -d .venv ]; then
+  if [ ! -f .venv/bin/activate ]; then
     echo -e "${YELLOW}Creating virtual environment…${NC}"
     "$PYTHON" -m venv .venv
   fi
@@ -112,8 +119,11 @@ cleanup() {
       kill "$pid" 2>/dev/null || true
     fi
   done
-  # Small grace period
-  sleep 0.5
+  # Up to five seconds to finish
+  for _ in $(seq 1 20); do
+    kill -0 "${PIDS[@]}" 2>/dev/null || break
+    sleep 0.25
+  done
   for pid in "${PIDS[@]}"; do
     if kill -0 "$pid" 2>/dev/null; then
       kill -9 "$pid" 2>/dev/null || true
@@ -121,17 +131,19 @@ cleanup() {
   done
   echo -e "${GREEN}Done. ${NC}"
 }
-trap cleanup INT TERM EXIT
+trap cleanup EXIT
+trap exit INT TERM
 
 # --- Start backend ---
 if [ "$FRONTEND_ONLY" -eq 0 ]; then
   echo -e "${BLUE}→ Starting backend on http://localhost:8000${NC}"
   # shellcheck disable=SC1091
   source .venv/bin/activate
+  # "exec", so that the number kept for the end is the one of the engine itself
   (
     cd backend && \
-    python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000 2>&1 \
-      | sed $'s/^/\033[0;34m[backend]\033[0m /'
+    exec python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000 \
+      > >(sed $'s/^/\033[0;34m[backend]\033[0m /') 2>&1
   ) &
   PIDS+=($!)
 
@@ -149,8 +161,9 @@ fi
 if [ "$BACKEND_ONLY" -eq 0 ]; then
   echo -e "${BLUE}→ Starting frontend on http://localhost:5173${NC}"
   (
-    cd frontend && npm run dev 2>&1 \
-      | sed $'s/^/\033[0;35m[frontend]\033[0m /'
+    cd frontend && \
+    exec node node_modules/vite/bin/vite.js \
+      > >(sed $'s/^/\033[0;35m[frontend]\033[0m /') 2>&1
   ) &
   PIDS+=($!)
 

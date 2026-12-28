@@ -50,13 +50,13 @@ class SessionClient:
 
 @pytest.fixture()
 def client() -> SessionClient:
-    return SessionClient(TestClient(app))
+    return SessionClient(TestClient(app, base_url="http://localhost"))
 
 
 @pytest.fixture()
 def running() -> SessionClient:
     """The program goes on between two requests, for what it does in the background."""
-    with TestClient(app) as inner:
+    with TestClient(app, base_url="http://localhost") as inner:
         yield SessionClient(inner)
 
 

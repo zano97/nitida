@@ -122,6 +122,8 @@ async function polar(path: string, payload: Record<string, unknown>): Promise<Po
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ organization_id: ORG_ID, ...payload }),
   });
+  // Polar is down or has too much to do. That says nothing about the key: it counts as having no connection.
+  if (res.status === 429 || res.status >= 500) throw new Error(`Polar answers ${res.status}`);
   const body = await res.json().catch(() => ({}));
   return { res, body };
 }
@@ -183,7 +185,7 @@ export async function activateAndStore(rawKey: string): Promise<LicenseStatus> {
     return await persist(key, activationId, body, serverNow(res));
   } catch {
     // Activation needs connectivity.
-    return { ...bare("NEEDS_RECONNECT"), message: "couldn't reach Polar — check your connection" };
+    return { ...bare("NEEDS_RECONNECT"), message: "the key could not be checked — check your connection, or try again in a few minutes" };
   }
 }
 
@@ -215,9 +217,9 @@ export async function getLicenseStatus(): Promise<LicenseStatus> {
         return bare("INVALID");
       }
       if (res.ok) return await persist(rec.key, rec.activationId, body, serverNow(res));
-      // 5xx etc. — fall through to offline handling.
+      // Any other refusal — fall through to offline handling.
     } catch {
-      // network down — fall through to offline handling
+      // Network or Polar down — fall through to offline handling.
     }
     // Offline while a recheck is due.
     if (rollback) return fromRecord(rec, "NEEDS_RECONNECT", true);

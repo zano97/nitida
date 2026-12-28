@@ -2,9 +2,11 @@
 Nitida - FastAPI Backend Server
 
 Modes:
-- Development (default, run via ./run.sh): CORS permissive, Vite serves the frontend on :5173.
-- Bundled production (SPECTRA_BUNDLED=1, set by backend/sidecar.py): the engine of the desktop
-  app. It answers the app on this computer only.
+- Development (default, run via ./run.sh): Vite serves the frontend on :5173.
+- Bundled production (SPECTRA_BUNDLED=1, set by backend/sidecar.py): the engine of the desktop app.
+
+It opens any file by its path and asks for no password, so in both it can be reached from this computer
+only, and it refuses the pages of web sites.
 """
 
 import asyncio
@@ -161,7 +163,7 @@ class SessionMiddleware:
             return await self.app(scope, receive, send)
         manager, headers = get_session_manager(), Headers(scope=scope)
         origin = headers.get("Origin")
-        if BUNDLED and origin and origin not in (*ORIGINS, f"http://{headers.get('Host')}"):
+        if origin and origin not in (*ORIGINS, f"http://{headers.get('Host')}"):
             # CORS only keeps the answer from the page of a web site: a file that it sends would
             # become a workspace all the same.
             return await JSONResponse({"detail": "Only Nitida can use this."}, 403)(scope, receive, send)
@@ -196,10 +198,9 @@ class SessionMiddleware:
 
 app.add_middleware(SessionMiddleware)
 
-if BUNDLED:
-    # Any page in a browser can send requests to 127.0.0.1 under a name of its own (DNS
-    # rebinding), and the list of workspaces tells it the ids. Added last: it comes first.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+# Any page in a browser can send requests to 127.0.0.1 under a name of its own (DNS
+# rebinding), and the list of workspaces tells it the ids. Added last: it comes first.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
 
 # Include routers

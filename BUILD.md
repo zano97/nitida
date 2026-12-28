@@ -30,7 +30,11 @@ npm run tauri:build -- --config '{"bundle":{"createUpdaterArtifacts":false}}'   
 The installers are then in `frontend/src-tauri/target/release/bundle/`. The option leaves out the files for the updater:
 they have to be signed with the private key of Nitida, which is not in this repository.
 
-`python scripts/try_engine.py backend/dist/nitida-backend` tries every part of the packed engine.
+In the main folder, with the same `.venv`, `python scripts/try_engine.py backend/dist/nitida-backend` tries every part of
+the packed engine.
+
+On an external disk (exFAT) macOS writes a `._…` file next to every file, and one in `frontend/src-tauri/capabilities/`
+stops the build. Delete them first: `find frontend/src-tauri -name '._*' -delete`.
 
 An installer built like this asks for a license key, as the published ones do. Without the line
 `VITE_POLAR_ORGANIZATION_ID` in `frontend/.env.production` it does not.
@@ -38,16 +42,23 @@ An installer built like this asks for a license key, as the published ones do. W
 ## A version of your own
 
 You may change Nitida and publish the result under the same license. Change these too, so that nobody takes your version
-for the original, and the original does not replace yours:
+for the original, and the two can live on one computer:
 
 | What | Where |
 |---|---|
-| Name and logo | `productName`, `identifier` and `copyright` in `frontend/src-tauri/tauri.conf.json`; the pictures with `npm run tauri icon <your logo>.png` in `frontend/` |
-| Folder of the saved analyses | `one.nitida` in `backend/services/workspaces.py` |
-| Updates | `plugins.updater` in `frontend/src-tauri/tauri.conf.json`: your address and your public key (`npx tauri signer generate`). With the ones of Nitida your app offers the original as its update |
-| License key | The `VITE_POLAR_…` lines in `frontend/.env.production`: take them out, or put in your own |
+| Name and logo | In `frontend/src-tauri/tauri.conf.json`: `productName`, `identifier`, `longDescription` and the `title` of the window. The icons of the app: `npm run tauri icon <your logo>.png` in `frontend/`. The pages: `git grep -w Nitida frontend/src frontend/index.html`, the drawing in `frontend/src/components/brand/Logo.tsx`, and `frontend/public/favicon.svg` |
+| Copyright | Leave `© 2026 Michele Zanotti` where it stands (`copyright` in `tauri.conf.json`, *Settings → About*, the start page, `README.md`) and add your own name. Say there too that yours is a changed version, and since when: the license wants both (sections 4 and 5) |
+| Name of the program file | Add `"mainBinaryName": "your-name"` to `tauri.conf.json`. Without it the file is called `nitida`, whatever `productName` says: Ubuntu does not install your version next to the original, and the Windows installer of each closes the other |
+| Name of the engine | `git grep nitida-backend`, and `"app": "Nitida"` in `backend/main.py` and in `probe_port` of `frontend/src-tauri/src/lib.rs`. Without it your version and the original end each other's engine, and one goes on with the saved analyses of the other. Both use port 8000: only one can be open at a time, and the second one says so |
+| Windows installer | `NITIDA_PRODUCTNAME` in `frontend/src-tauri/installer-hooks.nsh` and `PRODUCTNAME` in `scripts/check-installer-hooks.sh`: the same as `productName`. Otherwise the installer is not built |
+| Folder of the saved analyses | `one.nitida` in `backend/services/workspaces.py`: the same as your `identifier`, because the uninstaller of Windows deletes the folder with that name when somebody asks for it |
+| Updates | `plugins.updater` in `tauri.conf.json`: your address and your public key (`npx tauri signer generate` in `frontend/`). With the ones of Nitida your app offers the original as its update. Without updates of your own write `"endpoints": []` and leave the rest: without the block the app does not start |
+| License key | The `VITE_POLAR_…` lines in `frontend/.env.production`: take them out, together with the last test in `frontend/src/api/license.test.ts`. Or put in your own, and in `FREE_LICENSE_URL` in `frontend/src/api/license.ts` the page where people get a key |
 | Support address | `git grep support.nitida@gmail.com` |
 | Link to the source code | `git grep github.com/zano97/nitida`. The license wants it to lead to the source code of *your* version |
+| Releases | If you build with `.github/workflows/release.yml`: in it `zano97/nitida-releases` and the step that looks for the id of the license key, and your own [secrets](DISTRIBUTION.md#settings-and-secrets) |
+
+The tests and `scripts/try_app.py` hold some of these names too: change them along.
 
 ## Windows installer hooks
 
@@ -66,12 +77,15 @@ template and lets us splice macros into it via
 | `NSIS_HOOK_PREUNINSTALL` | the same, before the uninstaller starts deleting |
 
 The sidecar is the point. `tauri-plugin-updater` ends `install_inner()` with
-`std::process::exit(0)`, so `RunEvent::Exit` never fires and `lib.rs` never
-calls `stop_backend()`. `nitida-backend.exe` outlives the app, keeps
+`std::process::exit(0)`, so `RunEvent::Exit` never fires. Up to 2.1.4
+`nitida-backend.exe` therefore outlived the app and kept
 `$INSTDIR\nitida-backend\*.dll` open, and the next installer's `File`
-instructions cannot overwrite them — the install section aborts and the machine
-collects one more orphan per attempt (that is the 2.1.4 Windows bug). Tauri's
-stock template already closes the GUI exe for us
+instructions could not overwrite them: the install section aborted, and the
+machine collected one more orphan per attempt. Since 2.1.5 the page stops the
+engine before the update (`prepare_shutdown` in `lib.rs`), and a job object ends
+it together with the app. The hooks are for computers that still have such an
+orphan, and for the day when both fail. Tauri's stock template already closes the
+GUI exe for us
 (`!insertmacro CheckIfAppIsRunning` right after the hook) but knows nothing
 about the sidecar. Note the GUI exe is **`nitida.exe`**, lowercase: Tauri's
 `${MAINBINARYNAME}` is the *cargo crate name* (`Cargo.toml` → `name = "nitida"`),
@@ -90,8 +104,8 @@ three things that template could change: the hook insertion points, the
 line-numbered map of where it lands, plus `!error` guards that fail the build
 loudly if `MAINBINARYNAME` is out of scope at expansion time or if `UNINSTKEY`
 stops matching the registry path the stale-key cleanup hardcodes. Diff
-the new template (`tauri-apps/tauri`, `crates/tauri-bundler/src/windows/nsis/
-installer.nsi`) against the map in the header before shipping an upgrade.
+the new template (`tauri-apps/tauri`,
+`crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi`) against the map in the header before shipping an upgrade.
 
 **Verifying it compiled and ran.** Run the preprocessor locally — this is the
 real gate, and it is fast:
@@ -104,11 +118,10 @@ scripts/check-installer-hooks.sh
 It feeds the hooks file to `makensis -PPO` inside a harness that reproduces the
 defines Tauri has in scope at the insertion points, with `nsis_tauri_utils`
 stubbed (that plugin is a Windows DLL). It asserts the file is included, that
-**both** hook macros expand with `MAINBINARYNAME=nitida` (lowercase — a capital
-`N` would mean someone set `mainBinaryName` or renamed the crate, and the hooks
-would be killing a process that no longer exists), that the kills land in the
-installer *and* the uninstaller, and that the stale-key cleanup is reached from
-`.onGUIInit`. It also fails if the file stops being pure ASCII: NSIS reads a
+**both** hook macros expand, that the kills land in the installer *and* the
+uninstaller, and that the stale-key cleanup is reached from `.onGUIInit`. The
+names in the harness are its own: it does not read `tauri.conf.json` or
+`Cargo.toml`. It also fails if the file stops being pure ASCII: NSIS reads a
 BOM-less include in the platform code page, so a stray em dash aborts the
 compile on one OS and is silent mojibake on another.
 
@@ -117,25 +130,25 @@ The two failures it catches that nothing else does: a macro renamed so Tauri's
 perfectly green Windows build — and a guard that never fires because the macro
 was never expanded.
 
-**What the Windows CI job can and cannot tell you.** `tauri-bundler` prints
-*none* of makensis's output: the log jumps straight from
+**What the Windows CI job can and cannot tell you.** Tauri runs makensis with
+`-V1`, which prints errors only: the log jumps straight from
 `Running makensis to produce …_x64-setup.exe` to the next bundler step, minutes
-later. The `[nitida-hooks]` `!warning` markers are therefore **invisible in CI** —
-do not look for them there (an earlier version of this document said to; it was
-wrong). What the job does prove is that makensis accepted the script, because a
-syntax error or an `!error` guard aborts the bundle: if the log later lists
+later, and the `[nitida-hooks]` `!warning` markers are **invisible in CI**. When
+an `!error` guard stops the build, its text is in the log, just before
+`Failed to bundle app with makensis`. The job also proves that makensis accepted
+the script, because a syntax error aborts the bundle too: if the log later lists
 `bundle\nsis\Nitida_<version>_x64-setup.exe`, the hooks compiled. That is the
 **version from `tauri.conf.json`, not the tag** — tag `v2.1.5-test` still
 produces `Nitida_2.1.5_x64-setup.exe`.
 
-Raising the verbosity does not help enough to be worth it: `--verbose` on the
-tauri-action `args` maps to `-V4`, which adds a line per `File` — about 600 of
-them for the one-dir sidecar.
+To see the markers, add `--verbose` to the tauri-action `args` of a `-test`
+build: makensis then runs with `-V3`. With `-vv` it is `-V4`, which adds a line
+per `File`, about 600 of them for the engine.
 
 `matrix.fail-fast` is `false`: when the Windows build breaks, macOS and Linux still
-upload, and the release in this repository has no Windows files. Customers do not get
-it, because `mirror-release` needs every build. Always check the job, not only the
-release page.
+upload, and the public release in this repository has no Windows files. The website and
+the installed copies do not get it, because `mirror-release` needs every build. Look at
+the job, not only at the release page, and delete that release.
 
 **The static check** (`cd frontend && npx vitest run src/lib/installerHooks.test.ts`)
 runs everywhere, with no NSIS installed. It verifies the hook is registered, the
@@ -152,22 +165,22 @@ If `tauri.conf.json` names a hook file that is not in the tree, Tauri dies in
 The updater goes by the version in `frontend/src-tauri/tauri.conf.json`, and
 everything else must say the same: `frontend/package.json`,
 `frontend/package-lock.json` (twice), `frontend/src-tauri/Cargo.toml`,
-`frontend/src-tauri/Cargo.lock` (package `nitida`) and `VERSION` in
-`backend/main.py`. `tests/test_smoke.py` compares them; the page reads its own
-from `package.json`.
+`frontend/src-tauri/Cargo.lock` (package `nitida`), `VERSION` in
+`backend/main.py` and `CITATION.cff` (there with the date). `tests/test_smoke.py`
+compares them; the page reads its own from `package.json`.
 
 ```bash
 # 1. change the version in those places, run the tests, commit
 cd backend && python -m pytest tests -q && cd ../frontend && npx vitest run && npm run lint
 
 # 2. a draft of all the installers, to be tried and then deleted
-git tag v2.2.0-test && git push origin v2.2.0-test
+git tag v2.3.0-test && git push origin v2.3.0-test
 
-# 3. the release: published, mirrored to the public repository, offered by the updater
-git tag v2.2.0 && git push origin v2.2.0
+# 3. the release: published here, copied to nitida-releases, offered by the updater
+git tag v2.3.0 && git push origin v2.3.0
 ```
 
-`release.yml` tries what it has built, and publishes nothing when that fails:
+`release.yml` tries what it has built, and brings nothing to `nitida-releases` when that fails:
 `scripts/try_engine.py` uses every part of the packaged engine on the three
 systems, and `scripts/try_app.py` installs the new version over the published
 one while that is open, uses it and removes it, on Windows and on two versions
@@ -183,4 +196,4 @@ Accelerate in the form that came with macOS 13.3 (`minimumSystemVersion` in
 ## Not used any more
 
 `scripts/setup-*`, `scripts/build-*`, `scripts/prewarm-numba-cache.py`, `scripts/entitlements.plist` and
-`backend/launcher.py` packed the first versions with Nuitka.
+`backend/launcher.py` packed the versions before the desktop app of today, at first with Nuitka, then with PyInstaller.

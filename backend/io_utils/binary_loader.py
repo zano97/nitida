@@ -801,8 +801,8 @@ def _load_wxd(path: str) -> LoadResult:
         axis, spectra, xpos, ypos, meta = read_wxd(path)
     except WxdError as e:
         raise UnsupportedBinaryFormat(
-            f"{e} Se il file non viene letto: in WiRE usa il Batch File "
-            f"Converter per convertirlo in .wdf, oppure esporta come .txt."
+            f"{e} In WiRE, convert the file to .wdf with the Batch File "
+            f"Converter, or export it as .txt."
         ) from e
     label = "Renishaw WXD (WiRE 2/3)"
     m = spectra.shape[0]

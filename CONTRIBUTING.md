@@ -23,15 +23,15 @@ one way to get there.
 1. For more than a small correction open an issue first, so that nobody works in vain.
 2. Start Nitida from the source code, as the [README](README.md#run-it-from-the-source-code) says.
 3. Add a test that fails without your change: in `backend/tests` for the engine, next to the file for the page.
-4. Run `make test`.
-5. Open a pull request to `main`. GitHub runs the same tests on Linux and Windows, and checks that
-   the desktop app compiles.
+4. Run `make test`, or on Windows the [commands in the README](README.md#how-it-is-made).
+5. Open a pull request to `main`. GitHub runs the tests of the engine on Linux and Windows and those of the page on
+   Linux, and checks that the desktop app compiles.
 
 Two things to know:
 
 - **A new library** needs a license that allows both the AGPL and a commercial license: MIT, BSD, Apache-2.0 and MPL-2.0
-  do, GPL and AGPL do not. Name it in `backend/requirements.txt` or `frontend/package.json`, run `scripts/licences.py`,
-  and commit the new `frontend/public/licences.txt`.
+  do, GPL and AGPL do not. Name it in `backend/requirements.txt` or `frontend/package.json`, install it, run
+  `.venv/bin/python scripts/licences.py`, and commit the new `frontend/public/licences.txt`.
 - **A reference value of the assistant** (`backend/ai/bands.py`) needs the paper it comes from, with its DOI, in
   `backend/ai/references.py`.
 
@@ -40,9 +40,12 @@ Two things to know:
 Nitida is open source under the [AGPL-3.0](LICENSE). Michele Zanotti also offers commercial licenses to those who cannot
 publish their source code. For both to stay possible, by sending a contribution you agree to this:
 
-1. You wrote it yourself, or you have the right to hand it in. If you wrote it as part of your job, your employer agrees.
+1. You wrote it yourself, or you have the right to give it on the terms below. If a part comes from somebody else, name
+   the author and the license in the pull request; code under the GPL or AGPL of others cannot go in. If you wrote it as
+   part of your job, your employer agrees.
 2. It becomes part of Nitida under the GNU Affero General Public License, version 3.
-3. You give Michele Zanotti a permanent, worldwide, free and non-exclusive right to use, change and distribute it, and to
-   license it to others under other terms too, commercial ones included.
+3. You give Michele Zanotti a permanent, irrevocable, worldwide, free and non-exclusive right to use, copy, change and
+   distribute it, and to license it to others under other terms too, commercial ones included. This covers your copyright
+   and those patents of yours that the contribution needs, and the right can be passed on together with Nitida.
 
 What you wrote stays yours: you keep its copyright and may use it as you like.

@@ -110,7 +110,7 @@ def read(content):
 @pytest.fixture(scope="module")
 def exported():
     """(what the API says, the workbook) of a fit and of the map made with the same peaks."""
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
     client.headers["X-Session-ID"] = client.get("/api/status").headers["X-Session-ID"]
     load(client)
     prepare(client)

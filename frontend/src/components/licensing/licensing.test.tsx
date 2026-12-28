@@ -41,6 +41,35 @@ describe("the activation page", () => {
   });
 });
 
+describe("a saved key that has to be checked again", () => {
+  const answers = (...given: Array<Error | Response>) =>
+    vi.stubGlobal("fetch", vi.fn(async () => { const next = given.shift(); if (next instanceof Response) return next; throw next; }));
+  const open = async () => {
+    vi.stubEnv("VITE_POLAR_ORGANIZATION_ID", "an-organization");
+    vi.resetModules();                       // the settings are read when the module is loaded
+    const { LicenseGate: Gate } = await import("./LicenseGate");
+    const old = Date.now() - 20 * 86_400_000;
+    readRecord.mockResolvedValue({ key: "NITIDA-SAVED", status: "granted", expiresAt: null, lastServerTime: old, lastValidatedServerTime: old } as never);
+    render(<Gate><p>the program</p></Gate>);
+    return screen.findByRole("button", { name: "Try again with the saved key" });
+  };
+  afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); readRecord.mockResolvedValue(null); });
+
+  it("opens the program when the connection is back, without typing the key again", async () => {
+    answers(new Error("offline"), new Response('{"status": "granted"}'));
+    fireEvent.click(await open());
+    expect(await screen.findByText("the program")).toBeTruthy();
+  });
+
+  it("says so when the key is no longer known", async () => {
+    answers(new Error("offline"), new Response("{}", { status: 404 }));
+    fireEvent.click(await open());
+    expect(await screen.findByText(/wasn't recognized/)).toBeTruthy();
+    expect(freeKey()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Try again with the saved key" })).toBeNull();
+  });
+});
+
 describe("a copy from the source code", () => {
   it("opens at once, without the activation page", async () => {
     render(<LicenseGate><p>the program</p></LicenseGate>);
