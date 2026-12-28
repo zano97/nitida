@@ -167,7 +167,7 @@ class Run(NamedTuple):
 
 def analysed(count, step, body):
     content, centres = customer_map(count, step)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
     client.headers["X-Session-ID"] = client.get("/api/status").headers["X-Session-ID"]
     load(client, content)
     status = run(client, body)

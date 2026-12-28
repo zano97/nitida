@@ -285,11 +285,11 @@ describe("buildFitResultsXlsxRequest", () => {
     const body = buildFitResultsXlsxRequest(
       f,
       { method: "lmfit", peakShape: "lorentzian", sampleCoords: [2, 3.5], assignments: { 0: " D band " } },
-      "  BEC_Gr_2.txt ",
+      "  frames.txt ",
     );
     expect(body).toEqual({
       labels: ["D band", "G (literature)"],
-      data_label: "BEC_Gr_2.txt",
+      data_label: "frames.txt",
     });
   });
 

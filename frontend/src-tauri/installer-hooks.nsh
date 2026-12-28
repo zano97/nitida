@@ -15,30 +15,30 @@
 ; ALREADY has the broken 2.1.4 on it, so prefer obvious over clever.
 ;
 ; WHERE WE LAND IN Tauri's installer.nsi (template 2.11.x, cli 2.11.3)
-;    16  !include MUI2.nsh       -> LogicLib: ${If} ${Errors} ${FileExists} ...
-;    20  !include "utils.nsh"    -> CheckIfAppIsRunning
-;    29  !include "<this file>"  <-- TOP LEVEL. Nothing below exists yet.
-;    33+ !define PRODUCTNAME / MAINBINARYNAME / INSTALLMODE / UNINSTKEY ...
-;    67  Var PassiveMode
-;    91  !addplugindir ...         -> nsis_tauri_utils.dll becomes callable
-;   181  Page custom PageReinstall PageLeaveReinstall
-;   464  !insertmacro MUI_LANGUAGE -> MUI emits .onGUIInit; LangStrings exist
-;   471  Function .onInit        -> SetShellVarContext current + SetRegView 64
-;   632  Section Install
-;   636    !insertmacro NSIS_HOOK_PREINSTALL      <-- part A expands here
-;   639    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" ...
-;   770  Section Uninstall
-;   773    !insertmacro NSIS_HOOK_PREUNINSTALL    <-- part A expands here
-;   776    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" ...
+;    22  !include MUI2.nsh       -> LogicLib: ${If} ${Errors} ${FileExists} ...
+;    26  !include "utils.nsh"    -> CheckIfAppIsRunning
+;    35  !include "<this file>"  <-- TOP LEVEL. Nothing below exists yet.
+;    39+ !define PRODUCTNAME / MAINBINARYNAME / INSTALLMODE / UNINSTKEY ...
+;    73  Var PassiveMode
+;    97  !addplugindir ...         -> nsis_tauri_utils.dll becomes callable
+;   187  Page custom PageReinstall PageLeaveReinstall
+;   470  !insertmacro MUI_LANGUAGE -> MUI emits .onGUIInit; LangStrings exist
+;   477  Function .onInit        -> SetShellVarContext current + SetRegView 64
+;   638  Section Install
+;   642    !insertmacro NSIS_HOOK_PREINSTALL      <-- part A expands here
+;   645    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" ...
+;   776  Section Uninstall
+;   779    !insertmacro NSIS_HOOK_PREUNINSTALL    <-- part A expands here
+;   782    !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" ...
 ;
 ; THE ONE NSIS RULE THAT MAKES THIS WORK
 ; NSIS stores a !macro body verbatim and expands it at !insertmacro time, not
 ; at !include time. So code INSIDE our macros may use ${PRODUCTNAME},
 ; ${MAINBINARYNAME}, ${INSTALLMODE}, ${UNINSTKEY}, $PassiveMode, the $(...)
 ; LangStrings and the nsis_tauri_utils plugin, even though every one of those
-; is declared after line 29. Tauri leans on the same rule: utils.nsh is
-; included at line 20 -- earlier than us -- and its CheckIfAppIsRunning uses
-; ${INSTALLMODE} (defined at 39), ${PRODUCTNAME} (35) and $(appRunning) (464).
+; is declared after line 35. Tauri leans on the same rule: utils.nsh is
+; included at line 26 -- earlier than us -- and its CheckIfAppIsRunning uses
+; ${INSTALLMODE} (defined at 45), ${PRODUCTNAME} (41) and $(appRunning) (470).
 ; Code OUTSIDE a macro (the Var and the Function at the bottom) gets none of
 ; that, which is why the stale-key cleanup hardcodes its registry path -- and
 ; why the macro re-checks that hardcoded key against the real ${UNINSTKEY} at
@@ -53,16 +53,16 @@
 ; The GUI executable is deliberately NOT spelled out above. ${MAINBINARYNAME} is
 ; the CARGO crate name -- Cargo.toml says `name = "nitida"`, there is no [[bin]]
 ; and no mainBinaryName in tauri.conf.json, and since v2 the bundler no longer
-; renames the binary to productName (installer.nsi:909 "We used to use product
+; renames the binary to productName (installer.nsi:915 "We used to use product
 ; name as MAINBINARYNAME"). The shipped exe is therefore nitida.exe, lowercase,
 ; and a hardcoded "Nitida.exe" would only ever match because the plugin
 ; lowercases both sides. So the macros below use "${MAINBINARYNAME}.exe", the
-; same way installer.nsi:639 does -- they are macro bodies, so the define is in
+; same way installer.nsi:645 does -- they are macro bodies, so the define is in
 ; scope by the time it matters.
 
-; Markers for the Windows CI log -- see BUILD.md. !warning and not !echo,
-; because tauri-bundler runs makensis at -V3, which prints warnings but
-; suppresses !echo output.
+; Markers for scripts/check-installer-hooks.sh, and for a Windows build with
+; --verbose (makensis -V3) -- see BUILD.md. !warning and not !echo, because
+; -V3 prints warnings but suppresses !echo output.
 !warning "[nitida-hooks] installer-hooks.nsh included"
 
 ; ===========================================================================
@@ -98,7 +98,7 @@
   ; would be left with a live window and no backend. So we ask first and kill
   ; after, with Tauri's own policy and Tauri's own strings: silent installs
   ; never ask, and passive installs (/P -- the updater's mode) never ask.
-  ; Once we have asked, the macro at :639 finds nothing running and is a
+  ; Once we have asked, the macro at :645 finds nothing running and is a
   ; silent no-op, so the user still sees exactly one prompt.
   !if "${INSTALLMODE}" == "currentUser"
     nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
@@ -186,7 +186,7 @@ Function NitidaDropStaleUninstallKey
   ; MUI2 calls this from the .onGUIInit it generates (Interface.nsh:299-301),
   ; i.e. after Tauri's .onInit has run SetContext -- SetShellVarContext current
   ; and SetRegView 64 -- and before page 1 exists, so before PageReinstall
-  ; (installer.nsi:181). That is the page a stale key dead-ends on:
+  ; (installer.nsi:187). That is the page a stale key dead-ends on:
   ; PageLeaveReinstall ExecWait's the recorded UninstallString, ExecWait fails
   ; because uninstall.exe is gone, ${Errors} forces the fake exit code 2,
   ; MessageBox "$(unableToUninstall)", Abort -- straight back to the same page.

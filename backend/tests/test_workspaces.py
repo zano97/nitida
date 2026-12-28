@@ -14,7 +14,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -124,7 +123,7 @@ class Window:
     """The interface: every request says which workspace is on screen."""
 
     def __init__(self, workspace_id=None):
-        self.http = TestClient(app)
+        self.http = TestClient(app, base_url="http://localhost")
         self.id = workspace_id
         if workspace_id is None:
             self.id = self.post("/api/workspaces").json()["id"]
@@ -1277,7 +1276,7 @@ def test_reading_a_workspace_does_not_stop_the_other_requests(root, monkeypatch)
     monkeypatch.setattr(workspaces.WorkspaceStore, "load", held)
 
     async def both():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nitida") as http:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as http:
             slow = asyncio.create_task(http.get("/api/data/info", headers={"X-Session-ID": window.id}))
             await asyncio.sleep(0.05)
             quick = await http.get("/api/health")
@@ -1955,7 +1954,7 @@ def test_ending_the_program_saves_everything(root, monkeypatch):
     settle()
     assert window.session.save_error
     monkeypatch.setattr(workspaces, "_write_part", write)
-    with pytest.raises(BrokenPipeError), TestClient(app):
+    with pytest.raises(BrokenPipeError), TestClient(app, base_url="http://localhost"):
         monkeypatch.setattr(main, "print", closed, raising=False)
     end()
     assert window.session.background_subtracted
@@ -1966,34 +1965,23 @@ def test_ending_the_program_stops_its_maps(root, gate):
     window = Window().load(map_file())
     gate.clear()
     window.post("/api/map/analyze", MODEL)
-    with TestClient(app):
+    with TestClient(app, base_url="http://localhost"):
         pass
     assert window.session.map_job.stop
 
 
-def test_desktop_program_answers_only_to_its_own_name(tmp_path):
+@pytest.mark.parametrize("host, answers", [("127.0.0.1:8000", True), ("localhost:8000", True),
+                                          ("evil.example", False), ("127.0.0.1.evil.example:8000", False)])
+def test_answers_only_to_its_own_name(root, host, answers):
     """A web page can point its own name to this computer; it must not get the list."""
-    script = """
-import main
-from fastapi.testclient import TestClient
-http = TestClient(main.app)
-for host in ("127.0.0.1:8000", "localhost:8000", "evil.example", "127.0.0.1.evil.example:8000"):
-    reply = http.get("/api/workspaces", headers={"Host": host})
-    print(host, reply.status_code, "x-session-id" in reply.headers)
-"""
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60,
-                          cwd=Path(main.__file__).parent,
-                          env={**os.environ, "SPECTRA_BUNDLED": "1", "NITIDA_DATA_DIR": str(tmp_path)})
-    assert done.stdout.splitlines()[-4:] == [
-        "127.0.0.1:8000 200 True", "localhost:8000 200 True",
-        "evil.example 400 False", "127.0.0.1.evil.example:8000 400 False"], done.stderr
+    reply = TestClient(app, base_url="http://localhost").get("/api/workspaces", headers={"Host": host})
+    assert (reply.status_code, "x-session-id" in reply.headers) == ((200, True) if answers else (400, False))
 
 
-def test_page_of_a_web_site_leaves_no_workspace_behind(root, monkeypatch):
+def test_page_of_a_web_site_leaves_no_workspace_behind(root):
     """A browser lets any page send a file to this computer: it only keeps the answer from it."""
-    monkeypatch.setattr(main, "BUNDLED", True)
     http = TestClient(app, base_url="http://127.0.0.1:8000")
-    own = ["tauri://localhost", "http://tauri.localhost", "http://127.0.0.1:8000", None]
+    own = ["tauri://localhost", "http://tauri.localhost", "http://127.0.0.1:8000", "http://localhost:5173", None]
     for origin in ["https://evil.example", "null", *own]:
         reply = http.post("/api/data/upload", files={"file": ("a.csv", SINGLE)}, data={"data_format": "Auto"},
                           headers={"Origin": origin} if origin else {})
@@ -2003,7 +1991,7 @@ def test_page_of_a_web_site_leaves_no_workspace_behind(root, monkeypatch):
 
 
 def test_a_question_about_cors_makes_no_session(root):
-    http = TestClient(app)
+    http = TestClient(app, base_url="http://localhost")
     manager()
     http.options("/api/data/info", headers={"Origin": "tauri://localhost", "Access-Control-Request-Method": "GET"})
     assert manager()._sessions == {}

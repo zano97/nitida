@@ -291,7 +291,7 @@ def test_a_long_calculation_does_not_stop_the_other_requests(client, monkeypatch
     held, headers = Held(monkeypatch, module, name), {"X-Session-ID": client.session_id}
 
     async def both():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nitida",
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost",
                                      headers=headers) as http:
             slow = asyncio.create_task(http.request(method, f"/api/mva/{path}", json=body))
             while not held.reached.is_set():

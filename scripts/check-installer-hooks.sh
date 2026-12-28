@@ -4,7 +4,7 @@
 # WHY THIS EXISTS: the hooks file is the only thing that can rescue a machine
 # whose backend was stranded by a failed update, and a syntax error in it fails
 # the whole Windows bundle. The CI build is not a usable check on its own —
-# tauri-bundler runs makensis but prints NONE of its output (the log jumps
+# Tauri runs makensis with -V1, which prints errors only (the log jumps
 # straight from "Running makensis" to the next bundler step), so the `!warning`
 # markers inside the hooks are invisible there. `makensis -PPO` runs the
 # preprocessor only, which is exactly the phase where !macro / !insertmacro /

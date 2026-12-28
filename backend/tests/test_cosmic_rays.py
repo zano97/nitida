@@ -241,20 +241,17 @@ def test_integer_counts_lists_short_and_nan_inputs_do_not_crash():
     assert len(remove_cosmic_rays(SHIFT, with_nan)[1]) == N
 
 
-# ───────────────────────── the tester's real map (skipped when the file is not around) ─────────────────────────
+# ───────────────────────── a real map (skipped when the file is not around) ─────────────────────────
 
-# The tester's Renishaw frame series (441 frames x 1024 points, 21x21 map). Not in the repo:
+# A real Renishaw frame series (441 frames x 1024 points, 21x21 map). Not in the repo:
 # point NITIDA_TESTER_FRAME_SERIES at it to run the two real-data tests, otherwise they skip.
-_TESTER = pathlib.Path(os.environ.get(
-    "NITIDA_TESTER_FRAME_SERIES",
-    "/Volumes/Extreme_SSD/Dottorato/Programmi/2025/Programs/Belnet FileSender Transfer/"
-    "Graphene bulk/BEC_Gr_2.txt"))
+_TESTER = pathlib.Path(os.environ.get("NITIDA_TESTER_FRAME_SERIES", ""))
 
 
 @pytest.fixture(scope="module")
 def tester_map():
     if not _TESTER.is_file():
-        pytest.skip(f"tester frame series not available ({_TESTER}); set NITIDA_TESTER_FRAME_SERIES")
+        pytest.skip("set NITIDA_TESTER_FRAME_SERIES to a real frame series")
     from io_utils.file_loader import process_frame_series
     return process_frame_series(_TESTER.read_text(errors="replace"))[0]
 

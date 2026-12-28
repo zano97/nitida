@@ -10,12 +10,17 @@ For whoever publishes Nitida. To build the app on your own computer see [`BUILD.
 
 ## Publish a version
 
-1. Change the version number everywhere and run the tests: [`BUILD.md`, Versioning](BUILD.md#versioning).
+1. Change the version number everywhere and run the tests: [`BUILD.md`, Versioning](BUILD.md#versioning). The commit must
+   not have `[skip ci]` in its message: GitHub may then start nothing for the tag either.
 2. Push a tag that ends in `-test`, such as `v2.3.0-test`. It builds everything into a draft, which only people with write
    access see. Try it, then delete the draft and the tag.
 3. Push the tag `v2.3.0`. That is the release.
+4. Write what has changed into the notes of the new release in `nitida-releases`. The workflow puts only one line there;
+   leave its link to the source code.
 
-[`release.yml`](.github/workflows/release.yml) does the work, in this order. Nothing reaches the users when a step fails.
+[`release.yml`](.github/workflows/release.yml) does the work, in this order. When a step before `mirror-release` fails, the
+website and the installed copies get nothing. The release in this repository is public all the same, because `build` makes
+it before `try-app` has tried it: delete it and the tag before you try again.
 
 | Job | What it does |
 |---|---|
@@ -58,7 +63,7 @@ The secrets are in the settings of this repository, under *Actions*. A pull requ
 | `RELEASES_TOKEN` | Writes to `nitida-releases` |
 | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Sign the updates. Every installed copy accepts what is signed with this key: without it there are no updates, and whoever has it can send one to everybody |
 | `CLOUDFLARE_DEPLOY_HOOK_URL` | Builds the website again after a release |
-| `APPLE_…` | Not set. They would let Apple check the app, so that macOS opens it without a warning |
+| `APPLE_…` | Not set, and not enough alone. In `release.yml` the lines that pass them on are comments, `hardenedRuntime` is off in `tauri.conf.json`, and Tauri does not sign the engine. With all of that done Apple could check the app, and macOS would open it without a warning |
 
 ## The license key
 

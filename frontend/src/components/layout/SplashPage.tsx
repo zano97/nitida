@@ -228,7 +228,7 @@ export function SplashPage({ onEnter }: { onEnter: () => void }) {
           zIndex: 2,
         }}
       >
-        <span>© 2026 · Nitida Analysis Suite</span>
+        <span>© 2026 Michele Zanotti</span>
         <span>Local-first · No telemetry</span>
       </div>
     </div>

@@ -1,16 +1,16 @@
 name: Release
 
 # Builds the Nitida desktop app for macOS, Windows and Linux and publishes the
-# installers as GitHub Release assets. THIS workflow produces the first
-# releases — none exist before it runs.
+# installers: here first, then in zano97/nitida-releases, where the website and
+# the installed copies look. DISTRIBUTION.md tells how to use it.
 #
 # Triggers:
 #   • push a tag `vX.Y.Z`        → real release (published)
 #   • push a tag `vX.Y.Z-test`   → DRAFT release (inspect artifacts, then delete)
 #   • "Run workflow" button      → DRAFT release from a chosen tag (no tag push)
 #
-# Secrets are all OPTIONAL: with none set the apps build UNSIGNED and the run
-# still succeeds. Add signing secrets later (placeholders below).
+# RELEASES_TOKEN and TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) are needed. The apps are
+# not signed for macOS and Windows (placeholders below).
 
 on:
   push:
@@ -177,7 +177,7 @@ jobs:
           retryAttempts: 3
 
   # What happens to a customer: this version is installed over the published one while that is open.
-  # Nothing is published when it fails. Pictures of what was on the screen are with the run.
+  # Nothing reaches nitida-releases when it fails. Pictures of what was on the screen are with the run.
   try-app:
     name: try-app (${{ matrix.kind }}, ${{ matrix.os }})
     needs: build

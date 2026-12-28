@@ -22,6 +22,7 @@ def test_every_part_has_the_same_version(client):
     versions["Cargo.toml"] = re.search(r'^version = "(.+)"', text["src-tauri/Cargo.toml"], re.M)[1]
     versions["Cargo.lock"] = re.search(r'^name = "nitida"\nversion = "(.+)"', text["src-tauri/Cargo.lock"], re.M)[1]
     versions["main.py"] = client.get("/api/health").json()["version"]
+    versions["CITATION.cff"] = re.search(r"^version: (.+)", (folder.parent / "CITATION.cff").read_text("utf-8"), re.M)[1]
     assert len(set(versions.values())) == 1, versions
 
 

@@ -10,7 +10,7 @@ vi.mock("./client", () => ({
 
 import { frameSeriesFields, loadFromPath, uploadFile } from "./data";
 
-const file = () => new File(["Frame 1\n100\t5\n"], "BEC_Gr_2.txt", { type: "text/plain" });
+const file = () => new File(["Frame 1\n100\t5\n"], "frames.txt", { type: "text/plain" });
 const formEntries = (form: FormData) =>
   Object.fromEntries(Array.from(form.entries()).filter(([k]) => k !== "file"));
 

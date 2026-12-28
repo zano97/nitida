@@ -1,6 +1,6 @@
-Tauri 2, with its plugins and the Rust libraries it is made of (names and licences: https://crates.io/crates/tauri/dependencies)
+Tauri 2, with its plugins and the Rust libraries it is made of (names and versions: https://github.com/zano97/nitida/blob/main/frontend/src-tauri/Cargo.lock; licence and source code of each: https://crates.io)
 https://tauri.app
-MIT or Apache-2.0
+MIT or Apache-2.0; some MPL-2.0, ISC, BSD-3-Clause, Zlib, Unicode-3.0 or CDLA-Permissive-2.0
 MIT License
 
 Copyright (c) 2017 - Present Tauri Apps Contributors

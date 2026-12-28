@@ -4,5 +4,5 @@
 **How you tried it**
 
 
-- [ ] `make test` passes.
+- [ ] The tests pass (`make test`, or the commands for Windows in the README).
 - [ ] I agree to the [terms for contributions](https://github.com/zano97/nitida/blob/main/CONTRIBUTING.md#terms-for-contributions).
