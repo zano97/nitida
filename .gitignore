@@ -100,3 +100,8 @@ license_tool/out/
 # macOS AppleDouble sidecars (external/exFAT volumes). A stray ._*.json inside
 # frontend/src-tauri/capabilities/ is parsed by tauri-build as a capability and breaks the build.
 ._*
+
+# Libraries of one computer, once kept here by mistake: run.sh installs them.
+node_modules-mac/
+.venv-mac/
+nuitka-crash-report.xml
