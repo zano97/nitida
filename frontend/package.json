@@ -1,7 +1,7 @@
 {
   "name": "nitida-frontend",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.2.1",
   "type": "module",
   "description": "Nitida — modern React frontend for Raman spectroscopy analysis",
   "license": "AGPL-3.0-only",
