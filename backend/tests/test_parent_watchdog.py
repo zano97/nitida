@@ -17,13 +17,12 @@ import parent_watchdog
 
 BACKEND_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Grandchild: arms the watchdog against its own parent, signals "armed" through a
-# marker file, then blocks like a backend waiting for requests.
+# Grandchild: arms the watchdog against the process it was told about, signals "armed"
+# through a marker file, then blocks like a backend waiting for requests.
 GRANDCHILD_SRC = textwrap.dedent(
     """
     import os, sys, time
     sys.path.insert(0, {root!r})
-    os.environ["NITIDA_PARENT_PID"] = str(os.getppid())
     import parent_watchdog
     parent_watchdog.POLL_SECONDS = 0.25
     assert parent_watchdog.start() is True
@@ -32,13 +31,16 @@ GRANDCHILD_SRC = textwrap.dedent(
     """
 )
 
-# Throwaway parent: stands in for Nitida.exe. Prints the grandchild PID, then
-# blocks until the test kills it outright.
+# Throwaway parent: stands in for Nitida.exe and, as lib.rs does, tells the grandchild its
+# own PID. The grandchild could not ask for it: in a virtual environment on Windows
+# python.exe is a small launcher that starts the real one, and os.getppid() is that
+# launcher. Prints the grandchild PID, then blocks until the test kills it outright.
 PARENT_SRC = textwrap.dedent(
     """
-    import subprocess, sys, time
+    import os, subprocess, sys, time
     extra = {{"start_new_session": True}} if sys.platform != "win32" else {{}}
-    child = subprocess.Popen([sys.executable, "-c", {src!r}], **extra)
+    env = {{**os.environ, "NITIDA_PARENT_PID": str(os.getpid())}}
+    child = subprocess.Popen([sys.executable, "-c", {src!r}], env=env, **extra)
     print(child.pid, flush=True)
     time.sleep(300)
     """

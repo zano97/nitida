@@ -46,7 +46,7 @@ for the original, and the two can live on one computer:
 
 | What | Where |
 |---|---|
-| Name and logo | In `frontend/src-tauri/tauri.conf.json`: `productName`, `identifier`, `longDescription` and the `title` of the window. The icons of the app: `npm run tauri icon <your logo>.png` in `frontend/`. The pages: `git grep -w Nitida frontend/src frontend/index.html`, the drawing in `frontend/src/components/brand/Logo.tsx`, and `frontend/public/favicon.svg` |
+| Name and logo | In `frontend/src-tauri/tauri.conf.json`: `productName`, `identifier`, `longDescription` and the `title` of the window. The icons of the app: `npm run tauri icon <your logo>.png` in `frontend/`. The texts, also in the exported tables: `git grep -w Nitida frontend backend`. The logo in the pages: `frontend/src/components/brand/Logo.tsx` and `frontend/public/favicon.svg` |
 | Copyright | Leave `© 2026 Michele Zanotti` where it stands (`copyright` in `tauri.conf.json`, *Settings → About*, the start page, `README.md`) and add your own name. Say there too that yours is a changed version, and since when: the license wants both (sections 4 and 5) |
 | Name of the program file | Add `"mainBinaryName": "your-name"` to `tauri.conf.json`. Without it the file is called `nitida`, whatever `productName` says: Ubuntu does not install your version next to the original, and the Windows installer of each closes the other |
 | Name of the engine | `git grep nitida-backend`, and `"app": "Nitida"` in `backend/main.py` and in `probe_port` of `frontend/src-tauri/src/lib.rs`. Without it your version and the original end each other's engine, and one goes on with the saved analyses of the other. Both use port 8000: only one can be open at a time, and the second one says so |

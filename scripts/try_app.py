@@ -2,8 +2,8 @@
 
     python scripts/try_app.py <folder of the published installer> <folder of the new one> <folder for pictures>
 
-Made for release.yml, which runs it on Windows and Linux before anything is published. Not for your own
-computer: it installs, ends and removes the Nitida it finds.
+Made for release.yml, which runs it on Windows and Linux before anything reaches nitida-releases. Not for your
+own computer: it installs, ends and removes the Nitida it finds.
 """
 from __future__ import annotations
 
