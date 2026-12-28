@@ -1,129 +1,60 @@
-# Building Nitida for distribution
+# Building Nitida
 
-This document is the **internal build guide** (vendor-side). It is not
-shipped to end users.
+To only use Nitida, take an [installer](https://github.com/zano97/nitida-releases/releases/latest), or start it from the
+source code with `./run.sh` ([README](README.md#run-it-from-the-source-code)). This page is for the desktop app.
 
-> **What customers install is built by GitHub** (`.github/workflows/release.yml`,
-> started by a version tag; see `DISTRIBUTION.md`). Of this document only
-> **"Windows installer hooks"** and **"Versioning"** are about it. The rest
-> describes the older Nuitka zip, which opens the browser.
+The installers that people download are built by GitHub Actions: see [`DISTRIBUTION.md`](DISTRIBUTION.md).
 
-Nitida compiles to a **self-contained** native binary with
-[Nuitka](https://nuitka.net). Customers do not need Python, Node, or any
-dependency installed — they just double-click the `.app` / `.exe` and the
-bundled runtime takes over.
+## The desktop app on your own computer
 
-The backend + compiled frontend are packaged together; the launcher
-([`backend/launcher.py`](backend/launcher.py)) picks a free local port,
-starts uvicorn, and opens the system browser on `http://127.0.0.1:<port>`.
-
----
-
-## Pre-flight (once per product lifetime)
-
-- [ ] Rotate keypair for production: `cd license_tool && python setup_keys.py --force`
-- [ ] Copy the printed public key into [`backend/licensing/public_key.py`](backend/licensing/public_key.py)
-- [ ] Back up `license_tool/keys/private.pem` offline (USB + password manager)
-
----
-
-## macOS build (your main workstation)
-
-### One-time setup — single command
+The app is a window (Tauri, Rust) that starts the engine (Python) and shows the page (React). You need Python 3.12,
+Node.js 20 or newer, and Rust with the [system libraries of Tauri](https://tauri.app/start/prerequisites/). The commands
+are for macOS and Linux.
 
 ```bash
-./scripts/setup-macos.sh
+# 1. The engine, packed into a folder. Do it again when something in backend/ changes
+cd backend
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt "pyinstaller>=6.10" "pyinstaller-hooks-contrib>=2024.9"
+python -m PyInstaller --clean --noconfirm nitida-backend.spec
+rm -rf ../frontend/src-tauri/nitida-backend
+cp -R dist/nitida-backend ../frontend/src-tauri/nitida-backend
+
+# 2. The app
+cd ../frontend
+npm ci
+npm run tauri:dev                                                                   # start it, or
+npm run tauri:build -- --config '{"bundle":{"createUpdaterArtifacts":false}}'       # build the installers
 ```
 
-This installs Homebrew-managed Python 3.12 and Node if missing, creates
-`backend/.venv`, installs the backend requirements, Nuitka, and runs
-`npm install` in `frontend/`. It uses its own venv so the build is not
-influenced by your personal Python setup (e.g. miniconda).
+The installers are then in `frontend/src-tauri/target/release/bundle/`. The option leaves out the files for the updater:
+they have to be signed with the private key of Nitida, which is not in this repository.
 
-You only run this script **once per machine** (and again if you pull new
-code that changes dependencies — it's idempotent).
+`python scripts/try_engine.py backend/dist/nitida-backend` tries every part of the packed engine.
 
-### Build
+An installer built like this asks for a license key, as the published ones do. Without the line
+`VITE_POLAR_ORGANIZATION_ID` in `frontend/.env.production` it does not.
 
-```bash
-./scripts/build-macos.sh
-```
+## A version of your own
 
-Takes ~10 minutes the first time, ~3 minutes on subsequent builds (Nuitka
-caches compiled modules in `~/.cache/Nuitka`).
+You may change Nitida and publish the result under the same license. Change these too, so that nobody takes your version
+for the original, and the original does not replace yours:
 
-### Output
+| What | Where |
+|---|---|
+| Name and logo | `productName`, `identifier` and `copyright` in `frontend/src-tauri/tauri.conf.json`; the pictures with `npm run tauri icon <your logo>.png` in `frontend/` |
+| Folder of the saved analyses | `one.nitida` in `backend/services/workspaces.py` |
+| Updates | `plugins.updater` in `frontend/src-tauri/tauri.conf.json`: your address and your public key (`npx tauri signer generate`). With the ones of Nitida your app offers the original as its update |
+| License key | The `VITE_POLAR_…` lines in `frontend/.env.production`: take them out, or put in your own |
+| Support address | `git grep support.nitida@gmail.com` |
+| Link to the source code | `git grep github.com/zano97/nitida`. The license wants it to lead to the source code of *your* version |
 
-- `dist/Nitida.app` — the bundle, drag-and-drop into `/Applications`
-- `dist/Nitida-<version>-macos.zip` — what you send to customers
-- Total size: ~180–220 MB (uvicorn + scipy + numpy + React are big)
+## Windows installer hooks
 
-### What the customer does
-
-1. Download the zip, unzip it, drag `Nitida.app` to `/Applications`
-2. Double-click → macOS says `"Nitida" is damaged and can't be opened`
-3. **System Settings → Privacy & Security** → scroll to **Security** →
-   click **Open Anyway** next to the Nitida entry → re-open
-
-Alternative for technical customers, one Terminal command:
-```
-xattr -cr /Applications/Nitida.app && open /Applications/Nitida.app
-```
-
-Buying an **Apple Developer ID certificate** (€99/year) + notarization
-removes this warning entirely. See `README.md > Distribution` if/when
-you decide to invest.
-
----
-
-## Windows build (separate Windows machine or VM)
-
-### One-time setup — single command
-
-Open PowerShell in the repo root and run:
-
-```powershell
-.\scripts\setup-windows.ps1
-```
-
-This installs everything from scratch: Python 3.12, Node.js LTS (via winget),
-creates `backend\.venv`, installs the backend requirements, Nuitka, and runs
-`npm install` in `frontend\`. If winget itself is missing, install "App
-Installer" from the Microsoft Store and re-run.
-
-You only run this script **once per machine**. If later you pull new code that
-changes dependencies, re-run it (it's idempotent — existing installs are
-skipped).
-
-### Build
-
-```powershell
-.\scripts\build-windows.ps1
-```
-
-### Output
-
-- `dist\Nitida\Nitida.exe` — the executable, together with ~200 DLL/PYD
-  files it depends on. Do not separate them.
-- `dist\Nitida-<version>-windows.zip` — what you send to customers
-
-### What the customer does
-
-1. Download the zip, extract to e.g. `C:\Program Files\Nitida\`
-2. Double-click `Nitida.exe` → SmartScreen says
-   `"Windows protected your PC"` → click **More info** → **Run anyway**
-3. From then on, Nitida launches normally
-
-Buying an **EV Code Signing certificate** (~$300/year) removes the
-SmartScreen warning. Not recommended for the first release.
-
----
-
-## Windows installer hooks (Tauri/NSIS) — `frontend/src-tauri/installer-hooks.nsh`
-
-> This is about the **shipped** Windows installer (`Nitida_<ver>_x64-setup.exe`,
-> built by `tauri-action` in `.github/workflows/release.yml`), not the legacy
-> Nuitka zip above. See `DISTRIBUTION.md` for the release flow.
+> This is about `frontend/src-tauri/installer-hooks.nsh`, which goes into
+> `Nitida_<ver>_x64-setup.exe`. `tauri-action` builds that in
+> `.github/workflows/release.yml`. See [`DISTRIBUTION.md`](DISTRIBUTION.md) for how a
+> release is made.
 
 **Why the file exists.** Tauri generates its own `installer.nsi` from a
 template and lets us splice macros into it via
@@ -201,9 +132,10 @@ Raising the verbosity does not help enough to be worth it: `--verbose` on the
 tauri-action `args` maps to `-V4`, which adds a line per `File` — about 600 of
 them for the one-dir sidecar.
 
-`matrix.fail-fast` is `false`, so **a broken NSIS build does not fail the run** —
-macOS and Linux still upload and the release just quietly has no Windows
-assets. Always check the job, not only the release page.
+`matrix.fail-fast` is `false`: when the Windows build breaks, macOS and Linux still
+upload, and the release in this repository has no Windows files. Customers do not get
+it, because `mirror-release` needs every build. Always check the job, not only the
+release page.
 
 **The static check** (`cd frontend && npx vitest run src/lib/installerHooks.test.ts`)
 runs everywhere, with no NSIS installed. It verifies the hook is registered, the
@@ -212,61 +144,8 @@ is never hardcoded, the remaining hardcoded names still match
 `tauri.conf.json`, the registry delete is guarded and HKCU-only, and the
 block/label/`StrCpy` structure is sane. It is not a compiler.
 
-**Before you tag, check the hook file is actually committed.** It is a new,
-untracked file and `git commit -am …` stages only *tracked* ones, so it is easy
-to tag a commit whose `tauri.conf.json` names a hook file that is not in the
-tree. Tauri then dies in `dunce::canonicalize` before `makensis` starts, and
-because `matrix.fail-fast` is `false` the release publishes with macOS/Linux
-assets and **no Windows setup.exe** — strictly worse than 2.1.4. The gate:
-
-```bash
-git ls-files --error-unmatch \
-  frontend/src-tauri/installer-hooks.nsh \
-  frontend/src/lib/installerHooks.test.ts
-```
-
-Non-zero exit means the file is untracked — `git add` it before tagging.
-
----
-
-## Linux build (deferred)
-
-When we get to it: create `scripts/build-linux.sh` that produces an
-**AppImage** (single executable) or a `.tar.gz`. Nuitka flags are
-identical to macOS minus the `--macos-*` ones.
-
----
-
-## Smoke test the binary locally
-
-Before sending a build to a customer, test on a clean account (create a
-second macOS user or a spare Windows account) without Python installed:
-
-1. Extract the zip, launch.
-2. Confirm the ActivationScreen appears with a fresh fingerprint.
-3. Generate a license with `license_tool/main.py` → install → app unlocks.
-4. Open **Settings → License** → click Deactivate → confirm app returns
-   to ActivationScreen.
-
-If any step fails, inspect the launcher logs:
-
-- **macOS**: `open /Applications/Nitida.app --stdout /tmp/nitida.log 2>&1`
-- **Windows**: run `Nitida.exe` from a `cmd.exe` window to see output.
-
----
-
-## Troubleshooting the build
-
-| Symptom | Likely cause |
-|---|---|
-| `Nuitka complains about missing module` | add `--include-package=<missing>` to the script |
-| Bundle starts but UI is blank | `frontend/dist` was not rebuilt — `cd frontend && npm run build` |
-| Browser opens to `localhost:8765` but nothing loads | port 8765 is used by another app; launcher should auto-fall-back, check logs |
-| macOS: `"Nitida" is damaged` even after Open Anyway | quarantine xattr survived; run `xattr -cr Nitida.app` |
-| macOS: Nuitka crashes with `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb0` | External SSD (ExFAT/FAT) wrote AppleDouble `._*` metadata; build script now auto-cleans them, or run `find . -name '._*' -delete` manually |
-| Windows: `VCRUNTIME140.dll missing` on customer PC | install `Microsoft Visual C++ Redistributable` (should be bundled by Nuitka, but some Win10 editions are bare) |
-
----
+If `tauri.conf.json` names a hook file that is not in the tree, Tauri dies in
+`dunce::canonicalize` before `makensis` starts.
 
 ## Versioning
 
@@ -300,3 +179,8 @@ start on a Linux older than the one that built it, so `release.yml` names that
 machine instead of taking the latest. On macOS, numpy and scipy use Apple's
 Accelerate in the form that came with macOS 13.3 (`minimumSystemVersion` in
 `tauri.conf.json`).
+
+## Not used any more
+
+`scripts/setup-*`, `scripts/build-*`, `scripts/prewarm-numba-cache.py`, `scripts/entitlements.plist` and
+`backend/launcher.py` packed the first versions with Nuitka.

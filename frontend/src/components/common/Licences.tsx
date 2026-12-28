@@ -3,16 +3,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
-/** What Nitida is made of. The text is written by scripts/licences.py. */
+/** The license of Nitida and the ones of what it is made of. The text is written by scripts/licences.py. */
 export function Licences() {
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button size="sm" variant="ghost">Licences of the components</Button>
+        <Button size="sm" variant="ghost">Licenses</Button>
       </DialogTrigger>
       <DialogContent className="max-w-4xl" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>Licences of the components</DialogTitle>
+          <DialogTitle>Licenses</DialogTitle>
         </DialogHeader>
         <Text />
       </DialogContent>

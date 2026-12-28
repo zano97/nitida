@@ -1,4 +1,4 @@
-"""The licences in the program (scripts/licences.py writes them) must name what it is made of."""
+"""The licences in the program (scripts/licences.py writes them): its own, and what it is made of."""
 
 import json
 import re
@@ -7,6 +7,13 @@ from pathlib import Path
 from packaging.requirements import Requirement
 
 ROOT = Path(__file__).parents[2]
+
+
+def test_the_program_shows_its_own_licence():
+    shown = (ROOT / "frontend/public/licences.txt").read_text("utf-8")
+    licence = (ROOT / "LICENSE").read_text("utf-8")
+    assert licence.split()[:7] == "GNU AFFERO GENERAL PUBLIC LICENSE Version 3,".split()
+    assert shown.startswith("Nitida\nCopyright (C) 2026 Michele Zanotti\n") and licence in shown
 
 
 def test_every_component_is_named():

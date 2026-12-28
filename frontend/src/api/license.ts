@@ -9,6 +9,10 @@
 //     GRACE window after that before the app locks.
 //   • If the local clock is behind the last server time we saw, treat it as
 //     tampered and force a reconnect.
+//
+// The key is free, and only the installers ask for it: they are built with the
+// Polar settings of .env.production. A copy without those settings, such as the
+// one that run.sh starts from the source code, asks for none.
 import { readRecord, writeRecord, clearRecord, openExternal } from "@/lib/licenseStore";
 
 const ORG_ID = import.meta.env.VITE_POLAR_ORGANIZATION_ID as string | undefined;
@@ -30,7 +34,7 @@ export type LicenseState =
   | "NEEDS_RECONNECT"
   | "DEVICE_LIMIT"
   | "INVALID"
-  | "MISCONFIGURED";
+  | "NOT_NEEDED";
 
 export interface LicenseStatus {
   state: LicenseState;
@@ -55,7 +59,7 @@ interface LicenseRecord {
   lastValidatedServerTime: number; // ms — server time at last successful validation
 }
 
-const ALLOWED: ReadonlySet<LicenseState> = new Set(["VALID", "GRACE"]);
+const ALLOWED: ReadonlySet<LicenseState> = new Set(["VALID", "GRACE", "NOT_NEEDED"]);
 /** Whether a given state grants access to the app. */
 export function isAllowed(state: LicenseState): boolean {
   return ALLOWED.has(state);
@@ -65,12 +69,12 @@ const MESSAGES: Record<LicenseState, string> = {
   VALID: "license valid",
   GRACE: "offline — reconnect soon to keep your license active",
   UNLICENSED: "no license key on this device",
-  EXPIRED: "license expired — renew from the customer portal",
+  EXPIRED: "license expired",
   REVOKED: "license revoked",
   NEEDS_RECONNECT: "reconnect required — go online to re-validate",
   DEVICE_LIMIT: "device limit reached for this license",
   INVALID: "license key not recognized",
-  MISCONFIGURED: "licensing not configured (missing Polar organization id)",
+  NOT_NEEDED: "this copy needs no license key",
 };
 
 function mask(key: string): string {
@@ -158,7 +162,7 @@ async function persist(
  * user just entered, then persist. Used by the ActivationScreen.
  */
 export async function activateAndStore(rawKey: string): Promise<LicenseStatus> {
-  if (!ORG_ID) return bare("MISCONFIGURED");
+  if (!ORG_ID) return bare("NOT_NEEDED");
   const key = rawKey.trim();
   if (!key) return bare("UNLICENSED");
 
@@ -189,7 +193,7 @@ export async function activateAndStore(rawKey: string): Promise<LicenseStatus> {
  * rollback rules.
  */
 export async function getLicenseStatus(): Promise<LicenseStatus> {
-  if (!ORG_ID) return bare("MISCONFIGURED");
+  if (!ORG_ID) return bare("NOT_NEEDED");
   const rec = await readRecord<LicenseRecord>();
   if (!rec?.key) return bare("UNLICENSED");
 
@@ -243,6 +247,14 @@ export async function clearLicense(): Promise<void> {
 
 export function customerPortalUrl(): string | null {
   return PORTAL_URL ?? null;
+}
+
+/** Where a free key is given out. The page, not the checkout itself: an installed program keeps its address. */
+export const FREE_LICENSE_URL = "https://nitida-raman.com/#download";
+
+/** Open the page of the website that gives out the free key. */
+export async function openFreeLicense(): Promise<void> {
+  await openExternal(FREE_LICENSE_URL);
 }
 
 /** Open the Polar-hosted customer portal ("My license"). */

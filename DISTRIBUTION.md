@@ -1,145 +1,74 @@
-# Nitida — distribution, licensing & releases
+# How Nitida is released
 
-How Nitida ships: a **Tauri v2** desktop app wrapping the existing React/Vite UI,
-with the Python backend bundled as a **sidecar** (runs fully offline), sold via
-**Polar** (Merchant of Record — handles payments, EU VAT and license keys) with
-a 6‑month trial. There is **no licensing backend of our own**; the desktop app
-validates keys against Polar client‑side.
+For whoever publishes Nitida. To build the app on your own computer see [`BUILD.md`](BUILD.md).
 
-```
-GitHub repo  zano97/Raman_program          # app + releases
-  backend/         FastAPI + analysis       → frozen to the sidecar folder (PyInstaller, one-dir)
-  frontend/        React + Vite UI          → Tauri webview
-  frontend/src-tauri/  Tauri v2 shell (Rust): spawns the sidecar, bundles the app
-  .github/workflows/release.yml             # builds + publishes installers (Block C)
-
-Marketing site (separate, Astro → Cloudflare Pages)
-  Download buttons resolve GitHub release assets at BUILD time;
-  Pricing → Polar checkout; "My license" → Polar customer portal.
-```
-
----
-
-## 1 · Run each project locally
-
-### Site (marketing, Astro)
-```bash
-cd "Raman program website/spectra"
-cp .env.example .env        # fill GITHUB_OWNER/REPO, PUBLIC_POLAR_* (optional locally)
-pnpm install
-pnpm dev                    # http://localhost:4321
-pnpm build                  # → dist/  (resolves Download links at build time)
-```
-
-### App — web/dev (browser, no Tauri)
-```bash
-# terminal 1 — backend
-cd backend && python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --port 8000
-# terminal 2 — frontend
-cd frontend && cp .env.example .env.development   # set VITE_POLAR_ORGANIZATION_ID
-npm install && npm run dev                          # http://localhost:5173 (proxies /api → :8000)
-```
-
-### App — desktop (Tauri + sidecar)
-```bash
-# 1. Freeze the backend into the sidecar folder (once, or when backend changes)
-cd backend && source .venv/bin/activate
-pip install "pyinstaller>=6.10" "pyinstaller-hooks-contrib>=2024.9"
-python -m PyInstaller --clean --noconfirm nitida-backend.spec
-rm -rf ../frontend/src-tauri/nitida-backend
-cp -R dist/nitida-backend ../frontend/src-tauri/nitida-backend
-
-# 2. Run the desktop app (spawns the sidecar on 127.0.0.1:8000)
-cd ../frontend && npm install
-npm run tauri:dev           # dev shell
-npm run tauri:build         # → src-tauri/target/release/bundle/ (.dmg/.msi/.AppImage)
-```
-Prereqs: Rust (stable) + Tauri v2 system deps (on Linux: `libwebkit2gtk-4.1-dev`, `librsvg2-dev`, `patchelf`, …). The icon set lives in `frontend/src-tauri/icons/` (regen with `npm run tauri icon ../../assets/Nitida.png`).
-
-### Windows: two installers, one of them linked
-
-`bundle.targets` builds both an NSIS `…_x64-setup.exe` and a WiX `…_x64_en-US.msi`.
-The site and the updater's `windows-x86_64-nsis` key point at the **setup.exe**;
-only the generic `windows-x86_64` key in `latest.json` points at the .msi.
-
-The setup.exe carries `frontend/src-tauri/installer-hooks.nsh` (registered via
-`bundle.windows.nsis.installerHooks`), which kills a leftover
-`nitida-backend.exe` before copying files and clears an Add/Remove-Programs
-entry whose `uninstall.exe` is gone. **BUILD.md → "Windows installer hooks"**
-explains why, and what to grep for in the Windows CI job log to prove the hooks
-compiled and ran.
-
-Before tagging, make sure that file is committed —
-`git ls-files --error-unmatch frontend/src-tauri/installer-hooks.nsh`. If
-`tauri.conf.json` names a hook file the tagged tree does not contain, the
-Windows job dies before `makensis` runs and (with `fail-fast: false`) the
-release goes out with no `setup.exe` at all.
-
-The .msi has none of that: `main.wxs` is `InstallScope="perMachine"` with no
-`CloseApplication`/RestartManager handling, so an MSI update cannot close the
-sidecar, and a machine that has ever run the .msi makes the NSIS reinstall page
-force an `msiexec` uninstall it cannot escape (`PageLeaveReinstall` jumps to
-`reinst_uninstall` whenever `$WixMode = 1`, ignoring the radio buttons — and it
-checks that *before* the update-mode shortcut). Open item: decide whether to
-drop `"msi"` from `bundle.targets`.
-
----
-
-## 2 · Variables — what, and where
-
-**App, public (client/build — `frontend/.env*`, `VITE_` prefix):**
-| Var | Purpose |
+| Where | What |
 |---|---|
-| `VITE_POLAR_ORGANIZATION_ID` | required — license validate/activate |
-| `VITE_POLAR_BENEFIT_ID` | optional — only if the benefit enforces a device limit |
-| `VITE_POLAR_CUSTOMER_PORTAL_URL` | "My license" link |
-| `VITE_LICENSE_RECHECK_DAYS` / `VITE_LICENSE_GRACE_DAYS` | anti‑tamper tuning (default 7 / 3) |
-| `VITE_API_BASE_URL` | web build only; Tauri auto‑targets the sidecar |
+| `zano97/nitida`, this repository | The source code. GitHub Actions builds the installers here |
+| [`zano97/nitida-releases`](https://github.com/zano97/nitida-releases) | The published installers, and `latest.json` for the updater. The website and every installed copy look here, so give people links to this one |
+| `zano97/nitida-website` | The website and the user guide: Astro, on Cloudflare Pages |
 
-**Site, build‑time + public (`Raman program website/spectra/.env`):**
-| Var | Purpose |
+## Publish a version
+
+1. Change the version number everywhere and run the tests: [`BUILD.md`, Versioning](BUILD.md#versioning).
+2. Push a tag that ends in `-test`, such as `v2.3.0-test`. It builds everything into a draft, which only people with write
+   access see. Try it, then delete the draft and the tag.
+3. Push the tag `v2.3.0`. That is the release.
+
+[`release.yml`](.github/workflows/release.yml) does the work, in this order. Nothing reaches the users when a step fails.
+
+| Job | What it does |
 |---|---|
-| `GITHUB_OWNER` / `GITHUB_REPO` | release repo for Download links (default `zano97`/`Raman_program`) |
-| `GITHUB_TOKEN` | optional — raises GitHub API rate limit in CI |
-| `PUBLIC_POLAR_CHECKOUT_LINK` | Pricing "Subscribe" target |
-| `PUBLIC_POLAR_CUSTOMER_PORTAL_URL` | footer "My license" link |
-| `PUBLIC_POLAR_DISCOUNT_CODE` | optional coupon → `?discount_code=` |
+| `may-publish` | Checks that the key for `nitida-releases` still works |
+| `build` | Packs the engine with PyInstaller, tries it (`scripts/try_engine.py`), and builds the installers for macOS (Apple silicon), Windows and Linux |
+| `try-app` | Installs the new version over the published one while that is open, uses it and removes it, on Windows and Ubuntu (`scripts/try_app.py`) |
+| `mirror-release` | Copies the installers to `nitida-releases`. From now on the installed copies offer the update |
+| `deploy-site` | Builds the website again, so that its download buttons lead to the new files |
 
-**Secrets — CI / Cloudflare only (never in the client):**
-| Secret | Where | Purpose |
-|---|---|---|
-| `CLOUDFLARE_DEPLOY_HOOK_URL` | GitHub Actions secret | rebuild the site after a release |
-| `APPLE_*` (certificate, id, password, team) | GitHub Actions | macOS codesign/notarize (optional) |
-| `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)` | GitHub Actions | updater signing (optional) |
-| `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET` | server only | only if you later add programmatic checkout/webhooks |
+With a `-test` tag, or with the button *Run workflow*, the last two do not run.
 
-> Missing signing secrets → CI builds **unsigned** and still succeeds.
+## The two Windows installers
 
----
+- **`…_x64-setup.exe`** installs for one person, without administrator rights, into `%LOCALAPPDATA%\Nitida`. The website
+  offers this one. It carries `installer-hooks.nsh`, explained in
+  [`BUILD.md`](BUILD.md#windows-installer-hooks).
+- **`…_x64_en-US.msi`** installs for everybody into `C:\Program Files\Nitida` and asks for administrator rights. It is the
+  one for computers of an institution that lets programs run only from there. It has no hooks: that the engine ends
+  together with the app is up to the app itself (the job object in `frontend/src-tauri/src/lib.rs`).
 
-## 3 · Deploy order (first go‑live)
+Do not use both on one computer: once the `.msi` has been installed, the `setup.exe` insists on removing it first, and does
+not let you go on without that.
 
-1. **Set up CI first (Block C).** Push the repo to `zano97/Raman_program`. Run a
-   **test build**: either click *Actions → Release → Run workflow*, or push a tag
-   `vX.Y.Z-test`. Both create a **draft** release — inspect the `.dmg/.msi/.AppImage`
-   artifacts, then delete the draft.
-2. **First real release:** push a tag `vX.Y.Z` → published release with installers.
-3. **Site on Cloudflare Pages:** connect the site repo, build command `pnpm build`,
-   output `dist/`, set the site env vars. The Download buttons now resolve to the
-   real assets. (Before any release exists they safely show "Download coming soon"
-   → `/releases`.)
-4. **Auto‑refresh:** add `CLOUDFLARE_DEPLOY_HOOK_URL` as a GitHub secret so each
-   release triggers a site rebuild (the `deploy-site` job), updating links hands‑free.
+## Settings and secrets
 
----
+`frontend/.env.production` holds what goes into the installers. All of it is public.
 
-## 4 · Licensing (Polar) & anti‑tamper
+| Name | Purpose |
+|---|---|
+| `VITE_POLAR_ORGANIZATION_ID` | With it the app asks for a license key, without it it does not |
+| `VITE_POLAR_BENEFIT_ID` | Only when a key may be used on a limited number of computers |
+| `VITE_POLAR_CUSTOMER_PORTAL_URL` | Where *Settings → License* leads for the plan and the receipts |
+| `VITE_LICENSING_EMAIL` | The support address on the activation page |
+| `VITE_LICENSE_RECHECK_DAYS`, `VITE_LICENSE_GRACE_DAYS` | Days between two checks of the key (7), and days more without internet (3) |
 
-Gate logic: `frontend/src/api/license.ts` (+ `lib/licenseStore.ts`).
-- Validate against `api.polar.sh/v1/customer-portal/license-keys/validate` (+ `activate` when a device limit applies).
-- Trust the **server clock** (HTTP `Date`), never the local clock, for expiry.
-- Mandatory online recheck every `RECHECK_DAYS`; limited offline **grace**; then locks.
-- **Clock‑rollback** (local time behind last server time) → forces reconnect.
-- Key stored via tauri‑plugin‑store (desktop) / localStorage (web).
+The secrets are in the settings of this repository, under *Actions*. A pull request from outside never sees them.
+
+| Name | Purpose |
+|---|---|
+| `RELEASES_TOKEN` | Writes to `nitida-releases` |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Sign the updates. Every installed copy accepts what is signed with this key: without it there are no updates, and whoever has it can send one to everybody |
+| `CLOUDFLARE_DEPLOY_HOOK_URL` | Builds the website again after a release |
+| `APPLE_…` | Not set. They would let Apple check the app, so that macOS opens it without a warning |
+
+## The license key
+
+Installers ask for a license key, which is free: people pay what they want, even nothing. The keys come from
+[Polar](https://polar.sh), and the app asks Polar directly whether a key is valid; there is no server of our own. Whoever
+builds Nitida from the source code can leave the question out, and may do so.
+
+The rules are in [`license.ts`](frontend/src/api/license.ts):
+
+- The key is checked when it is entered and then every 7 days, with 3 more days when there is no internet.
+- Whether a key has expired is decided by the clock of the server. When the clock of the computer is behind the last answer
+  of the server, the app wants to connect again.
+- The key is stored by Tauri's store in the installed app, and in the browser's storage otherwise.

@@ -1,4 +1,4 @@
-.PHONY: dev test clean legacy backend-only frontend-only build install
+.PHONY: dev test clean backend-only frontend-only build install
 
 dev:
 	./run.sh
@@ -18,13 +18,9 @@ build:
 	cd frontend && npm run build
 
 test:
-	. .venv/bin/activate && cd backend && python -m pytest -xvs
+	. .venv/bin/activate && cd backend && python -m pytest tests -q
+	cd frontend && npx vitest run && npm run lint
 
 clean:
 	rm -rf .venv frontend/node_modules frontend/dist
 	find . -type d -name __pycache__ -exec rm -rf {} +
-
-legacy:
-	mkdir -p legacy
-	git mv app.py peak_tracker.py requirements.txt legacy/ || mv app.py peak_tracker.py requirements.txt legacy/
-	@echo "Legacy files moved to legacy/"

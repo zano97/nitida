@@ -21,11 +21,12 @@ export default defineConfig({
   },
   server: {
     port: 5173,
-    host: true,
+    // Not `host: true`: the engine opens any file by its path and asks for no password,
+    // so neither it nor this page, which passes requests on to it, may be reached from the network.
     strictPort: true,
     proxy: {
       "/api": {
-        target: "http://localhost:8000",
+        target: "http://127.0.0.1:8000",
         changeOrigin: true,
       },
     },
