@@ -126,7 +126,6 @@ backend/             the engine: Python, FastAPI
   tests/             the tests of the engine
 training/            how the assistant's network was trained, and how often it is right
 scripts/             checks of the packaged app, and the list of the licenses of others
-legacy/              the first version, made with Streamlit; not used any more
 ```
 
 How well the assistant does was measured with questions and materials it had never seen:

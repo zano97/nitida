@@ -60,10 +60,6 @@ env/
 .coverage
 htmlcov/
 
-# Streamlit
-.streamlit/secrets.toml
-.streamlit/config.toml
-
 # Data files (optional - uncomment if you don't want to commit data)
 # *.csv
 # *.txt
