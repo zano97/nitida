@@ -127,6 +127,12 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      # A page that is built without this id asks nobody for a license key, and nothing else would show it.
+      - name: The installers ask for a license key
+        shell: bash
+        working-directory: frontend
+        run: npm run build && grep -rqF f7c4c19e-ae2a-446d-bba4-519ec9d41a9d dist/assets
+
       # ---- Resolve tag + draft flag ------------------------------------
       - name: Compute release params
         id: rel

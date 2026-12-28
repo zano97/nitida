@@ -53,10 +53,10 @@ for the original, and the two can live on one computer:
 | Windows installer | `NITIDA_PRODUCTNAME` in `frontend/src-tauri/installer-hooks.nsh` and `PRODUCTNAME` in `scripts/check-installer-hooks.sh`: the same as `productName`. Otherwise the installer is not built |
 | Folder of the saved analyses | `one.nitida` in `backend/services/workspaces.py`: the same as your `identifier`, because the uninstaller of Windows deletes the folder with that name when somebody asks for it |
 | Updates | `plugins.updater` in `tauri.conf.json`: your address and your public key (`npx tauri signer generate` in `frontend/`). With the ones of Nitida your app offers the original as its update. Without updates of your own write `"endpoints": []` and leave the rest: without the block the app does not start |
-| License key | The `VITE_POLAR_…` lines in `frontend/.env.production`: take them out, or put in your own. With your own, change `FREE_LICENSE_URL` in `frontend/src/api/license.ts` too, the page where people get a key |
+| License key | The `VITE_POLAR_…` lines in `frontend/.env.production`: take them out, together with the last test in `frontend/src/api/license.test.ts`. Or put in your own, and in `FREE_LICENSE_URL` in `frontend/src/api/license.ts` the page where people get a key |
 | Support address | `git grep support.nitida@gmail.com` |
 | Link to the source code | `git grep github.com/zano97/nitida`. The license wants it to lead to the source code of *your* version |
-| Releases | If you build with `.github/workflows/release.yml`: `zano97/nitida-releases` in it, and your own [secrets](DISTRIBUTION.md#settings-and-secrets) |
+| Releases | If you build with `.github/workflows/release.yml`: in it `zano97/nitida-releases` and the step that looks for the id of the license key, and your own [secrets](DISTRIBUTION.md#settings-and-secrets) |
 
 The tests and `scripts/try_app.py` hold some of these names too: change them along.
 

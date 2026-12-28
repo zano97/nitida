@@ -63,5 +63,5 @@ export function LicenseGate({ children }: LicenseGateProps) {
     );
   }
 
-  return <ActivationScreen status={status} onActivated={refresh} />;
+  return <ActivationScreen key={status.state} status={status} onActivated={refresh} />;
 }
