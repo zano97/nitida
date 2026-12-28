@@ -51,7 +51,7 @@ not let you go on without that.
 | Name | Purpose |
 |---|---|
 | `VITE_POLAR_ORGANIZATION_ID` | With it the app asks for a license key, without it it does not |
-| `VITE_POLAR_BENEFIT_ID` | Only when a key may be used on a limited number of computers |
+| `VITE_POLAR_BENEFIT_ID` | Only when a key may be used on a limited number of computers. The app then sends Polar the kind of computer too, so the README and the privacy page of the website must say it |
 | `VITE_POLAR_CUSTOMER_PORTAL_URL` | Where *Settings → License* leads for the plan and the receipts |
 | `VITE_LICENSING_EMAIL` | The support address on the activation page |
 | `VITE_LICENSE_RECHECK_DAYS`, `VITE_LICENSE_GRACE_DAYS` | Days between two checks of the key (7), and days more without internet (3) |

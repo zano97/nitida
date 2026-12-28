@@ -118,7 +118,7 @@ Then open <http://localhost:5173>. Without the line with `NITIDA_DATA_DIR` your 
 
 | For | What is sent | When |
 |---|---|---|
-| License (installed app) | The license key, to Polar, which issues it | When you enter the key, then every 7 days |
+| License (installed app) | The license key and the number that identifies Nitida, to Polar, which issues the key | When you enter the key, then every 7 days |
 | Updates (installed app) | Nothing about you or your data: it asks GitHub for the newest version | At every start |
 | Papers | The name of the material with the positions of its peaks, or the words you type, to OpenAlex and Europe PMC. Open articles come from PubMed Central's public store at Amazon | Only after you tick *Search papers on the internet*, until you remove the tick |
 
